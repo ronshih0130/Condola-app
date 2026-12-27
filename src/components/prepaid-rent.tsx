@@ -51,6 +51,8 @@ type Payload = PrepaidInput;
 type Review = { payload: Payload; bills: number; rests: { month: string | null; restMinor: string }[] };
 type Done = { bills: number; amount: string; late: LateMoney | null } | "same";
 type Field = "amount" | "date" | "last5";
+/** Where a refusal stands: at its field, above the bills when they are what changed, otherwise beside the button. */
+type Place = Field | "bills";
 const FIELD: Record<string, Field> = { "errors.amount": "amount", "errors.date": "date", "errors.paidFuture": "date", "errors.last5": "last5" };
 export type PrepaidRentProps = {
   locale: Locale; v4: boolean; leases: readonly PrepaidLease[]; read: PrepaidRead | null; leaseId: string; cancelHref: string;
@@ -66,7 +68,7 @@ function Prepaid({ locale, v4, leases, read, leaseId, cancelHref, from, panel }:
   const [until, setUntil] = useState(""), [amount, setAmount] = useState(""), [paidOn, setPaidOn] = useState(form?.today ?? ""), [method, setMethod] = useState<"cash" | "bank_transfer">("bank_transfer");
   const [last5, setLast5] = useState(""), [reference, setReference] = useState(""), [requestId, setRequestId] = useState(() => crypto.randomUUID());
   const [busy, setBusy] = useState(false), inFlight = useRef(false), alertRef = useRef<HTMLParagraphElement>(null);
-  const [problem, setProblem] = useState<{ text: string; at?: Field } | null>(null), [no, setNo] = useState<PrepaidWhy | null>(null);
+  const [problem, setProblem] = useState<{ text: string; at?: Place } | null>(null), [no, setNo] = useState<PrepaidWhy | null>(null);
   const [review, setReview] = useState<Review | null>(null), [unsure, setUnsure] = useState(false), [done, setDone] = useState<Done | null>(null);
   useEffect(() => { if (problem) { alertRef.current?.scrollIntoView?.({ block: "center" }); alertRef.current?.focus({ preventScroll: true }); } }, [problem]);
 
@@ -92,7 +94,7 @@ function Prepaid({ locale, v4, leases, read, leaseId, cancelHref, from, panel }:
     if (result.error === "no") return setNo(result.no);
     if (result.error === "question") return setMaybe({ typed: `${input.until}|${input.amountMajor}|${input.paidOn}`, question: result.question, other: false });
     if (result.error === "flow") return setProblem({ text: refusal(locale, result.key), at: FIELD[result.key] });
-    if (result.error === "changed") { router.refresh(); return setProblem({ text: c.changed }); }
+    if (result.error === "changed") { router.refresh(); return setProblem({ text: c.changed, at: "bills" }); }
     if (result.error === "high") return setProblem({ text: fill(c.high, { month: monthOf(input.until), total: money(chosen?.dueMinor ?? "0") }), at: "amount" });
     if (result.error === "low") return setProblem({ text: c.low, at: "amount" });
     setProblem({ text: c.failed });
@@ -152,6 +154,7 @@ function Prepaid({ locale, v4, leases, read, leaseId, cancelHref, from, panel }:
             {form.months.map(month => <option key={month.month} value={month.month}>{monthOf(month.month)}{locale === "zh-TW" ? " 月" : ""}</option>)}</select>,
           <>{form.latest ? <p className={v4 ? "b4-m" : undefined} data-testid="prepaid-latest">{fill(c.latest, { date: prepaidDate(form.endDate!), month: monthOf(form.latest) })}</p> : null}
             {form.blocked ? <p className={v4 ? "b4-m" : undefined} data-testid="prepaid-blocked">{cannot(locale, form.blocked)}</p> : null}</>)}
+          {problem?.at === "bills" ? <p className={v4 ? "b4-note danger" : undefined} role="alert" ref={alertRef} tabIndex={-1} data-testid="prepaid-changed">{problem.text}</p> : null}
           {chosen ? <div className={v4 ? "b4-prepaid" : undefined} data-testid="prepaid-rows">
             {form.voided.length ? <p className={v4 ? "b4-m" : undefined} data-testid="prepaid-voided">{fill(c.voided, { month: form.voided.map(monthOf).join(c.join) })}</p> : null}
             <dl className={v4 ? "b4-facts" : "v3-prepaid-rows"}>

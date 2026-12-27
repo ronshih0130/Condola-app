@@ -63,7 +63,10 @@ test("both designs, the same steps: rows, refusals, the question, the confirmati
       await answers(answer); await next.click(); await page.getByText(line).waitFor(); assert.equal(await page.getByRole("alert").count(), 1); assert.equal(await amount.inputValue(), "30000");
       assert.equal(await page.locator("[aria-invalid]").count(), field ? 1 : 0); if (field) assert.equal(await field.getAttribute("aria-invalid"), "true");
     }
-    await answers({ ok: false, error: "changed" }); await next.click(); await page.getByText("帳單內容已更新。請核對後，再按「下一步」。").waitFor(); assert.equal(await page.evaluate(() => document.activeElement?.textContent), "帳單內容已更新。請核對後，再按「下一步」。"); assert.deepEqual([await until.inputValue(), await amount.inputValue(), await last5.inputValue()], ["2027-02", "30000", "12345"]); assert.equal(await page.evaluate(() => (window as unknown as W).refreshed), 1);
+    await answers({ ok: false, error: "changed" }); await next.click(); await page.getByText("帳單內容已更新。請核對後，再按「下一步」。").waitFor(); assert.equal(await page.evaluate(() => document.activeElement?.textContent), "帳單內容已更新。請核對後，再按「下一步」。"); assert.deepEqual([await until.inputValue(), await amount.inputValue(), await last5.inputValue()], ["2027-02", "30000", "12345"]);
+    // It stands directly above the bills it speaks of, and they are in view with it.
+    assert.equal(await page.getByTestId("prepaid-changed").evaluate(el => el.nextElementSibling?.getAttribute("data-testid")), "prepaid-rows"); assert.equal(await page.getByRole("alert").count(), 1);
+    for (const at of [await page.getByTestId("prepaid-changed").boundingBox(), await page.locator('[data-row="total"]').boundingBox()]) assert.ok(at && at.y >= 0 && at.y + at.height <= 800, JSON.stringify(at)); assert.equal(await page.evaluate(() => (window as unknown as W).refreshed), 1);
     // The question; another amount takes it away. 「是另一筆」 goes on with what was seen.
     const question = { of: { leaseId: "a", amountMajor: 21000, paidOn: "2027-01-03" }, shown: "q", ask: "QUESTION", typed: "TYPED", rows: [{ id: "p", report: false, text: "ROW" }] };
     await amount.fill("21000"); await answers({ ok: false, error: "question", question }); await next.click(); await page.getByText("QUESTION").waitFor(); assert.equal(await next.count(), 0);
