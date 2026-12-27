@@ -51,7 +51,7 @@ export const PEOPLE_AND_PLACES = rules([
   `(?<=(?:我叫|名叫|姓名|名字)(?:是|叫)?[:是]?\\s*)(?:${LATIN}|(?:歐陽|司馬|上官|諸葛|張簡|范姜)?${HAN}{2,3})`,
   `(?<=我是\\s*)(?:${LATIN}|${NAME}|${NICK})`, `(?<=[敝我]姓)${HAN}{1,2}`, `(?<=my name is )${LATIN}`, `(?<=叫我)(?:${LATIN}|${HAN}{1,3})(?=就好|即可|就可以)`,
   `(?<=(?:聯絡人|報修人|承租人|租客|室友|鄰居|屋主|師傅|朋友|同事|同學|老闆|男友|女友|老公|老婆|太太|媽|爸|哥|姊|姐|弟|妹|兒子|女兒|阿姨|叔叔|找|聯絡|聯繫|通知)(?:是|叫|:)*\\s*)(?:${NAME}|${NICK})`,
-  // The name on a bank account, as banks and people write it. A question about it stays: 「收款人帳號是多少」.
+  // The name on a bank account, as banks and people write it. A question about it stays: 「戶名跟帳號給我」.
   `(?<=(?:戶名|帳戶名稱|[收受匯付存]款人|轉帳人)(?:姓名)?(?:是|為|叫|:)*\\s*)(?![是為叫誰哪要不沒有寫錯對我你他她帳跟和與已昨今前剛名的也都會就請資填在用])(?:${LATIN}|${HAN}{2,4}(?=$|[\\s\\p{P}0-9]|已|剛|昨天|今天|匯|轉|付|繳|的|帳))`,
   // Banks hide a part of it: 林○文.
   `${SURNAME}[○〇Oo*x](?:${HAN}{1,2})?`,
