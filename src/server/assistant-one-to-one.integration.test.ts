@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
+import { asApiRole } from "./esign/line-source-guard.test";
 import { consentCoversCurrent, effectiveConsent } from "./consent";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { directContext, directEnabled, type DirectContext } from "./line/direct-store";
@@ -64,12 +65,12 @@ test("ASSISTANT off without a setting and only service_role can call either func
     assert.equal(row.prosecdef, true); assert.ok(row.proconfig.includes("search_path=pg_catalog, pg_temp"));
   }
   await enable();
-  await db.query("SET LOCAL ROLE authenticated");
+  await asApiRole(db, "authenticated");
   assert.equal(await one("SELECT key FROM platform_settings WHERE key=$1", [key]), undefined);
   assert.equal((await one("SELECT key FROM platform_settings WHERE key='line_platform'")).key, "line_platform");
-  await db.query("RESET ROLE"); await setting("assistant_form", { enabled: true }); await db.query("SET LOCAL ROLE authenticated");
+  await db.query("RESET ROLE"); await setting("assistant_form", { enabled: true }); await asApiRole(db, "authenticated");
   assert.equal(await one("SELECT key FROM platform_settings WHERE key='assistant_form'"), undefined, "the form's switch names accounts too");
-  await db.query("SET LOCAL ROLE service_role");
+  await asApiRole(db, "service_role");
   assert.ok(await read()); assert.ok(await book("direct"));
 });
 
