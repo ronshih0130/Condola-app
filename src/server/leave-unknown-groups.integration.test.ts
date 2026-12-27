@@ -16,7 +16,8 @@ import { disposableDbUrl } from "./test-disposable-db";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const secret = "local-test-secret", pepper = "local-test-pepper", destination = "U" + "f".repeat(32), provider = "provider-demo";
-const person = "U" + "a".repeat(32), group = "C" + "1".repeat(32), other = "C" + "2".repeat(32), room = "R" + "3".repeat(32);
+// Not one of the two LINE accounts the sample data already connects.
+const person = "U" + "d".repeat(32), group = "C" + "1".repeat(32), other = "C" + "2".repeat(32), room = "R" + "3".repeat(32);
 const day = 86_400_000, hash = (id: string) => groupHash(provider, id, pepper), code = () => randomBytes(12).toString("hex");
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>>, db: Client, channel: string, lease: string, identity: string, serial = 0;
 
@@ -81,7 +82,11 @@ test("PLT-60 off unless the setting says exactly true, and only the server may a
   assert.deepEqual(await harness()(event("join")), nothing);
   await setting({ enabled: true }); assert.equal(await toLeave(group), true);
   for (const role of ["anon", "authenticated"] as const) for (const call of ["line_group_to_leave($1,$2)", "line_group_set_up($1,$2)", "helper_group_left($1,$2,now())", "helper_group_redeem($1,$2,$2,$2,now())", "line_group_leave_on()"])
-    await assert.rejects(as(role, c => c.query(`SELECT app.${call}`, [channel, hash(group)])), { code: "42501" }, `${role} ${call}`);
+    await assert.rejects(as(role, c => c.query(`SELECT app.${call}`, call.includes("$1") ? [channel, hash(group)] : [])), { code: "42501" }, `${role} ${call}`);
+  // Asked of the catalog too: without a right to the schema every call is refused, whatever the function itself allows.
+  const may = async (role: string, name: string) => (await db.query("SELECT has_function_privilege($1,$2::regprocedure,'EXECUTE') v", [role, `app.${name}`])).rows[0].v as boolean;
+  for (const name of ["line_group_to_leave(uuid,text)", "helper_group_left(uuid,text,timestamptz)", "helper_group_redeem(uuid,text,text,text,timestamptz)", "line_group_leave_on()", "line_group_set_up(uuid,text)"])
+    for (const role of ["anon", "authenticated", "service_role"]) assert.equal(await may(role, name), role === "service_role" && !/^line_group_(leave_on|set_up)/.test(name), `${role} ${name}`);
   await assert.rejects(as("service_role", c => c.query("SELECT app.line_group_set_up($1,$2)", [channel, hash(group)])), { code: "42501" });
   for (const odd of [null, "", "short", groupHash("p", group, "x").toUpperCase()])
     assert.equal(await as("service_role", async c => (await c.query("SELECT app.line_group_to_leave($1,$2) v", [channel, odd])).rows[0].v), false, String(odd));
@@ -119,7 +124,7 @@ test("PLT-60 a code that ran out holds it nowhere; a company's own account never
 });
 test("PLT-60 a repeated or late \"removed\" event doesn't end a newer tie", async () => {
   const send = harness(), first = code(), second = code();
-  await prepare(first); await send(say(first)); const removed = event("leave");
+  await prepare(first); await send(say(first)); assert.deepEqual(await live(), [hash(group)]); const removed = event("leave");
   await send(removed); assert.deepEqual(await live(), []);
   await prepare(second); await send(say(second)); assert.deepEqual(await live(), [hash(group)]);
   await db.query("UPDATE app.helper_group_setups SET used_at=now()+interval '1 minute' WHERE ended_at IS NULL");
