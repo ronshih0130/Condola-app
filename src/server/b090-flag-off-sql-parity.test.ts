@@ -757,6 +757,8 @@ $&`)
         .replace('      ...(panel ? { confirmPanel: true, ', '      ...(confirmPlan === undefined ? {} : { confirmPlan }),\n$&')
         .replace('redirect(panel && result.proxied ? `${returnTo}&proxyDone=${encodeURIComponent(id)}` : returnTo);', 'redirect(panel ? await confirmedHref(session, returnTo, id, result.proxied === true) : returnTo);')
         .replace('key === "errors.firstBillCustodianMissing" || proxy &&', 'key === "errors.firstBillCustodianMissing" || key === "errors.paymentPlanChanged" || proxy &&')
+        // Spec-Change: MGT-120-AC13 (Design 2026-12-26) — the dialog for the owner also sends what it said about a deposit in the report.
+        .replace('...(proxy && proxyOwnerContactId ? { proxyOwnerContactId } : {}) } : {}),\n', '...(proxy && proxyOwnerContactId ? { proxyOwnerContactId } : {}),\n        ...(proxy && formData.has("depositShown") ? { depositShown: text(formData.get("depositShown")) } : {}) } : {}),\n')
         // Spec-Change: MGT-223-AC3 — a refused 編輯物件 answers the open form, which keeps what was typed, instead of leaving the page.
         .replace("export async function actionUpdateProperty(formData: FormData) {", "/** A refusal goes back to the open form, which keeps what was typed; a finished save leaves by redirect. */\nexport async function actionUpdateProperty(formData: FormData): Promise<ActionState> {")
         .replace("  const back = `/m/properties/${propertyId}/edit`;\n", "")

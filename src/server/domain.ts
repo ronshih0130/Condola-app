@@ -2,6 +2,8 @@ import { isOwnerPaymentPersona, lockOwnerDecision, pendingReportsOn, reportPrevi
 import { ALLOCATION_BILLS_SQL, planPaymentAllocation, type AllocationInvoice, type PaymentAllocation } from "./payment-allocation";
 import { confirmPlanOn } from "./mgt195-confirm-plan";
 import { confirmPlanValue } from "../lib/confirm-plan";
+import { depositShownValue, ownerDepositPart } from "../lib/owner-deposit-part";
+import { reportDepositOn } from "./b074-record-money";
 import { lockRepairAssignment } from "./b073-offboarding";
 import { renewalHandoffId, renewalLeaseInput } from './b071-renewal-context';
 import { reportRowSql } from "./b3-money-month";
@@ -2446,7 +2448,7 @@ export async function retryPaymentRowBusy<T>(fn: () => Promise<T>, waits: readon
   }
 }
 
-export async function confirmPayment(session: Session, paymentId: string, options: {proxyOwnerConfirmed?: boolean; source?: string; confirmPanel?: boolean; confirmPlan?: string; proxyOwnerContactId?: string; ownerPreviewVersion?: string; recordedShown?: string} = {}) {
+export async function confirmPayment(session: Session, paymentId: string, options: {proxyOwnerConfirmed?: boolean; source?: string; confirmPanel?: boolean; confirmPlan?: string; proxyOwnerContactId?: string; depositShown?: string; ownerPreviewVersion?: string; recordedShown?: string} = {}) {
   session = await guardEffectiveSession(session, "pay.record");
   if (session.kind === "staff") {
     assertStaff(session, ["admin", "manager", "accountant"], "pay.record");
@@ -2538,6 +2540,11 @@ export async function confirmPayment(session: Session, paymentId: string, option
       // MGT-195-AC1: the bills are locked. If they are no longer what the panel showed, or it showed none and there are some now, nothing is saved.
       if (options.confirmPlan !== undefined && confirmPlanValue(await confirmPlanOn(c,session.orgId,payment,invoices)) !== options.confirmPlan) {
         throw new FlowError("errors.paymentPlanChanged");
+      }
+      // MGT-120-AC13: nor if the dialog for the owner said something else about the deposit: another holder, or an entry made meanwhile.
+      if (options.confirmPanel && options.proxyOwnerConfirmed && options.depositShown !== undefined) {
+        const facts = await reportDepositOn(c, session.orgId, payment.id);
+        if (depositShownValue(facts && ownerDepositPart(facts, Number(payment.amount_minor))) !== options.depositShown) throw new FlowError("errors.paymentPlanChanged");
       }
     }
     // MGT-226-AC3a, AC7, AC8: the panel, the direct buttons, the API, for the owner and the owner's own page.

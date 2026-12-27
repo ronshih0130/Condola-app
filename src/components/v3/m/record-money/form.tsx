@@ -18,6 +18,7 @@ import { PaymentMonthNote } from "../money/payment-month-note";
 import { mgt226Copy } from "../../../../i18n/lanes/brand-v3-mgt226";
 import { paymentRequestCopy } from "../../../../i18n/lanes/reminders";
 import { namedRefusal } from "../../../../lib/named-refusal";
+import { ownerDepositPart } from "../../../../lib/owner-deposit-part";
 import { MaybeRecorded, StillWaiting, WaitingReports } from "../../../waiting-reports";
 import type { RecordingQuestion } from "../../../../server/recording-question";
 import { recordingQuestionAction } from "../../../../server/recording-question-actions";
@@ -240,7 +241,7 @@ export function useRecordMoney({ choices, topups = [], today, initialLeaseId, en
 export function OwnerReview({ dialog, v4 = false }: { dialog: NonNullable<ReturnType<typeof useRecordMoney>["dialog"]>; v4?: boolean }) {
   const { lease, payload, saving, busy, error, alertRef, confirm, cancel, changed, retry } = dialog;
   const minor = Math.round(payload.amountMajor * 100);
-  const deposit = lease.beforeDepositMinor === null ? 0 : Math.min(lease.depositMinor, minor - lease.beforeDepositMinor);
+  const deposit = ownerDepositPart(lease, minor);
   const rows = [
     [makeT("zh-TW")("i_owner"), lease.ownerName], [panel.amount, money(minor, lease.currency)],
     [c.receivedOn, payload.paidOn], [c.method, payload.method === "cash" ? c.cash : c.transfer],
@@ -253,9 +254,9 @@ export function OwnerReview({ dialog, v4 = false }: { dialog: NonNullable<Return
       const pair = <><dt>{label}</dt><dd>{value}</dd></>;
       return v4 ? <div key={label}>{pair}</div> : <React.Fragment key={label}>{pair}</React.Fragment>;
     })}</dl>
-    {deposit > 0 && lease.custodian ? <div className={v4 ? "b4-note" : "v3-ops-note"}>
-      <p>{(lease.depositByHand ? c.depositByHand : lease.custodian === "owner" ? c.ownerDeposit : c.companyDeposit).replace("{amount}", money(deposit, lease.currency))}</p>
-      {lease.custodian === "company" && <p>{c.recoverDeposit}</p>}
+    {deposit ? <div className={v4 ? "b4-note" : "v3-ops-note"}>
+      <p>{(deposit.byHand ? c.depositByHand : deposit.custodian === "owner" ? c.ownerDeposit : c.companyDeposit).replace("{amount}", money(deposit.amountMinor, lease.currency))}</p>
+      {deposit.custodian === "company" && <p>{c.recoverDeposit}</p>}
     </div> : null}
     <p>{c.check}</p>
     {error && <p role="alert" className={v4 ? "b4-note danger" : "v3-ops-fail"} ref={alertRef} tabIndex={-1}>{error}</p>}

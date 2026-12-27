@@ -2,6 +2,7 @@
 
 import React, { type ReactNode } from "react";
 import Link from "@/components/link";
+import { ImportDepositLink } from "@/components/import-deposit-link";
 import { useLocale, useT } from "@/components/locale";
 import { brandV3NavigationCopy, brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { brandV4ImportCopy } from "@/i18n/lanes/brand-v4-import";
@@ -106,7 +107,7 @@ export function ImportV4({ view: v }: { view: ImportViewV4 }) {
       {v.already ? <p data-testid="import-duplicate-notice">{v.already}</p> : null}</header>
     <p>{v.next}</p>
     <div data-testid="import-result-actions"><Link className="b4-btn pri wide" href="/m/owners" data-testid="import-go-owners">{c.owners}</Link>
-      <div className="b4-row"><Link className="b4-lk" href="/m/properties" data-testid="import-go-props">{t("im_go_props")}</Link><Link className="b4-lk" href="/m/leases">{t("im_go_leases")}</Link>{download()}
+      <div className="b4-row"><Link className="b4-lk" href="/m/properties" data-testid="import-go-props">{t("im_go_props")}</Link><Link className="b4-lk" href="/m/leases">{t("im_go_leases")}</Link><ImportDepositLink className="b4-lk" />{download()}
         <button type="button" className="b4-lk" data-testid="import-again" onClick={v.again}>{t("im_again")}</button></div></div>
     {notes}
     <section aria-labelledby="b4-imp-made" data-testid="import-summary"><h2 id="b4-imp-made" className="b4-h2">{t("im_done_chip")}</h2><dl className="b4-facts">
