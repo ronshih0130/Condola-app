@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { addMonths, firstNewMonth, lastWholeMonth, monthInBetween, monthsToChoose, newBills, restsOf, splitPayment, totalOf, undoneState, voidedToName,
+import { addMonths, firstNewMonth, lastWholeMonth, monthInBetween, monthsToChoose, newBills, restsOf, splitPayment, startsWithin, totalOf, undoneState, voidedToName,
   type OpenBill, type PlannedMonth, type PlannedPart } from "./prepaid-rent-rules";
 
 const nt = (amount: number) => String(amount * 100);
@@ -158,6 +158,13 @@ test("AC4: on the same day the earlier month goes first, a bill without a period
 test("the amount: whole, above zero, and at least one new bill", () => {
   for (const amount of ["0", "-1", "1.5", "", "abc"]) assert.throws(() => splitPayment(amount, [], newBills(months(1))), { key: "errors.amount" });
   assert.throws(() => splitPayment("100", [], []), /without a new bill/);
+});
+
+test("AC2: a first month that the lease doesn't fill isn't offered; no whole month left is said first", () => {
+  assert.equal(startsWithin(monthsToChoose("2027-01", null, "2027-01-20").months, "2027-01-16"), true);
+  assert.equal(startsWithin(monthsToChoose("2027-01", null, "2027-01-20").months, "2027-01-01"), false);
+  assert.equal(startsWithin(monthsToChoose("2027-02", null, "2027-01-20").months, "2027-01-16"), false, "its first bill is there already");
+  assert.equal(startsWithin(monthsToChoose("2027-01", "2027-01-25", "2027-01-20").months, "2027-01-16"), false, "sentence 20 instead");
 });
 
 test("what proves that nothing was saved: a code of PostgreSQL, but none about the connection, a shutdown or an unknown end", () => {

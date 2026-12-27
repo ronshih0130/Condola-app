@@ -34,7 +34,6 @@ test.before(async () => {
   await q("DELETE FROM month_closes WHERE org_id=$1", [org]);
   await setOwnerPaymentFlags(db, true, ["mgt176_payee_s1", "payment_results_v2", "brand_v2", "brand_v3"]);
   await q("UPDATE platform_settings SET value=value||jsonb_build_object('expires_at',to_char((now() AT TIME ZONE 'UTC')+interval '1 day','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')) WHERE key='mgt176_payee_s1'");
-  await q("UPDATE organizations SET feature_flags=feature_flags||'{\"b135b_custodian_settings\":true}' WHERE id=$1", [org]);
   for (const key of ["billing_previews", "monthly_rent_posting"]) {
     await q("INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text))) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, org]);
     await q("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [org, key]);
@@ -166,6 +165,9 @@ test("what the page may not say: a credit, a first month that isn't whole, a lea
   await q("UPDATE invoice_lines SET charge_type='credit',unit_amount_minor=-80000,amount_minor=-80000 WHERE invoice_id=$1", [below]);
   assert.deepEqual(await q("SELECT status::text,balance_minor::text AS balance FROM invoices WHERE id=$1", [below]), [{ status: "open", balance: "-80000" }]);
   assert.deepEqual(await why(credit), { state: "no", leaseId: credit.lease, why: "credit", amountMinor: "80000", currency: "TWD" });
+  const old = await home(), cent = await bill(old, month(-1)); await q("UPDATE invoice_lines SET unit_amount_minor=1,amount_minor=1 WHERE invoice_id=$1", [cent]);
+  assert.deepEqual(await check(await form(old, 1, 10_000)), { ok: false, error: "flow", key: "errors.amount" }, "NT$0.01 would be left, and read as nothing");
+  assert.deepEqual(await check(await form(old, 1, 10_000.01)), { ok: true, step: "check", bills: 1, rests: [] });
   const part = await home({ start: `${now}-16` }); assert.deepEqual(await why(part), { state: "no", leaseId: part.lease, why: "between", month: now });
   const left = await home(); await q("UPDATE leases SET status='terminated',terminated_on=$2 WHERE id=$1", [left.lease, today]); assert.equal((await why(left)).why, "moveOut");
   const x = await home({ end: `${month(5)}-28` });

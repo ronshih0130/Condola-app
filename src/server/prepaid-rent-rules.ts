@@ -57,6 +57,9 @@ export function monthsToChoose(first: string, endDate: string | null, today: str
   return { months, leaseIsLimit: months.length < all.length };
 }
 
+/** AC2: the lease starts within the first month that could be chosen. That bill isn't for a whole month and is made in 「帳單預覽」 (17). */
+export const startsWithin = (months: readonly string[], startDate: string): boolean => months[0] === startDate.slice(0, 7) && !startDate.endsWith("-01");
+
 export type PlannedPart = { kind: string; state: string; amountMinor: string | null; sourceId: string | null; frequency: string | null };
 export type PlannedMonth = { month: string; dueDate: string; totalMinor: string; parts: PlannedPart[] };
 export type NewBill = PlannedMonth & { /** What an earlier new bill already holds, left out here. */ usedUp: PlannedPart[] };

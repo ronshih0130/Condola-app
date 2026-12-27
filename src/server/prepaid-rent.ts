@@ -19,10 +19,9 @@ import { lockOwnerMonths } from "./owner-open-month";
 import { companyDaySql } from "./paid-date";
 import { ALLOCATION_BILLS_SQL } from "./payment-allocation";
 import { lockPaymentResultContext } from "./payment-result-events";
-import { can } from "./perms";
 import { mayPrepay, prepaidSwitchesOn } from "./prepaid-rent-access";
 import { planMonths } from "./prepaid-rent-plan";
-import { firstNewMonth, lastWholeMonth, monthInBetween, monthsToChoose, newBills, restsOf, splitPayment, totalOf, undoneState, voidedToName,
+import { firstNewMonth, lastWholeMonth, monthInBetween, monthsToChoose, newBills, restsOf, splitPayment, startsWithin, totalOf, undoneState, voidedToName,
   type NewBill, type OpenBill, type PlannedMonth, type Split } from "./prepaid-rent-rules";
 import { questionOn, type RecordingQuestion } from "./recording-question";
 import { isUuid } from "./repair-rules";
@@ -94,7 +93,7 @@ const MONTHS_SQL = `SELECT DISTINCT to_char(m.day,'YYYY-MM') AS month, i.status:
 const OPEN_SQL = `SELECT id::text, to_char(coalesce(period_start,due_date),'YYYY-MM') AS month, due_date::text AS "dueDate", period_start::text AS "periodStart", balance_minor::text AS "balanceMinor"
   FROM invoices WHERE org_id=$1 AND lease_id=$2 AND ${ALLOCATION_BILLS_SQL}`;
 
-type Prepared = { form: PrepaidForm; open: OpenBill[]; planned: PlannedMonth[]; bills: NewBill[] };
+type Prepared = { form: PrepaidForm; open: OpenBill[]; planned: PlannedMonth[]; bills: NewBill[]; keeper: boolean };
 /** What the page shows for one lease, or why it makes nothing. Reads only; saving calls it again under its locks. */
 async function prepareOn(client: Client, session: Session, leaseId: string): Promise<{ no: PrepaidWhy } | Prepared> {
   const ids = [session.orgId, leaseId];
@@ -115,9 +114,8 @@ async function prepareOn(client: Client, session: Session, leaseId: string): Pro
   const between = monthInBetween(billed, current);
   if (between) return { no: { why: "between", month: between } };
   const first = firstNewMonth(billed, current), { months, leaseIsLimit } = monthsToChoose(first, lease.endDate, lease.today);
-  // The lease's first month isn't a whole one: its bill is made in 「帳單預覽」, as today (17).
-  if (first === lease.startDate.slice(0, 7) && !lease.startDate.endsWith("-01")) return { no: { why: "between", month: first } };
   if (!months.length) return { no: { why: "noMonth", endDate: lease.endDate! } };
+  if (startsWithin(months, lease.startDate)) return { no: { why: "between", month: first } };
   const plans = await planMonths(client, session, leaseId, months, lease.today), stop = plans.find(plan => !plan.ready);
   const refused = stop && !stop.ready ? { month: stop.month, reason: stop.reason, ...(stop.item ? { item: stop.item } : {}) } : null;
   if (refused?.month === first) return { no: { why: "month", ...refused } };
@@ -126,7 +124,7 @@ async function prepareOn(client: Client, session: Session, leaseId: string): Pro
   // What the page and its confirmation say: the bills with their parts, and the lease's last day and electricity (sentence 10).
   const shown = (count: number) => sha256(JSON.stringify([session.orgId, leaseId.toLowerCase(), lease.endDate, lease.electricity === true, open.map(bill => [bill.id, bill.balanceMinor]),
     bills.slice(0, count).map(bill => [bill.month, bill.dueDate, bill.totalMinor, bill.parts.map(part => [part.kind, part.amountMinor])])]));
-  return { planned, open, bills, form: { leaseId, currency: lease.currency, today: lease.today, endDate: lease.endDate, blocked: refused, voided: voidedToName(billed, current),
+  return { planned, open, bills, keeper: plans[0].ready?.keeper === true, form: { leaseId, currency: lease.currency, today: lease.today, endDate: lease.endDate, blocked: refused, voided: voidedToName(billed, current),
     latest: leaseIsLimit && !refused ? lastWholeMonth(lease.endDate) : null, open: open.map(bill => ({ month: bill.month!, balanceMinor: bill.balanceMinor })), electricity: lease.electricity === true,
     months: bills.map((bill, i) => ({ month: bill.month, dueDate: bill.dueDate, totalMinor: bill.totalMinor, dueMinor: totalOf(open, bills.slice(0, i + 1)), shown: shown(i + 1) })) } };
 }
@@ -234,9 +232,10 @@ async function writeOn(client: Client, session: Session, input: PrepaidInput & {
   if (at < 0 || prepared.form.months[at].shown !== input.shown) refuse("changed");
   const bills = prepared.bills.slice(0, at + 1), split = splitPayment(String(input.amount), prepared.open, bills);
   if (split === "high" || split === "low") return refuse(split);
-  // Whole dollars, as every page shows them: otherwise a rest of some cents would read as nothing. Only a total that has cents itself may have them.
-  if (input.amount % 100 !== 0 && String(input.amount) !== split.totalMinor) throw new FlowError("errors.amount");
-  if (bills[0].parts.some(part => part.kind === "deposit")) await assertKeeper(client, session, input.leaseId);
+  // Every page shows whole dollars, so a rest of some cents would read as nothing.
+  if (restsOf(split).some(rest => BigInt(rest.restMinor) % BigInt(100) !== BigInt(0))) throw new FlowError("errors.amount");
+  // AC5: the payment's writer asks for the deposit's keeper only when its bill is paid in full. Here it's asked for in any case.
+  if (bills[0].parts.some(part => part.kind === "deposit") && !prepared.keeper) throw new FlowError("errors.firstBillCustodianMissing");
 
   await lockElectricityOn(client, session, input.leaseId);
   const ids: string[] = [];
@@ -252,16 +251,6 @@ async function writeOn(client: Client, session: Session, input: PrepaidInput & {
     throw new TakenBack({ ok: true, step: "check", bills: bills.length, rests: restsOf(split) });
   }
   return { bills: bills.length, paymentId: saved.paymentId, reportMonth: saved.reportMonth, reportStart: saved.reportStart };
-}
-
-/** AC5: the writer of the payment asks for the deposit's keeper only when its bill is paid in full. Here it's asked for in any case.
- * Where the setting isn't in use, or this person may not see it, the writer's own question stays the only one. */
-async function assertKeeper(client: Client, session: Session, leaseId: string) {
-  if (!can(session, "props.view")) return;
-  const { answer } = await asService(client, () => one<{ answer: { status?: string; resolved?: string | null } }>(client,
-    "SELECT app.b135b_read_custodian($1::uuid,$2::uuid,$3::text,$4::uuid,'property',(SELECT property_id FROM leases WHERE org_id=$1::uuid AND id=$5::uuid)) AS answer",
-    [session.orgId, session.liveOrgId, session.environment, session.sessionId, leaseId]));
-  if (answer.status === "ok" && !answer.resolved) throw new FlowError("errors.firstBillCustodianMissing");
 }
 
 /** The writer locks for each bill the home, then its electricity, then the company's row of bill numbers. From the second bill on we
