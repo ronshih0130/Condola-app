@@ -23,7 +23,7 @@ const preview = {
   propertyAmounts: [], expenses: [], payments: [], left: null,
 };
 
-async function show(v4: boolean, note: Awaited<ReturnType<typeof previewEarlierReport>>, role = "accountant", locale = "zh-TW") {
+async function show(v4: boolean, note: Awaited<ReturnType<typeof previewEarlierReport>> | Error, role = "accountant", locale = "zh-TW") {
   let reads = 0;
   const mocks: Record<string, unknown> = {
     "@/server/consent-gate": { requireCurrentConsent: async () => {} },
@@ -32,7 +32,7 @@ async function show(v4: boolean, note: Awaited<ReturnType<typeof previewEarlierR
     "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
     "@/server/brand-v4": { pageBrandV4: async () => v4 },
     "@/server/money": { taipeiToday: () => "2026-03-01" },
-    "@/server/owner-report-check": { previewEarlierReport: async () => { reads++; return note; } },
+    "@/server/owner-report-check": { previewEarlierReport: async () => { reads++; if (note instanceof Error) throw note; return note; } },
     "@/server/statement-preview": { statementPreview: async () => preview },
     "@/components/dialogs": { PreviewGenerateForm: ({ label }: { label: string }) => <button data-testid="issue">{label}</button> },
   };
@@ -110,3 +110,9 @@ for (const v4 of [false, true]) {
     }
   });
 }
+
+test("3.0: when the last look for a changed report fails, a viewer still reads the amounts, without the warning", async () => {
+  const html = await show(false, new Error("synthetic: no connection"), "manager");
+  assert.match(html, /NT\$54,000/);
+  assert.doesNotMatch(html, /changed-report-warning/);
+});

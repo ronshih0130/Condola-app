@@ -78,8 +78,9 @@ export default async function StatementPreviewPage({
   if (preview === undefined && !required?.unreadable) return failure();
   const v3 = await brandV3EnabledForOrg(session.orgId);
   const modern = v3 && await v4();
-  // MGT-182-AC11: in 3.0 a viewer sees the warning only, never instructions to make a missing report.
-  const note = v3 && !modern && !can(session, "stmt.generate") ? await previewEarlierReport(session, owner, month) : earlier;
+  // MGT-182-AC11: in 3.0 a viewer sees the warning only, never instructions to make a missing report. The amounts are read already:
+  // when this last look fails, the page stands without the warning.
+  const note = v3 && !modern && !can(session, "stmt.generate") ? await previewEarlierReport(session, owner, month).catch(() => null) : earlier;
   const close = monthCloseCopy(session.locale), today = taipeiToday();
   const button = modern ? "b4-btn pri" : "btn pri";
   const warning = v3 && note && "correctionId" in note && note.currency === (preview?.currency ?? row.currency)
