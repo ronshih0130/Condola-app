@@ -99,7 +99,7 @@ test("B-014 every person gets the same answer before and after, in the function,
   for (const [n, row] of seeded.entries()) reports[`seed ${n}`] = row.id;
   const wrongCompany: Person = { session: { ...owner.session, orgId: ORG2_ID, liveOrgId: ORG2_ID } };
   const people: Record<string, Person> = { owner, former, leaving, coming, coOwner, archived, notOwner, stranger, foreign, keeper, seller, wrongCompany, admin: { session: admin },
-    seedOwner: { session: await decisionSession(db, USERS.owner, "owner") }, tenant: { session: await decisionSession(db, USERS.tenant, "tenant") }, vendor: { session: await decisionSession(db, (await make()).session.userId, "vendor" as never) } };
+    seedOwner: { session: await decisionSession(db, USERS.owner, "owner") }, tenant: { session: await decisionSession(db, USERS.tenant, "tenant") }, vendor: { session: { ...(await make()).session, kind: "vendor" as never } } };
   const everything = async () => {
     const all: Record<string, string> = {};
     for (const [who, person] of Object.entries(people)) for (const [what, statement] of Object.entries(reports)) for (const [way, said] of Object.entries(await answers(person, statement))) all[`${who} | ${what} | ${way}`] = said;
