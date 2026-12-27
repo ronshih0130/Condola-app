@@ -196,6 +196,16 @@ test("MGT-240-AC1 partial security deposits are listed and cannot be recorded in
   assert.equal((await h.db.query("SELECT 1 FROM app.b011_requests WHERE org_id=$1 AND request_id=$2", [ORG_ID, request.requestId])).rowCount, 0);
 });
 
+test("MGT-240-AC1 a tenant who stays past the end date is listed and the security deposit is recorded", async () => {
+  const home = await lease({ start: shift(-800) });
+  assert.equal((await h.db.query("SELECT end_date<$2::date AS over FROM leases WHERE id=$1", [home.id, today])).rows[0].over, true);
+  const row = await displayed(home.id);
+  assert.deepEqual([row.amountMinor, row.paidMinor, row.keeper, row.block], [AMOUNT, "0", "company", null]);
+  assert.deepEqual(await save([{ ...entry(row, home.start), fromStart: true }]), ["saved"]);
+  assert.deepEqual((await receipts(home.id)).map(item => [item.amount, item.day]), [[AMOUNT, home.start]]);
+  assert.ok((await listed()).every(item => item.leaseId !== home.id));
+});
+
 test("MGT-185a-AC5/AC10 and MGT-110 record in full for past, current and future starts before the first bill", async () => {
   const homes = [await lease({ custody: "owner" }), await lease({ start: today }), await lease({ start: shift(1) })];
   assert.equal(await hold(homes[0].id), "pending");
