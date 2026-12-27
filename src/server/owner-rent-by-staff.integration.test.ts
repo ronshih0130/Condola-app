@@ -432,9 +432,12 @@ async function dialog(id: string, actor = manager) {
   assert.ok(panel.state === "ready");
   return panel;
 }
-/** What the open dialog sends. */
-const confirmFor = async (x: Home, id: string, shown?: string) => confirmPayment(manager, id, { confirmPanel: true, proxyOwnerConfirmed: true, proxyOwnerContactId: x.owner,
-  depositShown: shown ?? depositShownValue((await dialog(id)).proxyDeposit) });
+/** What the open dialog sends, with 「是另一筆」 where it asked about the same payment. */
+const confirmFor = async (x: Home, id: string, shown?: string) => {
+  const panel = await dialog(id);
+  return confirmPayment(manager, id, { confirmPanel: true, proxyOwnerConfirmed: true, proxyOwnerContactId: x.owner,
+    depositShown: shown ?? depositShownValue(panel.proxyDeposit), ...(panel.recorded ? { recordedShown: panel.recorded.shown } : {}) });
+};
 const entries = async (x: Fixture) => (await q(`SELECT deposit_custodian,amount_minor::int AS amount FROM app.deposit_receipts
   WHERE lease_id=$1 AND source_invoice_id=$2 AND event_type='receipt'`, [x.lease, x.invoice])).rows;
 
