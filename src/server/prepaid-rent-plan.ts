@@ -19,8 +19,8 @@ type Raw = { state?: unknown; reason?: unknown; dueDate?: unknown; totalMinor?: 
 const PLAN_SQL = `WITH allowed AS MATERIALIZED (
     SELECT app.j32_issue_authority($1::uuid,$2::uuid,$3::text,$4::uuid) IS NOT NULL AND app.j32_issue_flags_on($1::uuid) AS ok)
   SELECT m.month, CASE WHEN a.ok THEN app.j32_full_bill_plan($1::uuid,$5::uuid,(m.month||'-01')::date,$7::date) END AS plan, a.ok,
-      a.ok AND EXISTS (SELECT 1 FROM public.leases l CROSS JOIN LATERAL app.b135_resolve_custodian(l.org_id,l.property_id,clock_timestamp()) r
-        WHERE l.org_id=$1::uuid AND l.id=$5::uuid AND r.custodian IS NOT NULL) AS keeper
+      CASE WHEN a.ok THEN EXISTS (SELECT 1 FROM public.leases l CROSS JOIN LATERAL app.b135_resolve_custodian(l.org_id,l.property_id,clock_timestamp()) r
+        WHERE l.org_id=$1::uuid AND l.id=$5::uuid AND r.custodian IS NOT NULL) ELSE false END AS keeper
     FROM allowed a CROSS JOIN unnest($6::text[]) WITH ORDINALITY AS m(month,at) ORDER BY m.at`;
 
 export async function planMonths(client: Client, session: Session, leaseId: string, months: readonly string[], today: string): Promise<MonthPlan[]> {

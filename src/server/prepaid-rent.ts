@@ -114,8 +114,9 @@ async function prepareOn(client: Client, session: Session, leaseId: string): Pro
   const between = monthInBetween(billed, current);
   if (between) return { no: { why: "between", month: between } };
   const first = firstNewMonth(billed, current), { months, leaseIsLimit } = monthsToChoose(first, lease.endDate, lease.today);
-  if (!months.length) return { no: { why: "noMonth", endDate: lease.endDate! } };
-  if (startsWithin(months, lease.startDate)) return { no: { why: "between", month: first } };
+  const within = startsWithin(months, lease.startDate);
+  if (months.length === (within ? 1 : 0)) return { no: { why: "noMonth", endDate: lease.endDate! } };
+  if (within) return { no: { why: "between", month: first } };
   const plans = await planMonths(client, session, leaseId, months, lease.today), stop = plans.find(plan => !plan.ready);
   const refused = stop && !stop.ready ? { month: stop.month, reason: stop.reason, ...(stop.item ? { item: stop.item } : {}) } : null;
   if (refused?.month === first) return { no: { why: "month", ...refused } };

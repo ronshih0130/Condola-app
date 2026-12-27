@@ -169,6 +169,9 @@ test("what the page may not say: a credit, a first month that isn't whole, a lea
   assert.deepEqual(await check(await form(old, 1, 10_000)), { ok: false, error: "flow", key: "errors.amount" }, "NT$0.01 would be left, and read as nothing");
   assert.deepEqual(await check(await form(old, 1, 10_000.01)), { ok: true, step: "check", bills: 1, rests: [] });
   const part = await home({ start: `${now}-16` }); assert.deepEqual(await why(part), { state: "no", leaseId: part.lease, why: "between", month: now });
+  // The same lease until the last day of its only month: no whole month at all.
+  const [{ last }] = await q<{ last: string }>("SELECT (($1::date+interval '1 month')::date-1)::text AS last", [`${now}-01`]), only = await home({ start: `${now}-16`, end: last });
+  assert.deepEqual(await why(only), { state: "no", leaseId: only.lease, why: "noMonth", endDate: last });
   const left = await home(); await q("UPDATE leases SET status='terminated',terminated_on=$2 WHERE id=$1", [left.lease, today]); assert.equal((await why(left)).why, "moveOut");
   const x = await home({ end: `${month(5)}-28` });
   await untouched(x, async () => { for (const act of [check, save]) assert.deepEqual(await act(await form(x, 2, 19_999.99)), { ok: false, error: "flow", key: "errors.amount" }); });
