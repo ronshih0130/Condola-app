@@ -126,6 +126,17 @@ test("B-014 every person gets the same answer before and after, in the function,
     if (!(who === "tenant" || who === "vendor") || kind === "owner") assert.equal(now[`${who} | ${what} | ${kind} ${mode}`], "null", `${who} | ${what} | ${kind} ${mode}`);
 });
 
+test("B-014 without the company's switch the history says so, and only to who may read the report", async () => {
+  const mine = await syntheticOwner(db), other = await syntheticOwner(db), one = await home(); await owns(mine.contact, one); await owns(other.contact, await home());
+  const statement = await report(mine.contact, [one]), history = async (person: Person) => (await answers(person, statement))["owner history"];
+  const seen = async () => [await history({ session: mine.session }), await history({ session: other.session })];
+  await q("UPDATE organizations SET feature_flags=feature_flags-'owner_net_ledger' WHERE id=$1", [ORG_ID]);
+  try {
+    const now = await seen(); assert.match(now[0], /"unavailable": true/); assert.equal(now[1], "null");
+    await db.query(undo); try { assert.deepEqual(await seen(), now); } finally { await db.query(apply); }
+  } finally { await q("UPDATE organizations SET feature_flags=feature_flags||'{\"owner_net_ledger\":true}'::jsonb WHERE id=$1", [ORG_ID]); }
+});
+
 test("B-014 the rule itself is for no caller, and a missing answer is a no", async () => {
   const signature = "app.owner_report_reader(uuid,uuid,uuid[],date)";
   for (const role of ["anon", "authenticated", "service_role"]) assert.equal((await q("SELECT has_function_privilege($1,$2,'EXECUTE') p", [role, signature]))[0].p, false, role);

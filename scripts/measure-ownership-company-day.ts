@@ -76,11 +76,15 @@ test(`OWN-33 authenticated owner and staff plans, ${size} uncommitted leases`, a
         reports: false, legacyInvites: false, invites: false, delivery: false, renew: false, leaseEnd: false,
       }));
     }
-    // Use both guarded files, omitting only their outer transaction commands.
+    // Use the guarded files, omitting only their outer transaction commands. 20261231235980 is written on top of this one, so it goes first and comes back last.
+    const run = (dir: string, name: string) => db.query(readFileSync(`${dir}/${name}`, "utf8").replace(/^(BEGIN|COMMIT);$/gm, ""));
+    const later = "20261231235980_one_report_reader.sql";
+    await run("scripts/rollback", later);
     for (const [dir, version] of [["scripts/rollback", "old"], ["supabase/migrations", "new"]]) {
-      await db.query(readFileSync(`${dir}/${file}`, "utf8").replace(/^(BEGIN|COMMIT);$/gm, ""));
+      await run(dir, file);
       await plans(version);
     }
+    await run("supabase/migrations", later);
   } finally {
     try { await db.end(); } finally { await clone.cleanup(); } // Disconnect rolls back the entire fixture.
   }
