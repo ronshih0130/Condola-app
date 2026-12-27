@@ -35,7 +35,7 @@ async function as<T>(who: { user: string; org?: string; env?: string } | "servic
     const value = (await c.query(sql, values)).rows[0]?.v as T; await c.query("COMMIT"); return value;
   } catch (error) { await c.query("ROLLBACK").catch(() => {}); throw error; } finally { await c.end(); }
 }
-const admin = { user: USERS.admin };
+const admin: { user: string } = { user: USERS.admin };
 type Shown = { id: string; name: string | null; members: number | null; silent: string | null; told: boolean; confirmedAt: string | null; tiedAt: string | null; codeUntil: string | null;
   owners: { contactId: string; listed: boolean; present: boolean; connected: boolean; ownerNow: boolean }[]; others: { contactId: string }[] };
 const list = (who = admin) => as<Shown[]>(who, "SELECT app.owner_group_list($1) v", [ORG_ID]);
