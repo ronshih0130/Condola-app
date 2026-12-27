@@ -76,6 +76,54 @@ test("PLT-59 persona-only entry is distinct from explicit org and flow selectors
  }
 });
 
+const fixedTenantPages = ["/t/pay", "/t/pay?report=1", "/t/messages"];
+test("fixed tenant pages round-trip with or without a company", () => {
+ for (const next of fixedTenantPages) {
+  const explicit = new URL(buildLiffUrl({ liffId: id, portal: "tenant", orgId: org, next }));
+  const discovery = new URL(buildLiffUrl({ liffId: id, portal: "tenant", next }));
+  assert.equal(explicit.searchParams.get("next"), next);
+  assert.equal(discovery.searchParams.has("org"), false);
+  assert.equal(discovery.searchParams.get("next"), next);
+  assert.deepEqual(parseLiffSelectors(explicit.search), { kind: "portal", portal: "tenant", org, next });
+  assert.deepEqual(parseLiffSelectors(discovery.search), { kind: "persona", portal: "tenant", next });
+ }
+ assert.deepEqual(parseLiffSelectors("?portal=tenant"), { kind: "persona", portal: "tenant" });
+});
+
+test("fixed tenant pages accept only exact destinations and the tenant persona", () => {
+ const nearMisses = ["/t/pay/", "/T/pay", "/t/pay?report=0", "/t/pay?report=1&x=1", "/t/pay?x=1&report=1", "/t/pay?report=1#a",
+  "/t/pay?", "//t/pay", "/t/pay%3Freport=1", "/t/pay?report=%31", "/t/pay?Report=1", "/t/pay?report=1&report=1", "/t/messages?error=x",
+  "/t/messages/1", "/t/repairs", "https://local.test/t/pay", "/t/pay\n"];
+ for (const orgId of [org, undefined]) {
+  for (const [portal, paths] of [["tenant", nearMisses], ["owner", fixedTenantPages], ["vendor", fixedTenantPages]] as const) {
+   for (const next of paths) {
+    const query = new URLSearchParams({ portal, ...(orgId ? { org: orgId } : {}), next });
+    const input = { liffId: id, portal, ...(orgId ? { orgId } : {}), next } as Parameters<typeof buildLiffUrl>[0];
+    assert.throws(() => parseLiffSelectors("?" + query), /invalid_request/, query.toString());
+    assert.throws(() => buildLiffUrl(input), /invalid_request/, query.toString());
+   }
+  }
+ }
+});
+
+test("company discovery keeps other destinations and mixed selectors out", () => {
+ for (const next of ["/t", "/t/helper", "/t/repair?new=helper", "/t/repair?view=list", `/t/repair/new?group=${org}`,
+  `/t/pay?lease=${org}&payment=${org}`, `/t/pay?lease=${org}&payment=${org}&month=2026-11`, `/t/pay?lease=${org}&via=n&invoice=${org}`]) {
+  const explicit = new URL(buildLiffUrl({ liffId: id, portal: "tenant", orgId: org, next }));
+  assert.deepEqual(parseLiffSelectors(explicit.search), { kind: "portal", portal: "tenant", org, next });
+  assert.throws(() => buildLiffUrl({ liffId: id, portal: "tenant", next }), /invalid_request/);
+  assert.throws(() => parseLiffSelectors("?" + new URLSearchParams({ portal: "tenant", next })), /invalid_request/);
+ }
+ for (const next of fixedTenantPages) {
+  const param = "next=" + encodeURIComponent(next);
+  for (const query of [`?${param}`, `?org=${org}&${param}`, `?portal=tenant&org=&${param}`, `?portal=tenant&${param}&mode=manage`,
+   `?portal=tenant&${param}&flow=${handle}`, `?portal=tenant&${param}&handoff=${handle}`, `?portal=tenant&${param}&${param}`])
+   assert.throws(() => parseLiffSelectors(query), /invalid_request/, query);
+  assert.throws(() => parseLiffSelectors(`?${param}`, "tenant"), /invalid_request/);
+  assert.throws(() => buildLiffUrl({ liffId: id, portal: "tenant", next, mode: "legacy" } as Parameters<typeof buildLiffUrl>[0]), /invalid_request/);
+ }
+});
+
 test("PLT-59 handoff selector is exclusive and retains only exact LINE redirect keys", () => {
  const query = new URL(buildLiffHandoffUrl(id, handle)).search;
  assert.deepEqual(parseLiffSelectors(query + "&code=fixture&state=fixture"), { kind: "handoff", handoff: handle });
