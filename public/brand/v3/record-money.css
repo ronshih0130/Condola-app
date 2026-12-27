@@ -19,3 +19,4 @@ html[data-brand="v2"][data-brand-v3] .v3-money .v3-ops-drawer { overflow-wrap:an
 html[data-brand="v2"][data-brand-v3] .v3-prepaid-rows { display:grid; margin:0; }
 html[data-brand="v2"][data-brand-v3] .v3-prepaid-rows > div { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 12px; padding:10px 0; border-bottom:1px solid var(--c-border); }
 html[data-brand="v2"][data-brand-v3] .v3-prepaid-rows dd { margin:0; }
+html[data-brand="v2"][data-brand-v3] .v3-money [data-testid="prepaid-confirm"] .btn:disabled { opacity:.6; cursor:default; }

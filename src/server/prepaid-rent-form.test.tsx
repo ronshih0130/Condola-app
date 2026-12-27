@@ -63,7 +63,7 @@ test("both designs, the same steps: rows, refusals, the question, the confirmati
       await answers(answer); await next.click(); await page.getByText(line).waitFor(); assert.equal(await page.getByRole("alert").count(), 1); assert.equal(await amount.inputValue(), "30000");
       assert.equal(await page.locator("[aria-invalid]").count(), field ? 1 : 0); if (field) assert.equal(await field.getAttribute("aria-invalid"), "true");
     }
-    await answers({ ok: false, error: "changed" }); await next.click(); await page.getByText("此筆已有變動，請重新整理後查看。").waitFor(); assert.equal(await page.evaluate(() => (window as unknown as W).refreshed), 1);
+    await answers({ ok: false, error: "changed" }); await next.click(); await page.getByText("帳單內容已更新。請核對後，再按「下一步」。").waitFor(); assert.equal(await page.evaluate(() => document.activeElement?.textContent), "帳單內容已更新。請核對後，再按「下一步」。"); assert.deepEqual([await until.inputValue(), await amount.inputValue(), await last5.inputValue()], ["2027-02", "30000", "12345"]); assert.equal(await page.evaluate(() => (window as unknown as W).refreshed), 1);
     // The question; another amount takes it away. 「是另一筆」 goes on with what was seen.
     const question = { of: { leaseId: "a", amountMajor: 21000, paidOn: "2027-01-03" }, shown: "q", ask: "QUESTION", typed: "TYPED", rows: [{ id: "p", report: false, text: "ROW" }] };
     await amount.fill("21000"); await answers({ ok: false, error: "question", question }); await next.click(); await page.getByText("QUESTION").waitFor(); assert.equal(await next.count(), 0);
@@ -87,6 +87,7 @@ test("both designs, the same steps: rows, refusals, the question, the confirmati
     for (const [no, line, link] of [[{ why: "moveOut" }, "此份租約已登記搬離日或收到退租通知，無法預先產生帳單。", null], [{ why: "report", paymentId: "r" }, "此份租約有待確認的回報，請先處理。", "/m/payments?tab=yours&confirm=r"],
       [{ why: "between", month: "2026-11" }, "2026 年 11 月沒有帳單，請先處理該月份，再記錄預繳租金。", null], [{ why: "noMonth", endDate: "2027-01-20" }, "此份租約到 2027/1/20 為止，沒有可以預繳的完整月份。租客續住時，請先更新租約。", "/m/leases/b"],
       [{ why: "month", month: "2027-01", reason: "voided_month" }, "2027 年 1 月帳單目前無法產生。本月帳單已作廢或轉呆帳，此次不會重新產生。", null], [{ why: "month", month: "2027-01", reason: "check_deposit" }, "2027 年 1 月帳單目前無法產生。押金待確認。", null],
+      [{ why: "month", month: "2027-01", reason: "check_electricity" }, "2027 年 1 月帳單目前無法產生。電費資料已更改，待確認。", null], [{ why: "month", month: "2027-01", reason: "check_other" }, "2027 年 1 月帳單目前無法產生。其他費用金額待確認。", null],
       [{ why: "owner" }, "此頁只用於匯給公司的租金。此份租約的租金直接匯給屋主，請在每個月的帳單產生後，再到「記錄收到的錢」記錄該月租金。", null]] as const) {
       await show({ state: "no", leaseId: "b", ...no }, "b"); const box = page.getByTestId("prepaid-not"); await page.getByText(line, { exact: true }).waitFor(); assert.equal(await box.getAttribute("data-why"), no.why);
       assert.deepEqual([await box.getByRole("link").count(), await amount.count(), await next.count(), await page.getByLabel("租客").count()], [link ? 1 : 0, 0, 0, no.why === "owner" ? 0 : 1], no.why); if (link) assert.equal(await box.getByRole("link").getAttribute("href"), link); await wide(no.why);

@@ -25,6 +25,7 @@ const copy = {
     owner: "此頁只用於匯給公司的租金。此份租約的租金直接匯給屋主，請在每個月的帳單產生後，再到「記錄收到的錢」記錄該月租金。", back: "返回", // 19
     noMonth: "此份租約到 {date} 為止，沒有可以預繳的完整月份。租客續住時，請先更新租約。", viewLease: "查看租約", // 20
     voided: "{month} 月的帳單已作廢，不包含在內。", // 21
+    changed: "帳單內容已更新。請核對後，再按「下一步」。", // 22
     total: "合計", join: " 月、", space: "",
   },
   en: {
@@ -50,6 +51,7 @@ const copy = {
     owner: "This page is only for rent paid to the company. Rent for this lease goes straight to the owner. Record each month's rent after that month's bill has been created.", back: "Back",
     noMonth: "This lease ends on {date}, so there is no full month to pay in advance. If the tenant is staying, update the lease first.", viewLease: "View lease",
     voided: "The {month} bill was voided and isn't included.",
+    changed: "The bills have been updated. Check them, then select \"Next\".",
     total: "Total", join: ", ", space: " ",
   },
 };
