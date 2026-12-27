@@ -625,6 +625,8 @@ test("wr-prod rollback takes one full version ID and --yes, nothing else, and Wr
     // Not one full ID.
     ["rollback", v1, v2, "--yes"], ["rollback", v1, v2], ["rollback", v1.slice(0, 8), "--yes"], ["rollback", v1.toUpperCase(), "--yes"], ["rollback", `${v1}@100%`, "--yes"],
     ["rollback", ` ${v1}`, "--yes"], ["rollback", `${v1}\n${v2}`, "--yes"], ["rollback", "latest", "--yes"], ["rollback", `--version-id=${v1}`, "--yes"],
+    // Two words in the first argument.
+    ["rollback extra", v1, "--yes"], ["rollback ", v1, "--yes"], ["rollback --name=x", v1, "--yes"], [`rollback ${v2}`, v1, "--yes"],
     // Another order or another spelling of yes.
     ["rollback", "--yes", v1], ["rollback", v1, "-y"], ["rollback", v1, "--yes=true"], ["rollback", v1, "--yes=false"], ["rollback", v1, "--no-yes"], ["rollback", v1, "yes"],
     // Any other option, a message among them.

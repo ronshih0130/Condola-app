@@ -141,7 +141,7 @@ case "${1:-} ${2:-}" in
   "versions deploy") words=2 flags="--yes -y --dry-run" values="--message" positional=spec ;;
   "triggers deploy") words=2 flags="" values="" positional=none ;;
   "rollback "*)
-    [ "$#" -eq 3 ] && [[ "$2" =~ $uuid_re ]] && [ "$3" = --yes ] || die "rollback takes exactly one version UUID and then --yes."
+    [ "$1" = rollback ] && [ "$#" -eq 3 ] && [[ "$2" =~ $uuid_re ]] && [ "$3" = --yes ] || die "rollback takes exactly one version UUID and then --yes."
     words=3 flags="" values="" positional=none ;;
   *) die "Refusing subcommand not on the allowlist (contents withheld)." ;;
 esac
