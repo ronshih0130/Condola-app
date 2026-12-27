@@ -3,6 +3,7 @@ import { finishAfterResponse } from "../after-response";
 import { svc } from "../db";
 import type { HelperChannel, HelperResponder } from "./helper/respond";
 import { FRIEND_CHECK_POSSIBLE } from "./friend-check";
+import type { GroupLeave } from "./group-leave";
 import { providerUserHash } from "./identity-hash";
 import { rememberVerifiedRecipientOn } from "./recipient";
 export { providerUserHash } from "./identity-hash";
@@ -82,7 +83,7 @@ export async function answerEvents(recorded: readonly Recorded[], channel: Helpe
   for (const one of recorded) if (!unsent(one)) await answer(one);
 }
 /** Server-owned channel/org URL configuration; never trust the body's destination to select a secret. */
-export function createWebhookPost(deps: Answering & { resolveSecret: SecretResolver; env?: LineEnv }) {
+export function createWebhookPost(deps: Answering & { resolveSecret: SecretResolver; env?: LineEnv; leave?: GroupLeave }) {
   return async function post(request: Request): Promise<Response> {
     if (request.method !== "POST") return response(405);
     if (!readLineConfig(deps.env).platformEnabled) return response(404);
@@ -152,8 +153,10 @@ export function createWebhookPost(deps: Answering & { resolveSecret: SecretResol
       }
       if (!applied) return response(404);
       // On Workers this goes on after the 200, so a slow answer never makes LINE send the events again.
-      await finishAfterResponse(answerEvents(applied, { channelId: channel, providerId: context.line_provider_id,
-        identityPepper: secrets.identityPepper, destination: secrets.destination }, deps));
+      const known = { channelId: channel, providerId: context.line_provider_id, identityPepper: secrets.identityPepper, destination: secrets.destination };
+      await finishAfterResponse(answerEvents(applied, known, deps));
+      // Only for a group the account was just added to.
+      for (const { e, fresh } of applied) if (deps.leave && e.type === "join" && shared(e)) await finishAfterResponse(deps.leave(e, known, fresh));
       return response(failed ? 503 : 200);
     } catch { return response(503); } // Never log raw DB/provider errors or private webhook material.
   };

@@ -56,7 +56,7 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
     const group = groupHash(channel.providerId, event.groupId, channel.identityPepper);
     const person = event.userId ? providerUserHash(channel.providerId, event.userId, channel.identityPepper) : null;
     const at: Where = { channelId: channel.channelId, pepper: channel.identityPepper, group, person, readBy, onAccepted };
-    if (event.kind === "leave") { await store.left(channel.channelId, group); return []; }
+    if (event.kind === "leave") { await store.left(channel.channelId, group, event.at); return []; }
     // LINE gives no reply to an unsend. Our copy goes even when LINE repeats the event.
     if (event.kind === "unsend") { await forget(event.messageId, false, at); return []; }
     const people = event.kind === "joined" || event.kind === "parted" ? event.people.map(one => providerUserHash(channel.providerId, one, channel.identityPepper)) : [];

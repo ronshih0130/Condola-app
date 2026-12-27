@@ -1,0 +1,132 @@
+// PLT-60: which groups the shared LINE account may leave. The real functions and the real signed webhook; LINE is a stand-in, all ids are made up.
+import assert from "node:assert/strict";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import test from "node:test";
+import { Client } from "pg";
+import { asApiRole } from "./esign/line-source-guard.test";
+import { ORG_ID, USERS } from "./ids";
+import { createGroupLeave } from "./line/group-leave";
+import { groupHash, phraseHash } from "./line/helper/hashes";
+import { createHelperResponder } from "./line/helper/respond";
+import { createCapturedLineTransport } from "./line/transport";
+import { createWebhookPost, providerUserHash } from "./line/webhook";
+import { resetAndSeed } from "./seed";
+import { cloneTestDatabase } from "./test-database-clone";
+import { disposableDbUrl } from "./test-disposable-db";
+
+disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+const secret = "local-test-secret", pepper = "local-test-pepper", destination = "U" + "f".repeat(32), provider = "provider-demo";
+const person = "U" + "a".repeat(32), group = "C" + "1".repeat(32), other = "C" + "2".repeat(32), room = "R" + "3".repeat(32);
+const day = 86_400_000, hash = (id: string) => groupHash(provider, id, pepper), code = () => randomBytes(12).toString("hex");
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>>, db: Client, channel: string, lease: string, identity: string, serial = 0;
+
+async function as<T>(role: "service_role" | "authenticated" | "anon", run: (c: Client) => Promise<T>): Promise<T> {
+  const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect();
+  try { await c.query("BEGIN"); await asApiRole(c, role); const value = await run(c); await c.query("COMMIT"); return value; }
+  catch (error) { await c.query("ROLLBACK").catch(() => {}); throw error; } finally { await c.end(); }
+}
+const toLeave = (id: string, on = channel) => as("service_role", async c => (await c.query("SELECT app.line_group_to_leave($1,$2) v", [on, hash(id)])).rows[0].v as boolean);
+const prepare = (phrase: string) => as("service_role", async c => (await c.query("SELECT app.helper_group_prepare($1,$2,$3,$4,$5,$6) id",
+  [ORG_ID, lease, channel, identity, phraseHash(phrase), new Date(Date.now() + 7 * day)])).rows[0].id as string);
+const setting = (value: unknown) => db.query("INSERT INTO platform_settings(key,value) VALUES('line_group_leave',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [JSON.stringify(value)]);
+const live = async () => (await db.query("SELECT group_hash FROM app.helper_group_setups WHERE used_at IS NOT NULL AND ended_at IS NULL")).rows.map(row => row.group_hash as string);
+
+type Raw = Record<string, unknown>;
+const event = (type: string, where = group, over: Raw = {}): Raw => ({ webhookEventId: `e-${++serial}`, type, timestamp: Date.now(), replyToken: `t-${serial}`,
+  source: where[0] === "R" ? { type: "room", roomId: where } : { type: "group", groupId: where }, ...over });
+const say = (text: string, where = group): Raw => event("message", where, { source: { type: "group", groupId: where, userId: person }, message: { id: `m-${serial}`, type: "text", text } });
+function harness(helperOpen = true) {
+  const env = { LINE_PLATFORM_ENABLED: "true", CONDOLA_ENV: "staging", ...(helperOpen ? { HELPER_GROUP_TEST_UNTIL: new Date(Date.now() + 7 * day).toISOString() } : {}) };
+  const transport = createCapturedLineTransport({ mode: "accepted" }), left: string[] = [];
+  const post = createWebhookPost({ env, transport, helper: createHelperResponder({ env, log: () => {} }), resolveSecret: async () => ({ secret, identityPepper: pepper, destination }),
+    leave: createGroupLeave({ env, log: () => {}, resolveAccessToken: async () => "local-token",
+      fetchImpl: (async (url: unknown) => { left.push(String(url).replace("https://api.line.me/v2/bot/", "")); return new Response("{}"); }) as typeof fetch }) });
+  const send = async (...events: Raw[]) => {
+    const raw = JSON.stringify({ destination, events }), replies = transport.calls.length, gone = left.length;
+    const response = await post(new Request(`http://localhost/api/line/webhook?org=${ORG_ID}&channel=${channel}`, { method: "POST",
+      headers: { "x-line-signature": createHmac("sha256", secret).update(raw).digest("base64") }, body: raw }));
+    assert.equal(response.status, 200);
+    return { replies: transport.calls.length - replies, left: left.slice(gone) };
+  };
+  return send;
+}
+const nothing = { replies: 0, left: [] };
+
+test.before(async () => { clone = await cloneTestDatabase(); db = new Client({ connectionString: process.env.DATABASE_URL }); await db.connect(); });
+test.after(async () => { await db?.end(); await clone?.cleanup(); });
+test.beforeEach(async () => {
+  const demo = process.env.DEMO_MODE, key = process.env.ID_DOC_ENCRYPTION_KEY;
+  try { process.env.DEMO_MODE = "true"; process.env.ID_DOC_ENCRYPTION_KEY = randomBytes(32).toString("hex"); await resetAndSeed(); } finally {
+    if (demo === undefined) delete process.env.DEMO_MODE; else process.env.DEMO_MODE = demo;
+    if (key === undefined) delete process.env.ID_DOC_ENCRYPTION_KEY; else process.env.ID_DOC_ENCRYPTION_KEY = key;
+  }
+  await db.query("DELETE FROM app.helper_group_setups"); await db.query("DELETE FROM platform_settings WHERE key='line_group_leave'");
+  await db.query("INSERT INTO platform_settings(key,value) VALUES('line_platform',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
+  await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"line_platform":true,"helper_group_test":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+  channel = (await db.query("SELECT id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0].id;
+  await db.query("UPDATE line_channels SET liff_id_tenant='local-tenant' WHERE id=$1", [channel]); await db.query("SELECT app.b033_channel_verify($1)", [channel]);
+  const found = (await db.query(`SELECT l.id::text lease,c.id::text contact FROM leases l JOIN lease_parties p ON p.lease_id=l.id JOIN contacts c ON c.id=p.contact_id
+    WHERE l.org_id=$1 AND l.status='active' AND c.user_id=$2 LIMIT 1`, [ORG_ID, USERS.tenant])).rows[0];
+  lease = found.lease; await db.query("UPDATE leases SET esign_status='fully_signed' WHERE id=$1", [lease]);
+  identity = (await db.query("INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona) VALUES($1,$2,$3,'tenant') RETURNING id",
+    [channel, providerUserHash(provider, person, pepper), USERS.tenant])).rows[0].id;
+  await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [found.contact]);
+  await db.query(`INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,is_friend,line_user_id,login_identity_id,identity_verified_at,
+    notification_opt_in,consented_at,consent_text_key,persona) VALUES($1,$2,$3,'linked',now(),true,$4,$5,now(),true,now(),'local-test','tenant')`, [ORG_ID, found.contact, channel, person, identity]);
+});
+
+test("PLT-60 off unless the setting says exactly true, and only the server may ask", async () => {
+  assert.equal(await toLeave(group), false, "no row");
+  for (const value of [{}, { enabled: false }, { enabled: "true" }, { enabled: 1 }, null, [true]]) { await setting(value); assert.equal(await toLeave(group), false, JSON.stringify(value)); }
+  assert.deepEqual(await harness()(event("join")), nothing);
+  await setting({ enabled: true }); assert.equal(await toLeave(group), true);
+  for (const role of ["anon", "authenticated"] as const) for (const call of ["line_group_to_leave($1,$2)", "line_group_set_up($1,$2)", "helper_group_left($1,$2,now())"])
+    await assert.rejects(as(role, c => c.query(`SELECT app.${call}`, [channel, hash(group)])), { code: "42501" }, `${role} ${call}`);
+  await assert.rejects(as("service_role", c => c.query("SELECT app.line_group_set_up($1,$2)", [channel, hash(group)])), { code: "42501" });
+  for (const odd of [null, "", "short", groupHash("p", group, "x").toUpperCase()])
+    assert.equal(await as("service_role", async c => (await c.query("SELECT app.line_group_to_leave($1,$2) v", [channel, odd])).rows[0].v), false, String(odd));
+});
+test("PLT-60 a group nobody set up is left when the account is added, without a word and without a trace of the group", async () => {
+  await setting({ enabled: true });
+  for (const send of [harness(), harness(false)]) {
+    assert.deepEqual(await send(event("join")), { replies: 0, left: [`group/${group}/leave`] });
+    assert.deepEqual(await send(event("join", room)), { replies: 0, left: [`room/${room}/leave`] });
+    assert.deepEqual(await send(say("大家好"), event("memberJoined"), event("leave")), nothing, "only the moment of being added counts");
+  }
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.helper_group_setups")).rows[0].n, 0);
+});
+test("PLT-60 while a code waits it stays silent in every group; the group that posted it is never left, whatever is switched off", async () => {
+  await setting({ enabled: true });
+  const send = harness(), first = code(); await prepare(first);
+  assert.deepEqual(await send(event("join")), nothing, "no joining message: the code may be meant for another group"); assert.deepEqual(await send(event("join", other)), nothing);
+  assert.equal((await send(say(first))).replies, 1); assert.deepEqual(await live(), [hash(group)]);
+  assert.deepEqual(await send(event("join", other)), { replies: 0, left: [`group/${other}/leave`] }, "no code waits any more");
+  for (const change of [`UPDATE organizations SET feature_flags=feature_flags-'helper_group_test' WHERE id='${ORG_ID}'`, "UPDATE platform_settings SET value='{\"enabled\":false}' WHERE key='line_platform'",
+    `UPDATE leases SET status='terminated' WHERE id='${lease}'`, "UPDATE app.helper_group_setups SET created_at=now()-interval '3 days',expires_at=now()-interval '1 day'"]) {
+    await db.query(change); assert.equal(await toLeave(group), false, change);
+  }
+  await db.query("UPDATE app.helper_group_setups SET ended_at=now()"); assert.equal(await toLeave(group), true, "ended for good");
+});
+test("PLT-60 a code that ran out holds it nowhere; a company's own account never leaves", async () => {
+  await setting({ enabled: true }); await prepare(code()); assert.equal(await toLeave(group), false);
+  await db.query("UPDATE app.helper_group_setups SET created_at=now()-interval '3 days',expires_at=now()-interval '1 second'"); assert.equal(await toLeave(group), true);
+  await db.query("UPDATE line_channels SET is_active=false WHERE id=$1", [channel]); assert.equal(await toLeave(group), false, "not the active account");
+  await db.query("UPDATE line_channels SET is_active=true WHERE id=$1", [channel]);
+  assert.equal(await toLeave(group, randomUUID()), false, "an account the database doesn't know");
+  const own = (await db.query(`INSERT INTO line_channels(org_id,mode,display_name,line_provider_id,messaging_channel_id,messaging_channel_secret_ref,messaging_access_token_ref,is_active)
+    VALUES($1,'org_owned','local','local-provider',$2,'local-secret-ref','local-token-ref',true) RETURNING id`, [ORG_ID, randomUUID()])).rows[0].id;
+  assert.equal(await toLeave(group, own), false);
+});
+test("PLT-60 a repeated or late \"removed\" event doesn't end a newer tie", async () => {
+  const send = harness(), first = code(), second = code();
+  await prepare(first); await send(say(first)); const removed = event("leave");
+  await send(removed); assert.deepEqual(await live(), []);
+  await prepare(second); await send(say(second)); assert.deepEqual(await live(), [hash(group)]);
+  await db.query("UPDATE app.helper_group_setups SET used_at=now()+interval '1 minute' WHERE ended_at IS NULL");
+  await send(removed); await send({ ...removed, webhookEventId: "e-late" }); assert.deepEqual(await live(), [hash(group)], "the old event again, and one with another number");
+  await send(event("leave", group, { timestamp: Date.now() + 2 * 60_000 })); assert.deepEqual(await live(), [], "a removal after the tie ends it");
+});
+test("PLT-60 without the setting the joining message goes out as before", async () => {
+  const send = harness(); await prepare(code());
+  assert.deepEqual(await send(event("join")), { replies: 1, left: [] });
+});

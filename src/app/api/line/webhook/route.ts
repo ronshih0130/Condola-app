@@ -1,3 +1,4 @@
+import { createGroupLeave } from "@/server/line/group-leave";
 import { createHelperReplyTransport } from "@/server/line/helper/reply-transport";
 import { createHelperResponder } from "@/server/line/helper/respond";
 import { createWebhookPost } from "@/server/line/webhook";
@@ -10,4 +11,5 @@ export const POST = createWebhookPost({
   resolveSecret: resolveLocalLineSecret,
   transport: createHelperReplyTransport(),
   helper: createHelperResponder(),
+  leave: createGroupLeave(),
 });

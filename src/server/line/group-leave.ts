@@ -1,0 +1,52 @@
+import { svc } from "../db";
+import { readLineConfig, type LineEnv } from "./config";
+import { groupHash } from "./helper/hashes";
+import type { HelperChannel } from "./helper/respond";
+import { resolveLineAccessToken, type LineAccessTokenResolver } from "./secrets";
+import type { WebhookEvent } from "./webhook";
+
+const TIMEOUT_MS = 8000, HEADER_SAFE = /^[\x21-\x7e]+$/;
+type LeaveDeps = {
+  env?: LineEnv; fetchImpl?: typeof fetch; resolveAccessToken?: LineAccessTokenResolver;
+  /** True only when the database is certain that nobody set this group up. */
+  unknown?: (channelId: string, group: string) => Promise<boolean>;
+  log?: (code: string) => void;
+};
+export type GroupLeave = (event: WebhookEvent, channel: HelperChannel, fresh: boolean) => Promise<void>;
+
+/** The one address this file can reach: LINE's "leave" for the group or the multi-person chat the event came from. */
+function placeOf(event: WebhookEvent): { id: string; path: string } | null {
+  const source = event.source as { type?: unknown; groupId?: unknown; roomId?: unknown } | undefined;
+  if (source?.type === "group" && typeof source.groupId === "string" && /^C[0-9a-f]{32}$/.test(source.groupId)) return { id: source.groupId, path: `group/${source.groupId}` };
+  if (source?.type === "room" && typeof source.roomId === "string" && /^R[0-9a-f]{32}$/.test(source.roomId)) return { id: source.roomId, path: `room/${source.roomId}` };
+  return null;
+}
+const askDatabase = (channelId: string, group: string) => svc(null, async c =>
+  (await c.query<{ leave: boolean }>("SELECT app.line_group_to_leave($1,$2) AS leave", [channelId, group])).rows[0].leave);
+
+/**
+ * The account was just added to a group. When nobody set that group up it leaves again, without a word. Leaving can't be undone by us, so it
+ * happens only at that moment, never in a group the account is already part of, and only on a clear yes. Any error means it stays.
+ */
+export function createGroupLeave(deps: LeaveDeps = {}): GroupLeave {
+  const env = deps.env ?? process.env, unknown = deps.unknown ?? askDatabase;
+  // Codes only: never the group.
+  const log = deps.log ?? (code => { console.warn("line_group", code); });
+  return async (event, channel, fresh) => {
+    const place = event.type === "join" ? placeOf(event) : null;
+    if (!place || !fresh || !readLineConfig(env).platformEnabled) return;
+    try {
+      const group = groupHash(channel.providerId, place.id, channel.identityPepper);
+      if (await unknown(channel.channelId, group) !== true) return;
+      const token = await (deps.resolveAccessToken ?? (id => resolveLineAccessToken(id, { env })))(channel.channelId);
+      if (typeof token !== "string" || !HEADER_SAFE.test(token)) { log("leave_not_configured"); return; }
+      // Asked again: a code may have been made or posted in the meantime.
+      if (await unknown(channel.channelId, group) !== true) return;
+      const response = await (deps.fetchImpl ?? globalThis.fetch.bind(globalThis))(`https://api.line.me/v2/bot/${place.path}/leave`, {
+        method: "POST", redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS), headers: { Authorization: `Bearer ${token}` },
+      });
+      void response.body?.cancel().catch(() => {});
+      log(response.status >= 200 && response.status < 300 ? "left" : `leave_http_${response.status}`);
+    } catch { log("leave_failed"); }
+  };
+}

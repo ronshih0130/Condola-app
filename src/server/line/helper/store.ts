@@ -30,7 +30,8 @@ export interface HelperStore {
   speaker(channelId: string, group: string, identity: string | null, at: Date): Promise<"unknown" | "staff" | "outsider" | "paused" | null>;
   redeem(channelId: string, group: string, identity: string, phrase: string): Promise<string>;
   context(channelId: string, group: string, identity: string | null): Promise<HelperContext | null>;
-  left(channelId: string, group: string): Promise<void>;
+  /** `at` = LINE's time. A tie made after it stays: LINE may repeat an old event. */
+  left(channelId: string, group: string, at: Date): Promise<void>;
   /** Asked before a reply with the AI notice, and given back with `told`: it no longer counts when somebody joined in between. */
   noticeRound(channelId: string, group: string): Promise<number | null>;
   /** LINE accepted a reply with the AI notice in this linked group. */
@@ -59,7 +60,7 @@ export interface HelperStore {
 const value = <T>(sql: string, params: unknown[]): Promise<T> =>
   svc(null, async c => (await c.query<{ value: T }>(sql, params)).rows[0].value);
 
-/** The database gateways (20261231235200, 20261231235210, 20261231235540, 20261231235550). Each one checks the company flag, the channel, the lease and the end date itself. */
+/** The database gateways (20261231235200, 20261231235210, 20261231235540, 20261231235550, 20261231235975). Each one checks the company flag, the channel, the lease and the end date itself. */
 export const helperStore: HelperStore = {
   greet: (channel, group) => value("SELECT app.helper_group_greet($1,$2) AS value", [channel, group]),
   joined: (channel, group, people, at) => value("SELECT app.helper_group_joined($1,$2,$3,$4) AS value", [channel, group, people, at]),
@@ -67,7 +68,7 @@ export const helperStore: HelperStore = {
   speaker: (channel, group, identity, at) => value("SELECT app.helper_speaker($1,$2,$3,$4) AS value", [channel, group, identity, at]),
   redeem: (channel, group, identity, phrase) => value("SELECT app.helper_group_redeem($1,$2,$3,$4) AS value", [channel, group, identity, phrase]),
   context: (channel, group, identity) => value("SELECT app.helper_group_context($1,$2,$3) AS value", [channel, group, identity]),
-  left: async (channel, group) => { await value("SELECT app.helper_group_left($1,$2) AS value", [channel, group]); },
+  left: async (channel, group, at) => { await value("SELECT app.helper_group_left($1,$2,$3) AS value", [channel, group, at]); },
   noticeRound: (channel, group) => value("SELECT app.helper_notice_round($1,$2) AS value", [channel, group]),
   told: async (channel, group, round) => { await value("SELECT app.helper_group_told($1,$2,$3,$4) AS value", [channel, group, HELPER_NOTICE_VERSION, round]); },
   turn: (channel, group, identity, message, at) =>
