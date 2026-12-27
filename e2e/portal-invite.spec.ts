@@ -45,6 +45,8 @@ async function expireInvite(url: string) {
 }
 
 test("manager copies a tenant invite, the tenant sets a password, and used or expired links fail", async ({ page, browser }) => {
+  // One long journey: 57 s on a quiet Mac, more than the usual 180 s on the nightly's machine (12/26).
+  test.setTimeout(420_000);
   await resetDemo(page);
   await signIn(page, ACCOUNTS.manager);
   await page.goto("/api/demo/locale?set=zh-TW&next=/m/leases");
