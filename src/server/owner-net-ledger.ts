@@ -4,7 +4,7 @@ import { tx } from "./db";
 import { sqlStateForLog } from "./errors";
 import { can } from "./perms";
 import { isUuid } from "./repair-rules";
-import { monetarySnapshot, resolveStatements, statementHistory, type StatementLine } from "./statement-current";
+import { monetarySnapshot, resolveStatements, statementHistory, type Figures, type StatementLine } from "./statement-current";
 import { calculateStatement, type IssuedFee } from "./statement-calculation";
 import { appendStatementDetail, buildStatementDetail } from "./statement-version-detail";
 import { lockOwnerMonths } from "./owner-open-month";
@@ -23,7 +23,13 @@ export { ownerNetLedgerEnabled, type OwnerNetFlag } from "./owner-net-ledger-fla
 type Statement = { id: string; owner_contact_id: string; currency: string; period_start: string; period_end: string; status: string; minor_unit: number; timezone: string; issued_at: string | null };
 type StatementActor = { version_no: number; actor_role: string | null; actor_name: string | null };
 type VersionSummary = { id: string; version_no: number; reason: string; actor_user_id: string; created_at: string; snapshot: OwnerNetSnapshot };
-export type VersionView = VersionSummary & StatementActor & { lines?: StatementLine[]; deposit?: string | null };
+type VersionItems = { lines?: StatementLine[]; deposit?: string | null;
+  feeTerms?: Pick<Figures, "feeKind" | "feePercentBp" | "feeHybridMode" | "feeFixedMinor" | "feeReturned"> };
+function versionItems(doc: Figures & { lines: StatementLine[] }): VersionItems {
+  const { lines, deposit, feeKind, feePercentBp, feeHybridMode, feeFixedMinor, feeReturned } = doc;
+  return { lines, deposit, ...(feeHybridMode && { feeTerms: { feeKind, feePercentBp, feeHybridMode, feeFixedMinor, feeReturned } }) };
+}
+export type VersionView = VersionSummary & StatementActor & VersionItems;
 export type DeliveryView = { id: string; version_id: string | null; channel: "email"; result: ReportDeliveryResult; adapter: "mock"; actor_user_id: string; created_at: string };
 export type RecordStatementVersionInput = { statementId: string; requestId: string; reason: string; previewFingerprint?: string;
   /** MGT-198-AC8k: the token of what staff read about money that this version deducts too much. */ seen?: string };
@@ -61,16 +67,16 @@ export async function ownerNetLedgerView(session: Session, statementId: string) 
       const actors = new Map(rows.map(actor => [actor.version_no, actor]));
       const issuer = actors.get(1);
       const base = history.get(null);
-      const original: { issuedAt: string | null; issuedBy: string | null; issuedByRole: string | null; snapshot?: ReturnType<typeof monetarySnapshot>; lines?: StatementLine[]; deposit?: string | null } = {
+      const original: VersionItems & { issuedAt: string | null; issuedBy: string | null; issuedByRole: string | null; snapshot?: ReturnType<typeof monetarySnapshot> } = {
         issuedAt: statement.issued_at, issuedBy: issuer?.actor_name ?? null, issuedByRole: issuer?.actor_role ?? null,
-        ...(base ? { snapshot: monetarySnapshot(base), lines: base.lines, deposit: base.deposit } : {}),
+        ...(base ? { snapshot: monetarySnapshot(base), ...versionItems(base) } : {}),
       };
       const versions: VersionView[] = summaries.flatMap(v => {
         const actor = actors.get(v.version_no);
         const version = { ...v, actor_role: actor?.actor_role ?? null, actor_name: actor?.actor_name ?? null };
         const document = history.get(v.id);
         if (!document) return session.kind === "staff" ? [version] : [];
-        return [{ ...version, lines: document.lines, deposit: document.deposit }];
+        return [{ ...version, ...versionItems(document) }];
       });
       const canRecord = statement.status === "issued" && writer(session) && await currentOwnerTransferStaff(client,session);
       const staff = session.kind === "staff" && (await client.query<{ member: boolean }>(`SELECT app.is_member($1) AS member`,[session.orgId])).rows[0].member;

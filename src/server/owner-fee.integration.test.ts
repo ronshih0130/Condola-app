@@ -280,3 +280,84 @@ test("AC2/AC5: a fixed amount counts only in its own currency; a report in anoth
   assert.deepEqual(await saveOwnerFee(admin, { ownerId: id, kind: "fixed", amount: "30" }), { ok: true });
   assert.equal((await preview(id, thisMonth)).fee, BigInt(3000));
 });
+
+test("MGT-197-AC2/AC4: both parts apply once across homes and each can change independently", async () => {
+  const { id, property } = await ownerOf(), second = await give(id, "TWD", "2020-01-01");
+  const set = (percent: string, amount: string, month?: string) => saveOwnerFee(admin, { ownerId: id, kind: "both", percent, amount, month });
+  assert.deepEqual(await set("101", "1.01"), { ok: false, reason: "percent", fields: ["percent", "amount"] });
+  assert.equal((await ready(admin, id)).setting, null);
+  await rent(property, thisMonth, 600000);
+  await rent(second, thisMonth, 650000);
+  assert.deepEqual(await set("7.5", "1500"), { ok: true });
+  const label = "租金百分比 7.5%，加固定金額 TWD 1,500";
+  assert.deepEqual((await ready(admin, id)).setting, { kind: "both", percent: "7.5", amount: "1,500", label });
+  assert.equal(await listed(id, thisMonth), label);
+  const terms = async (month: string) => {
+    const { rule } = await preview(id, month);
+    return [rule?.kind, rule?.hybrid_mode, rule?.percent_bp, rule?.fixed_amount_minor];
+  };
+  const initial = ["hybrid", "fixed_plus_percent", 750, "150000"];
+  assert.deepEqual(await terms(thisMonth), initial);
+  assert.equal((await preview(id, thisMonth)).fee, BigInt(243800));
+  await issueFor(id, thisMonth);
+  const next = addMonth(thisMonth);
+  assert.deepEqual(await set("7.50", "1,500", next), { ok: true });
+  assert.deepEqual(await terms(next), initial, "the same fee again");
+  assert.deepEqual(await set("8", "1500", next), { ok: true });
+  assert.deepEqual(await terms(next), ["hybrid", "fixed_plus_percent", 800, "150000"]);
+  assert.equal((await ready(admin, id)).startsLater, next);
+  assert.deepEqual(await set("8", "1600", next), { ok: true });
+  assert.deepEqual(await terms(next), ["hybrid", "fixed_plus_percent", 800, "160000"]);
+  assert.deepEqual(await set("7.5", "1600", next), { ok: true });
+  assert.equal((await ready(admin, id)).startsLater, next);
+  assert.deepEqual(await terms(thisMonth), initial);
+  assert.equal(await listed(id, thisMonth), label);
+});
+
+test("MGT-197-AC3: a combined rule stays within the company, role and currency", async () => {
+  const ownerId = await insert("INSERT INTO contacts(org_id,display_name,is_owner) VALUES($1,'Synthetic owner',true)", [ORG_ID]);
+  const foreign = await insert("INSERT INTO contacts(org_id,display_name,is_owner) VALUES($1,'Synthetic other',true)", [ORG2_ID]);
+  const input = { ownerId, kind: "both", percent: "7.5", amount: "1500" };
+  await assert.rejects(saveOwnerFee({ ...admin, role: "manager", userId: USERS.manager }, input), { key: "errors.forbidden" });
+  await assert.rejects(saveOwnerFee(admin, { ...input, ownerId: foreign }), { key: "errors.notFound" });
+  assert.deepEqual(await saveOwnerFee(admin, input), { ok: true });
+  const tenant: Session = { ...admin, kind: "tenant", role: null, userId: randomUUID(), sessionId: randomUUID() };
+  await assert.rejects(readOwnerFee(tenant, ownerId), { key: "errors.forbidden" });
+  await assert.rejects(saveOwnerFee(tenant, input), { key: "errors.forbidden" });
+  await give(ownerId, "USD", "2020-01-01");
+  assert.equal((await ready(admin, ownerId)).setting, null);
+  assert.equal(await listed(ownerId, thisMonth), null);
+  assert.equal((await preview(ownerId, thisMonth)).rule, null);
+  await assert.rejects(issueFor(ownerId, thisMonth), { key: "errors.ownerFeeMissing" });
+});
+
+test("MGT-197-AC1: other hybrid modes are named and never selected as both", async () => {
+  for (const mode of ["greater_of", "percent_with_minimum"]) {
+    const { id } = await ownerOf(), label = "Synthetic " + mode;
+    const rule = await insert(`INSERT INTO fee_rules(org_id,name,purpose,kind,hybrid_mode,currency,percent_bp,fixed_amount_minor,minimum_minor)
+      VALUES($1,$2,'management_fee','hybrid',$3,'TWD',750,150000,100000)`, [ORG_ID, label, mode]);
+    await query("INSERT INTO management_agreements(org_id,owner_contact_id,fee_rule_id,effective_from) VALUES($1,$2,$3,'2020-01-01')", [ORG_ID, id, rule]);
+    assert.deepEqual((await ready(admin, id)).setting, { kind: null, percent: "", amount: "", label });
+    assert.equal(await listed(id, thisMonth), label);
+  }
+});
+
+test("MGT-197-AC4 / MGT-213-AC5: an empty month's open amount does not carry into the next fee", async () => {
+  const { id, property } = await ownerOf();
+  assert.deepEqual(await saveOwnerFee(admin, { ownerId: id, kind: "both", percent: "7.5", amount: "1500" }), { ok: true });
+  const last = addMonth(thisMonth, -1);
+  assert.deepEqual((await preview(id, last)).feeOffset, { assessed: BigInt(150000), applied: BigInt(0), open: BigInt(150000) });
+  await issueFor(id, last);
+  await rent(property, thisMonth, 1250000);
+  assert.equal((await preview(id, thisMonth)).fee, BigInt(243800));
+});
+
+test("MGT-243: 5% and 500 for two homes with 11,250 of rent: 562.5 + 500 is 1,063, the fixed part once", async () => {
+  const { id, property } = await ownerOf(), second = await give(id, "TWD", "2020-01-01");
+  assert.deepEqual(await saveOwnerFee(admin, { ownerId: id, kind: "both", percent: "5", amount: "500" }), { ok: true });
+  await rent(property, thisMonth, 600000);
+  await rent(second, thisMonth, 525000);
+  const { fee, feeOffset } = await preview(id, thisMonth);
+  assert.equal(fee, BigInt(106300));
+  assert.deepEqual(feeOffset, { assessed: BigInt(106300), applied: BigInt(106300), open: BigInt(0) });
+});

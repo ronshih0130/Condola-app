@@ -2,6 +2,7 @@ import { makeT } from "@/i18n";
 import { ownerActorLabel } from "@/i18n/lanes/brand-v3-owner-payment";
 import { contextInstant } from "@/lib/notification-context";
 import { formatInZone } from "./time";
+import { combinedFeeLabel } from "./statement-groups";
 import { costName, isS3Statement, s3StatementRows, shownMinor } from "./statement-format";
 import { computeOwnerNet, reconcileSnapshot } from "./owner-net-ledger-rules";
 import type { ownerNetLedgerView } from "./owner-net-ledger";
@@ -80,9 +81,14 @@ export function ledgerPanelView(ledger: Ledger, input: { statementId: string; lo
     return ledger.staff ? name : ownerActorLabel(role, name, input.locale === "zh-TW" ? "zh-TW" : "en");
   };
   const time = (value: string | null) => statementHistoryTime(value, ledger.timezone);
-  const items = (lines: Ledger["original"]["lines"], snapshot: unknown) => lines?.map(line => ({
-    label: costName(line.description ?? "—", line, input.locale === "zh-TW" ? "zh-TW" : "en"), amount: shown(snapshot, line.line_type, line.amount),
-  }));
+  const items = ({ lines, feeTerms, snapshot }: Pick<Ledger["original"], "lines" | "feeTerms"> & { snapshot?: unknown }) => {
+    const locale = input.locale === "zh-TW" ? "zh-TW" : "en";
+    const both = input.headings && feeTerms ? combinedFeeLabel({ ...feeTerms, currency: ledger.currency }, locale) : null;
+    return lines?.map(line => ({
+      label: line.line_type === "management_fee" && both ? both : costName(line.description ?? "—", line, locale),
+      amount: shown(snapshot, line.line_type, line.amount),
+    }));
+  };
   const deposit = (value?: string | null) => value && BigInt(value) !== BigInt(0)
     ? makeT(input.locale === "zh-TW" ? "zh-TW" : "en")("i_deposit_separate", { amount: fmt(BigInt(value)) })
     : undefined;
@@ -93,9 +99,9 @@ export function ledgerPanelView(ledger: Ledger, input: { statementId: string; lo
     latest: ledger.latest && latestBreakdown ? { ...latestBreakdown, versionNo: ledger.latest.version_no } : null,
     latestVersionId: ledger.latest?.id ?? null,
     versions: [
-      { id: null, versionNo: 1, createdAt: time(original.issuedAt), actor: actorLabel(original.issuedByRole, original.issuedBy), reason: null, breakdown: breakdown(original.snapshot), items: items(original.lines, original.snapshot), deposit: deposit(original.deposit) },
+      { id: null, versionNo: 1, createdAt: time(original.issuedAt), actor: actorLabel(original.issuedByRole, original.issuedBy), reason: null, breakdown: breakdown(original.snapshot), items: items(original), deposit: deposit(original.deposit) },
       ...[...ledger.versions].sort((a, b) => a.version_no - b.version_no).map((v) => ({
-        id: v.id, versionNo: v.version_no, createdAt: time(v.created_at), actor: actorLabel(v.actor_role, v.actor_name), reason: v.reason, breakdown: breakdown(v.snapshot), items: items(v.lines, v.snapshot), deposit: deposit(v.deposit),
+        id: v.id, versionNo: v.version_no, createdAt: time(v.created_at), actor: actorLabel(v.actor_role, v.actor_name), reason: v.reason, breakdown: breakdown(v.snapshot), items: items(v), deposit: deposit(v.deposit),
       })),
     ],
     canRecord: ledger.canRecord,

@@ -12,7 +12,10 @@ export async function actionSaveOwnerFee(input: { ownerId: string; kind: string;
   await requireCurrentConsent();
   try {
     const result = await saveOwnerFee(await getSession(), {
-      ownerId: String(input?.ownerId ?? ""), kind: input?.kind, percent: input?.percent, amount: input?.amount, month: String(input?.month ?? ""),
+      ownerId: String(input?.ownerId ?? ""), kind: input?.kind,
+      percent: input?.kind === "percent" || input?.kind === "both" ? input.percent : "",
+      amount: input?.kind === "fixed" || input?.kind === "both" ? input.amount : "",
+      month: String(input?.month ?? ""),
     });
     if (result.ok) {
       revalidatePath(`/m/owners/${input.ownerId}/billing`);

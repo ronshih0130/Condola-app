@@ -28,7 +28,14 @@ export type RecordMoneyChoice = {
   /** MGT-226-AC1: reports of this lease that still wait. Absent: none. */
   reports?: WaitingReportRow[];
 };
-export type RecordMoneyChoices = { state: "forbidden" | "unavailable" } | { state: "ready"; choices: RecordMoneyChoice[] };
+export type OwnerRecordMoneyChoice = RecordMoneyChoice & {
+  ownerContactId: string; ownerName: string; payeeBankAccountId: string;
+  beforeDepositMinor: number | null; depositMinor: number; custodian: "owner" | "company" | null;
+  /** MGT-244: this lease already has a deposit entry, so the payment writes none. */ depositByHand: boolean;
+  position: number;
+};
+export type RecordMoneyChoices = { state: "forbidden" | "unavailable" }
+  | { state: "ready"; choices: RecordMoneyChoice[]; ownerChoices: OwnerRecordMoneyChoice[] };
 
 /** $1 org (session). Leases with an open balance, one row each, in force or over (MGT-157-AC14: a tenant who left may pay the
  * last bill later); in the same home the lease in force stands first; every primary party's name, joined (a lease may
@@ -40,7 +47,7 @@ export type RecordMoneyChoices = { state: "forbidden" | "unavailable" } | { stat
  * an import it knows next to nothing): the company's unpaid bills once, then the lease of each by its own id, then that
  * lease's property, unit, room and names by theirs. OFFSET 0 keeps the planner from merging a step into the statement around it.
  */
-export const RECORD_MONEY_CHOICES_SQL = `SELECT l.id::text AS "leaseId", coalesce(pt.names, '') AS tenant,
+const OPEN_LEASES_SQL = `SELECT l.id::text AS "leaseId", coalesce(pt.names, '') AS tenant,
   CASE WHEN r.id IS NULL THEN u.label ELSE u.label || '-' || r.label END AS "spaceLabel",
   p.name AS "propertyName", l.currency::text AS currency,
   inv.balance::text AS "balanceMinor", inv.paid::text AS "paidMinor",
@@ -61,9 +68,27 @@ export const RECORD_MONEY_CHOICES_SQL = `SELECT l.id::text AS "leaseId", coalesc
       JOIN LATERAL (SELECT c.id, c.org_id, c.display_name FROM contacts c WHERE c.id = lp.contact_id OFFSET 0) c ON c.org_id = l.org_id
      WHERE lp.org_id = l.org_id AND lp.role = 'primary'
   ) pt ON true
- WHERE l.org_id = $1 AND l.status IN ('active', 'ended', 'terminated') AND inv.balance > 0
+ WHERE l.org_id = $1 AND l.status IN ('active', 'ended', 'terminated') AND inv.balance > 0`;
+
+export const RECORD_MONEY_CHOICES_SQL = `${OPEN_LEASES_SQL}
    AND app.b074_can_record_money(l.org_id, l.id)
  ORDER BY p.name, 3, l.status <> 'active', l.id`;
+
+// MGT-244-AC1: number the whole list in the database's own collation before keeping just the owner rows.
+const OWNER_CHOICES_SQL = `SELECT b.*, o.owner_contact_id AS "ownerContactId", o.owner_name AS "ownerName",
+  o.payee_bank_account_id AS "payeeBankAccountId", o.before_minor AS "beforeDepositMinor",
+  o.deposit_minor AS "depositMinor", o.custodian, o.deposit_by_hand AS "depositByHand"
+  FROM (
+    SELECT a.*, (row_number() OVER (ORDER BY "propertyName","spaceLabel",ended,"leaseId"::uuid) - 1)::int AS position
+    FROM (${OPEN_LEASES_SQL}) a
+  ) b
+  JOIN leases own ON own.org_id = $1 AND own.id = b."leaseId"::uuid AND own.payee_bank_account_id IS NOT NULL
+  CROSS JOIN LATERAL app.b074_record_owner($1,b."leaseId"::uuid) o
+  ORDER BY b.position`;
+
+type ChoiceRow = Record<Exclude<keyof RecordMoneyChoice, "ended" | "reports">, string> & { ended: boolean };
+type OwnerRow = ChoiceRow & Pick<OwnerRecordMoneyChoice, "ownerName" | "ownerContactId" | "payeeBankAccountId" | "custodian" | "depositByHand" | "position">
+  & { beforeDepositMinor: string | null; depositMinor: string | null };
 
 /** Only a same-site manager path may be the 「取消」/「返回」 target; anything else, and the form itself (no self-loop),
  * falls back to /m/payments. */
@@ -79,16 +104,25 @@ export async function recordMoneyChoices(input: Session, deps: Deps = {}): Promi
     if (session.kind !== "staff" || session.needsSandbox || !can(session, "pay.record")) return { state: "forbidden" };
     const rows = await (deps.transaction ?? tx)(session.userId, client => withEffectiveReadAuthority(client, session, "pay.record", async () => {
       await client.query("SET LOCAL statement_timeout = '2s'");
-      const choices = (await client.query<Record<Exclude<keyof RecordMoneyChoice, "ended" | "reports">, string> & { ended: boolean }>(RECORD_MONEY_CHOICES_SQL, [session.orgId])).rows;
-      return { choices, reports: choices.length ? await waitingReportsOn(client, session.orgId, choices.map(row => row.leaseId)) : [] };
+      const choices = (await client.query<ChoiceRow>(RECORD_MONEY_CHOICES_SQL, [session.orgId])).rows;
+      const enabled = (await client.query<{ ok: boolean }>("SELECT app.b074_owner_rent_enabled($1) AS ok", [session.orgId])).rows[0]?.ok;
+      const ownerChoices = enabled ? (await client.query<OwnerRow>(OWNER_CHOICES_SQL, [session.orgId])).rows : [];
+      const ids = [...choices, ...ownerChoices].map(row => row.leaseId);
+      return { choices, ownerChoices, reports: ids.length ? await waitingReportsOn(client, session.orgId, ids) : [] };
     }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
     const panel = rows.reports.length > 0 && await reportPanelOn(session);
     const reportsOf = (leaseId: string) => rows.reports.filter(report => report.leaseId === leaseId).map(report => waitingReportRow(report, panel, "zh-TW", session.calendar)); // The form is Chinese only.
-    return { state: "ready", choices: rows.choices.map(row => ({
+    const choice = (row: ChoiceRow): RecordMoneyChoice => ({
       leaseId: row.leaseId, tenant: displaySampleName(row.tenant), spaceLabel: row.spaceLabel, propertyName: row.propertyName,
       currency: row.currency, balanceMinor: Number(row.balanceMinor), paidMinor: Number(row.paidMinor),
       ...(row.ended ? { ended: true as const } : {}),
       ...(rows.reports.some(report => report.leaseId === row.leaseId) ? { reports: reportsOf(row.leaseId) } : {}),
+    });
+    return { state: "ready", choices: rows.choices.map(choice), ownerChoices: rows.ownerChoices.map(row => ({
+      ...choice(row), position: row.position, ownerName: displaySampleName(row.ownerName),
+      ownerContactId: row.ownerContactId, payeeBankAccountId: row.payeeBankAccountId,
+      beforeDepositMinor: row.beforeDepositMinor === null ? null : Number(row.beforeDepositMinor),
+      depositMinor: Number(row.depositMinor), custodian: row.custodian, depositByHand: row.depositByHand,
     })) };
   } catch (error) {
     if (error instanceof FlowError && error.key === "errors.forbidden") return { state: "forbidden" };

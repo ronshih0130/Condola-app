@@ -14,3 +14,4 @@ html[data-brand="v2"][data-brand-v3] .v3-record-money .pri { background:var(--c-
 html[data-brand="v2"][data-brand-v3] .v3-record-link { background:transparent; border:0; color:var(--c-brand-ink); text-decoration:underline; }
 html[data-brand="v2"][data-brand-v3] .v3-record-money :focus-visible { outline:2px solid var(--c-focus); outline-offset:2px; }
 html[data-brand="v2"][data-brand-v3] .v3-record-money button:disabled { opacity:.6; cursor:default; }
+html[data-brand="v2"][data-brand-v3] .v3-money .v3-ops-drawer { overflow-wrap:anywhere; }
