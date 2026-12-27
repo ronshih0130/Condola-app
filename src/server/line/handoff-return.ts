@@ -26,5 +26,7 @@ export function handoffReturnPath(persona: LinePersona, value: string | undefine
  if (persona === "owner" && path === "/o" && exact(["property", "ticket", "version"]) && id("property") && id("ticket") && id("version")) return value;
  // PLT-55-AC8: the payment an owner is asked to confirm. The id is only asked for; the page reads it as this owner, in this company.
  if (persona === "owner" && path === "/o" && exact(["payment"]) && id("payment")) return value;
+ // PLT-60: the two pages the helper in a group of owners points to. At most a month, never a home, a person or a report.
+ if (persona === "owner" && (value === "/o" || path === "/o/statements" && exact(["month"]) && /^\d{4}-(0[1-9]|1[0-2])$/.test(params.get("month")!))) return value;
  return null;
 }

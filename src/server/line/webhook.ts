@@ -60,13 +60,13 @@ const DELIVERY_READ_MS = 15_000;
 export async function answerEvents(recorded: readonly Recorded[], channel: HelperChannel, options: Answering): Promise<void> {
   const readBy = performance.now() + DELIVERY_READ_MS;
   const answer = async ({ e, fresh }: Recorded): Promise<void> => {
-    let messages: readonly LineReplyMessage[] = [], accepted: (() => Promise<void>) | undefined;
+    let messages: readonly LineReplyMessage[] = [], still: (() => Promise<boolean>) | undefined, accepted: (() => Promise<void>) | undefined;
     const group = shared(e), deps = !group && options.direct ? options.direct : options;
     if (group) {
       // An event LINE sends twice is never answered twice.
       try {
         const said = await options.helper?.answer(e, channel, fresh, readBy);
-        if (said) ({ messages, accepted } = said);
+        if (said) ({ messages, still, accepted } = said);
       } catch { console.warn("helper_group", "event_failed"); } // Coded only.
     } else if (options.direct) {
       try { ({ messages } = await options.direct.responder.answer(e, channel, fresh, readBy)); }
@@ -78,6 +78,7 @@ export async function answerEvents(recorded: readonly Recorded[], channel: Helpe
     if (!fresh || !e.replyToken || !messages.length) return;
     // Expired/used tokens or unknown outcomes terminate here. No push capability in this call chain.
     try {
+      if (still && await still() !== true) return;
       const sent = await deps.transport.reply(e.replyToken, messages, channel.channelId);
       if (sent.status === "accepted") await accepted?.();
     } catch { /* No retry or push. */ }

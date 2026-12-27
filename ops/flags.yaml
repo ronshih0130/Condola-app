@@ -1050,7 +1050,7 @@ flags:
     ring: internal
     global_kill: "platform_settings.owner_group enabled must be boolean true and allowed_org_ids must name the company; missing or malformed is OFF. No row is seeded. Until a later change also CONDOLA_ENV exactly staging and HELPER_GROUP_TEST_UNTIL"
     org_override: "organizations.feature_flags.owner_group must be boolean true; missing or malformed is OFF"
-    activation: "PLT-60: a LINE group of owners. Staff set it up; the helper says its notice there and answers nothing yet. Made-up homes and Ron's test group only; a real group needs Ron's agreement on the day, his approved policy text and everybody's knowledge"
+    activation: "PLT-60: a LINE group of owners. Staff set it up; the helper says its notice there and answers whether the month's report is ready, or gives a button to the page. Replies only. AI at most US$0.10 of the shared US$1, of which it can't use more. Nobody's words are read before an approved policy names groups (OWNER_GROUP_POLICIES is empty). Made-up homes and Ron's test group only; a real group needs Ron's agreement on the day, his approved policy text and everybody's knowledge"
 
   line_group_leave:
     owner: Ron

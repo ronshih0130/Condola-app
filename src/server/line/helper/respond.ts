@@ -1,6 +1,7 @@
 import type { LineEnv } from "../config";
 import { providerUserHash } from "../identity-hash";
 import type { LineReplyMessage } from "../transport";
+import { createOwnerReader } from "../owner-group/read";
 import { createOwnerGroup, type OwnerGroupResponder } from "../owner-group/respond";
 import type { WebhookEvent } from "../webhook";
 import { helperWindow } from "./config";
@@ -15,8 +16,8 @@ import { helperStore, type HelperStore } from "./store";
 /** LINE reports an unsend once, so deleting our copy is tried again after these waits. */
 export const FORGET_WAITS_MS = [0, 500, 2000, 5000];
 export type HelperChannel = { channelId: string; providerId: string; identityPepper: string; destination: string };
-/** What to reply with. `accepted` runs only after LINE took that reply. */
-export type HelperAnswer = { messages: readonly LineReplyMessage[]; accepted?: () => Promise<void> };
+/** What to reply with. `still` is asked right before it is sent: anything but true sends nothing. `accepted` runs only after LINE took that reply. */
+export type HelperAnswer = { messages: readonly LineReplyMessage[]; still?: () => Promise<boolean>; accepted?: () => Promise<void> };
 /** It has no way to send anything: the webhook owns the one reply. */
 export type HelperResponder = {
   /** `readBy` = until when words may still be read, shared by all events of one delivery. */
@@ -55,15 +56,15 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
     if (await keepTrying(() => store.speaker(channel.channelId, group, person, when), "speaker_not_saved") === "outsider") log("paused");
   };
 
-  const owners = deps.owners ?? createOwnerGroup({ log, keep: keepTrying });
+  const owners = deps.owners ?? createOwnerGroup({ log, keep: keepTrying, read: createOwnerReader({ env: deps.env, log: deps.log }) });
 
-  async function answer(event: HelperEvent, channel: HelperChannel, fresh: boolean, readBy: number | undefined, onAccepted: Where["onAccepted"]): Promise<readonly LineReplyMessage[]> {
+  async function answer(event: HelperEvent, channel: HelperChannel, fresh: boolean, readBy: number | undefined, onAccepted: Where["onAccepted"], onStill: (still: () => Promise<boolean>) => void): Promise<readonly LineReplyMessage[]> {
     const group = groupHash(channel.providerId, event.groupId, channel.identityPepper);
     const person = event.userId ? providerUserHash(channel.providerId, event.userId, channel.identityPepper) : null;
     const at: Where = { channelId: channel.channelId, pepper: channel.identityPepper, group, person, readBy, onAccepted };
     const people = event.kind === "joined" || event.kind === "parted" ? event.people.map(one => providerUserHash(channel.providerId, one, channel.identityPepper)) : [];
-    const owned = await owners(event, { channelId: channel.channelId, group, person, people }, fresh);
-    if (owned) { if (owned.accepted) onAccepted(owned.accepted); return owned.messages; }
+    const owned = await owners(event, { channelId: channel.channelId, group, person, people, readBy }, fresh);
+    if (owned) { if (owned.accepted) onAccepted(owned.accepted); if (owned.still) onStill(owned.still); return owned.messages; }
     if (event.kind === "leave") { await store.left(channel.channelId, group, event.at); return []; }
     // LINE gives no reply to an unsend. Our copy goes even when LINE repeats the event.
     if (event.kind === "unsend") { await forget(event.messageId, false, at); return []; }
@@ -98,9 +99,9 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
     async answer(raw, channel, fresh, readBy) {
       const event = read(raw, channel);
       if (!event) return { messages: [] };
-      let accepted: (() => Promise<void>) | undefined;
-      const messages = (await answer(event, channel, fresh, readBy, run => { accepted = run; })).slice(0, HELPER_REPLY_MAX);
-      return { messages, ...(accepted ? { accepted } : {}) };
+      let accepted: (() => Promise<void>) | undefined, still: (() => Promise<boolean>) | undefined;
+      const messages = (await answer(event, channel, fresh, readBy, run => { accepted = run; }, run => { still = run; })).slice(0, HELPER_REPLY_MAX);
+      return { messages, ...(still ? { still } : {}), ...(accepted ? { accepted } : {}) };
     },
   };
 }

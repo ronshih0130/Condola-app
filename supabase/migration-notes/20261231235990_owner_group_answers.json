@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "PLT-60: two new tables (row security on, no policy, no direct grants), new functions, new bodies for app.owner_group_purge (also deletes old answers) and app.helper_ai_reserve (one more purpose with US$0.10 of its own inside the same US$1), and that purpose in the check on app.helper_ai_calls. No row is seeded and no data changes; off with platform_settings.owner_group."
+}
