@@ -36,7 +36,7 @@ const REVIEWED: Record<string, [count: number, why: string]> = {
   "src/server/onboarding-progress.ts": [2, "the setup steps of a company"],
   "src/server/partners.ts": [1, "the number of partner prices"],
   "src/server/payee.ts": [1, "bank accounts"],
-  "src/server/portal-invite.ts": [1, "an invitation that is only created; only a join tells somebody"],
+  "src/server/portal-invite.ts": [1, "the claim on a link while somebody joins with it; the join itself is in auth.ts"],
   "src/server/repair-owner-override.ts": [1, "who decides about repairs, no estimate"],
   "src/server/repair-owner-policy.ts": [3, "who decides about repairs, no estimate"],
   "src/server/sandbox.ts": [2, "sample companies, never live"],

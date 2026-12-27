@@ -5,7 +5,7 @@ import Link from "@/components/link";
 import type { Locale } from "../../i18n";
 import { brandV3OwnerHomeCopy, brandV3TodayCopy } from "../../i18n/lanes/brand-v3";
 import { mgt226Copy } from "../../i18n/lanes/brand-v3-mgt226";
-import { ownerPaymentCopy, ownerPaymentMonth, ownerPaymentWords } from "../../i18n/lanes/brand-v3-owner-payment";
+import { ownerPaymentCopy, ownerPaymentMonth, ownerPaymentPlace, ownerPaymentWords } from "../../i18n/lanes/brand-v3-owner-payment";
 import { brandV4OwnerCopy } from "../../i18n/lanes/brand-v4-owner";
 import { moneyLabel } from "../../server/format";
 import { panelClosed } from "./panel-closed";
@@ -40,7 +40,7 @@ function Home({ view, locale, overviewHref, report, units }: { view: OwnerHomeDr
       {view.stale ? <p role="alert" className="b4-err">{view.stale}</p> : null}
       {view.signing || view.questions.length ? <div className="b4-owner-asks">{view.signing}{view.questions}</div> : null}
       {rows ? <ul className="b4-list">
-        {payments.map(row => <li key={row.id}><div><b>{row.property}</b><span className="b4-m">{what(row, locale)}</span><span className="b4-m">{c.reported(day(row.paidOn))}</span><span className="b4-st warn">{c.payment}</span></div>
+        {payments.map(row => <li key={row.id}><div><b>{ownerPaymentPlace(row)}</b><span className="b4-m">{what(row, locale)}</span><span className="b4-m">{c.reported(day(row.paidOn))}</span><span className="b4-st warn">{c.payment}</span></div>
           <div className="b4-owner-end"><b>{moneyLabel(row.amountMinor, row.currency, locale)}</b>{only ? null : confirm(row)}</div></li>)}
         {estimates.map(row => <li key={row.versionId} data-testid="owner-estimate-row"><div><b>{row.property}</b><span className="b4-m">{[row.item, row.vendor].filter(Boolean).join("，")}</span><span className="b4-st warn">{row.emergency ? copy.emergencyNote : copy.pending}</span></div>
           <div className="b4-owner-end"><b>{copy.estimate} {row.amount}</b>{only ? null : approve(row)}</div></li>)}
@@ -64,19 +64,20 @@ export function PaymentPanelV4({ view, locale }: { view: PaymentDrawing; locale:
   const main = (label: string, run: () => void) => <button type="button" className="b4-btn pri wide" disabled={view.busy} aria-busy={view.busy || undefined} onClick={run}>{label}</button>;
   const { refresh } = brandV4OwnerCopy(locale), again = <div className="b4-acts">{main(refresh, view.refresh)}{!view.blocked && !reject ? link(copy.reject, view.toReject) : null}{link(copy.cancel, view.cancel)}</div>;
   const said = stopped ? <p className="b4-note warn" role="alert">{view.message || copy.changed}</p> : view.message ? <p className="b4-err" role="alert">{view.message}</p> : null;
-  const facts = row ? <dl className="b4-facts"><div><dt>{copy.amount}</dt><dd>{money(row.amountMinor)}</dd></div><div><dt>{copy.paidOn}</dt><dd>{whole(row.paidOn)}</dd></div><div><dt>{copy.last5}</dt><dd>{row.last5 ?? "—"}</dd></div></dl> : null;
+  // OWN-38-AC11: which unit it is, and whose rent, first in every panel.
+  const whose = row ? <><div><dt>{copy.property}</dt><dd>{ownerPaymentPlace(row)}</dd></div>{row.tenant ? <div><dt>{copy.tenant}</dt><dd>{row.tenant}</dd></div> : null}</> : null;
+  const facts = row ? <dl className="b4-facts">{whose}<div><dt>{copy.amount}</dt><dd>{money(row.amountMinor)}</dd></div><div><dt>{copy.paidOn}</dt><dd>{whole(row.paidOn)}</dd></div><div><dt>{copy.last5}</dt><dd>{row.last5 ?? "—"}</dd></div></dl> : null;
   return <dialog ref={view.dialog} className="b4-dlg b4-owner-pay" aria-labelledby={view.title} onCancel={event => { event.preventDefault(); view.escape(); }} onClose={() => panelClosed(view.dialog.current, view.busy, view.escape)}><div className="b4-pn">
     <div className="hd"><h2 id={view.title} className="b4-h1">{title}</h2>
       <button type="button" className="b4-x" aria-label={copy.cancel} disabled={view.busy} onClick={view.cancel}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button></div>
     {!row ? <><p className="b4-note warn" role="alert">{copy.changed}</p><div className="b4-acts">{main(refresh, view.cancel)}</div></>
-      : question ? <><p className="b4-m">{row.property}</p>
-        {view.same ? null : <p data-testid="recorded-question">{asked.question}</p>}
-        <dl className="b4-facts"><div><dt>{asked.report}</dt><dd>{asked.transferred(money(row.amountMinor), whole(row.paidOn))}</dd></div></dl>
+      : question ? <>{view.same ? null : <p data-testid="recorded-question">{asked.question}</p>}
+        <dl className="b4-facts">{whose}<div><dt>{asked.report}</dt><dd>{asked.transferred(money(row.amountMinor), whole(row.paidOn))}</dd></div></dl>
         {view.same ? <p data-testid="recorded-note">{asked.sameNote(asked.tenant(question.company))}</p> : null}
         {said}
         {stopped ? again : view.same ? <div className="b4-acts">{main(asked.confirmSame, view.submitSame)}{link(asked.back, view.back)}</div>
           : <div className="b4-acts"><button type="button" className="b4-btn wide" onClick={view.toSame}>{asked.same}</button><button type="button" className="b4-btn wide" onClick={view.toOther}>{asked.different}</button>{link(copy.reject, view.toReject)}{link(copy.cancel, view.cancel)}</div>}</>
-      : <><p className="b4-m">{row.property}{reject || stopped ? `，${what(row, locale)}` : ""}</p>
+      : <>{reject || stopped ? <p className="b4-m">{what(row, locale)}</p> : null}
         {reject || stopped ? null : <p>{words.lead(paymentMonths(row, locale), money(row.amountMinor))}</p>}
         {stopped ? said : null}{facts}
         {!reject && !stopped && (view.plan.length > 1 || view.plan.some(part => part.status === "partially_paid")) ? <section><h3 className="b4-h2">{copy.allocation}</h3><ul className="b4-list">{view.plan.map(part => <li key={part.invoiceId}>

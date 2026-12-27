@@ -17,9 +17,9 @@ async function admitted() {
 }
 
 /** OWN-38 AC1/2/3 — data only, no writes. */
-export async function ownerPendingPaymentsAction(paymentId: string | null = null) {
+export async function ownerPendingPaymentsAction(paymentId: string | null = null, opened: string | null = paymentId) {
   await requireCurrentConsent();
-  return ownerPendingPayments(await admitted(),paymentId);
+  return ownerPendingPayments(await admitted(),paymentId,opened);
 }
 /** OWN-38 AC3/4/5 — report ID and server-issued witness only. */
 export async function ownerConfirmPaymentAction(body: unknown) {

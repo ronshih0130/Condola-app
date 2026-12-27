@@ -155,7 +155,7 @@ test("MGT-226-AC8: the owner's panel asks with the report only, and never says w
   const confirm = page.getByRole("button", { name: "確認已收到" });
   await w(x => x.owner("one"));
   assert.equal(await page.getByTestId("recorded-question").textContent(), "此筆款項可能已經記錄過。請對照銀行明細，確認是同一筆，還是另一筆。");
-  assert.deepEqual(await page.locator("dt").allInnerTexts(), ["租客的回報"]); assert.deepEqual(await page.locator("dd").allInnerTexts(), ["NT$12,000，2026-12-20 匯款"]);
+  assert.deepEqual(await page.locator("dt").allInnerTexts(), ["物件", "租客的回報"]); assert.deepEqual(await page.locator("dd").allInnerTexts(), ["民生", "NT$12,000，2026-12-20 匯款"]);
   assert.equal(await confirm.count(), 0);
   await page.getByRole("button", { name: "是同一筆" }).click();
   assert.equal(await page.getByTestId("recorded-note").textContent(), "此筆回報不會再計入帳單。租客會看到：「租多啦已記錄此筆付款，不需要重新回報。」");
