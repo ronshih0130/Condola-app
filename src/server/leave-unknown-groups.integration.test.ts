@@ -36,16 +36,20 @@ type Raw = Record<string, unknown>;
 const event = (type: string, where = group, over: Raw = {}): Raw => ({ webhookEventId: `e-${++serial}`, type, timestamp: Date.now(), replyToken: `t-${serial}`,
   source: where[0] === "R" ? { type: "room", roomId: where } : { type: "group", groupId: where }, ...over });
 const say = (text: string, where = group): Raw => event("message", where, { source: { type: "group", groupId: where, userId: person }, message: { id: `m-${serial}`, type: "text", text } });
-function harness(helperOpen = true) {
+/** worker: as on Cloudflare, where answering and leaving go on after the response. inPause: what happens between the two questions. */
+function harness(helperOpen = true, { worker = false, inPause = async () => {} }: { worker?: boolean; inPause?: () => Promise<unknown> } = {}) {
   const env = { LINE_PLATFORM_ENABLED: "true", CONDOLA_ENV: "staging", ...(helperOpen ? { HELPER_GROUP_TEST_UNTIL: new Date(Date.now() + 7 * day).toISOString() } : {}) };
   const transport = createCapturedLineTransport({ mode: "accepted" }), left: string[] = [];
   const post = createWebhookPost({ env, transport, helper: createHelperResponder({ env, log: () => {} }), resolveSecret: async () => ({ secret, identityPepper: pepper, destination }),
-    leave: createGroupLeave({ env, log: () => {}, resolveAccessToken: async () => "local-token",
+    leave: createGroupLeave({ env, log: () => {}, pause: async () => { await inPause(); }, resolveAccessToken: async () => "local-token",
       fetchImpl: (async (url: unknown) => { left.push(String(url).replace("https://api.line.me/v2/bot/", "")); return new Response("{}"); }) as typeof fetch }) });
   const send = async (...events: Raw[]) => {
     const raw = JSON.stringify({ destination, events }), replies = transport.calls.length, gone = left.length;
+    const work: Promise<unknown>[] = [], place = Symbol.for("__cloudflare-context__"), holder = globalThis as Record<symbol, unknown>, before = holder[place];
+    if (worker) holder[place] = { ctx: { waitUntil: (one: Promise<unknown>) => { work.push(one); } } };
     const response = await post(new Request(`http://localhost/api/line/webhook?org=${ORG_ID}&channel=${channel}`, { method: "POST",
-      headers: { "x-line-signature": createHmac("sha256", secret).update(raw).digest("base64") }, body: raw }));
+      headers: { "x-line-signature": createHmac("sha256", secret).update(raw).digest("base64") }, body: raw })).finally(() => { if (worker) holder[place] = before; });
+    await Promise.all(work); assert.equal(work.length > 0, worker);
     assert.equal(response.status, 200);
     return { replies: transport.calls.length - replies, left: left.slice(gone) };
   };
@@ -149,7 +153,7 @@ test("PLT-60 without the setting the joining message goes out as before", async 
   assert.deepEqual(await send(event("join")), { replies: 1, left: [] });
 });
 
-// Leaving can't be taken back by us: what follows is every way in which a group somebody set up could look like one nobody knows.
+// Leaving can't be taken back by us. What follows are the ways in which a group somebody set up could look like one nobody knows.
 const talk = (): Raw[] => [say("大家好"), event("memberJoined", group, { joined: { members: [{ type: "user", userId: "U" + "b".repeat(32) }] } }), event("memberLeft", group, { left: { members: [{ type: "user", userId: "U" + "b".repeat(32) }] } }), event("postback"), event("join")];
 /** Each kind of event by itself, with the tenants' helper open and closed. */
 async function stays(why: string) { for (const open of [true, false]) for (const one of talk()) assert.deepEqual((await harness(open)(one)).left, [], `${why}: ${one.type}, helper ${open ? "open" : "closed"}`); }
@@ -158,12 +162,12 @@ async function ownerGroup(state: "waiting" | "tied" | "confirmed", org = ORG_ID)
   await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"line_platform":true,"owner_group":true}'::jsonb WHERE id=$1`, [org]);
   const id = (await db.query(`INSERT INTO app.owner_groups(org_id,line_channel_id,code_hash,code_expires_at,group_hash,tied_at,confirmed_at) VALUES($1,$2,$3,now()+interval '15 minutes',$4,CASE WHEN $4::text IS NOT NULL THEN now() END,CASE WHEN $5 THEN now() END) RETURNING id::text`,
     [org, channel, randomBytes(32).toString("hex"), state === "waiting" ? null : hash(group), state === "confirmed"])).rows[0].id as string;
-  const contact = (await db.query("SELECT id::text FROM contacts WHERE org_id=$1 ORDER BY id LIMIT 1", [org])).rows[0].id;
+  const contact = (await db.query("SELECT id::text FROM contacts WHERE org_id=$1 AND NOT is_owner ORDER BY id LIMIT 1", [org])).rows[0].id;
   await db.query("INSERT INTO app.owner_group_owners(group_id,org_id,contact_id) VALUES($1,$2,$3)", [id, org, contact]); return id;
 }
 const silent = async (id: string) => (await db.query("SELECT app.owner_group_silent($1) v", [id])).rows[0].v as string | null;
 
-test("PLT-60 a tenants' group stays while its tie lives, whatever is off, over or paused; a week after its date and the clean-up nobody knows it any more", async () => {
+test("PLT-60 a tenants' group stays while its tie lives, whatever is off or over; past its date for a week more", async () => {
   await setting({ enabled: true }); const first = code(); await prepare(first); await harness()(say(first)); assert.deepEqual(await live(), [hash(group)]);
   await stays("in use");
   for (const [why, change] of [["the company's switch is off", `UPDATE organizations SET feature_flags=feature_flags-'helper_group_test' WHERE id='${ORG_ID}'`], ["the lease has ended", `UPDATE leases SET status='terminated' WHERE id='${lease}'`],
@@ -171,7 +175,13 @@ test("PLT-60 a tenants' group stays while its tie lives, whatever is off, over o
   const clean = () => as("service_role", c => c.query("SELECT app.helper_purge()"));
   await clean(); await stays("cleaned up within the week");
   await db.query("UPDATE app.helper_group_setups SET created_at=now()-interval '20 days',expires_at=now()-interval '8 days'"); await stays("a week later, before the clean-up");
-  await clean(); assert.deepEqual((await harness()(say("大家好"))).left, [`group/${group}/leave`], "renew the date in time, or the account has to be invited again");
+  await clean(); assert.deepEqual((await harness()(say("大家好"))).left, [`group/${group}/leave`], "the clean-up deletes it");
+});
+test("PLT-60 a tenants' group past its date is over at once when the next code is used in another group", async () => {
+  await setting({ enabled: true }); const first = code(), next = code(); await prepare(first); await harness()(say(first));
+  await db.query("UPDATE app.helper_group_setups SET created_at=now()-interval '3 days',expires_at=now()-interval '1 hour'"); await stays("just over");
+  await prepare(next); await stays("the next code waits"); await harness()(say(next, other)); assert.deepEqual(await live(), [hash(other)]);
+  assert.deepEqual((await harness()(say("大家好"))).left, [`group/${group}/leave`]);
 });
 test("PLT-60 a group of owners stays while its tie lives: not confirmed yet, paused, or switched off", async () => {
   await setting({ enabled: true }); const waits = await ownerGroup("tied"); assert.equal(await silent(waits), "unconfirmed"); await stays("staff haven't confirmed it yet");
@@ -189,8 +199,20 @@ test("PLT-60 a database that doesn't answer, or answers with an error, keeps the
   await setting({ enabled: true });
   await db.query("ALTER FUNCTION app.line_group_to_leave(uuid,text) RENAME TO line_group_to_leave_away"); try { await stays("the question fails"); } finally { await db.query("ALTER FUNCTION app.line_group_to_leave_away(uuid,text) RENAME TO line_group_to_leave"); }
   const calls: string[] = [], logs: string[] = [], known = { channelId: channel, providerId: provider, identityPepper: pepper, destination };
-  const leave = createGroupLeave({ env: { LINE_PLATFORM_ENABLED: "true", CONDOLA_ENV: "staging" }, log: line => logs.push(line), resolveAccessToken: async () => "local-token", fetchImpl: (async (url: unknown) => { calls.push(String(url)); return new Response("{}"); }) as typeof fetch });
+  const leave = createGroupLeave({ env: { LINE_PLATFORM_ENABLED: "true", CONDOLA_ENV: "staging" }, log: line => logs.push(line), pause: async () => {}, resolveAccessToken: async () => "local-token", fetchImpl: (async (url: unknown) => { calls.push(String(url)); return new Response("{}"); }) as typeof fetch });
   await db.query("BEGIN"); try { await db.query("LOCK TABLE app.owner_groups IN ACCESS EXCLUSIVE MODE"); await leave(say("大家好") as never, known, true); } finally { await db.query("ROLLBACK"); }
   assert.deepEqual([calls, logs], [[], ["leave_failed"]], "somebody holds the table");
   await leave(say("大家好") as never, known, true); assert.equal(calls.length, 1, "asked again at the next event");
+});
+test("PLT-60 every kind of event leads to leaving by itself, and an unsend or an edit doesn't", async () => {
+  await setting({ enabled: true });
+  for (const one of talk()) assert.deepEqual((await harness()(one)).left, [`group/${group}/leave`], String(one.type));
+  for (const one of [event("unsend", group, { unsend: { messageId: "m-1" } }), event("messageEdited"), event("leave")]) assert.deepEqual((await harness()(one)).left, [], String(one.type));
+});
+test("PLT-60 as on the server: the code is read before the question, also when it is used in the last moment", async () => {
+  await setting({ enabled: true }); const first = code(); await prepare(first);
+  assert.deepEqual(await harness(true, { worker: true })(event("join"), say("大家好"), say(first)), { replies: 1, left: [] }); assert.deepEqual(await live(), [hash(group)]);
+  assert.deepEqual(await harness(true, { worker: true })(say("大家好", other)), { replies: 0, left: [`group/${other}/leave`] });
+  await db.query("DELETE FROM app.helper_group_setups"); let paused = 0;
+  assert.deepEqual((await harness(true, { inPause: async () => { paused++; await ownerGroup("tied"); } })(say("大家好"))).left, [], "tied by another delivery between the two questions"); assert.equal(paused, 1);
 });

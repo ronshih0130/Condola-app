@@ -5,11 +5,14 @@ import type { HelperChannel } from "./helper/respond";
 import { resolveLineAccessToken, type LineAccessTokenResolver } from "./secrets";
 import type { WebhookEvent } from "./webhook";
 
+/** Longer than a code that is being used right now can wait for its lock (3 s): one whose time runs out in that moment is a tie by the second question. */
+const PAUSE_MS = 5000;
 const TIMEOUT_MS = 8000, HEADER_SAFE = /^[\x21-\x7e]+$/;
 type LeaveDeps = {
   env?: LineEnv; fetchImpl?: typeof fetch; resolveAccessToken?: LineAccessTokenResolver;
   /** True only when the database is certain that nobody set this group up. */
   unknown?: (channelId: string, group: string) => Promise<boolean>;
+  pause?: (ms: number) => Promise<void>;
   log?: (code: string) => void;
 };
 export type GroupLeave = (event: WebhookEvent, channel: HelperChannel, fresh: boolean) => Promise<void>;
@@ -32,7 +35,7 @@ const HERE = new Set<unknown>(["join", "message", "memberJoined", "memberLeft", 
  * at the next event if that was missed or the setup ended since. Leaving can't be undone by us, so only on a clear yes. Any error means it stays.
  */
 export function createGroupLeave(deps: LeaveDeps = {}): GroupLeave {
-  const env = deps.env ?? process.env, unknown = deps.unknown ?? askDatabase;
+  const env = deps.env ?? process.env, unknown = deps.unknown ?? askDatabase, pause = deps.pause ?? (ms => new Promise<void>(done => { setTimeout(done, ms); }));
   // Codes only: never the group.
   const log = deps.log ?? (code => { console.warn("line_group", code); });
   return async (event, channel, fresh) => {
@@ -43,7 +46,8 @@ export function createGroupLeave(deps: LeaveDeps = {}): GroupLeave {
       if (await unknown(channel.channelId, group) !== true) return;
       const token = await (deps.resolveAccessToken ?? (id => resolveLineAccessToken(id, { env })))(channel.channelId);
       if (typeof token !== "string" || !HEADER_SAFE.test(token)) { log("leave_not_configured"); return; }
-      // Asked again: a code may have been made or posted in the meantime.
+      // Asked again a little later: a code may have been made or posted in the meantime.
+      await pause(PAUSE_MS);
       if (await unknown(channel.channelId, group) !== true) return;
       const response = await (deps.fetchImpl ?? globalThis.fetch.bind(globalThis))(`https://api.line.me/v2/bot/${place.path}/leave`, {
         method: "POST", redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS), headers: { Authorization: `Bearer ${token}` },

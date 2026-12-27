@@ -161,10 +161,11 @@ export function createWebhookPost(deps: Answering & { resolveSecret: SecretResol
       if (!applied) return response(404);
       // On Workers this goes on after the 200, so a slow answer never makes LINE send the events again.
       const known = { channelId: channel, providerId: context.line_provider_id, identityPepper: secrets.identityPepper, destination: secrets.destination };
-      await finishAfterResponse(answerEvents(applied, known, deps));
       // Once for each group of this delivery, by its newest event.
       const groups = new Map(applied.filter(({ e, fresh }) => fresh && shared(e)).map(one => [JSON.stringify(one.e.source && { ...one.e.source, userId: undefined }), one]));
-      if (deps.leave) for (const { e, fresh } of groups.values()) await finishAfterResponse(deps.leave(e, known, fresh));
+      // Only after the answers: one of these messages may hold the code that makes the group known.
+      const leave = deps.leave, answered = answerEvents(applied, known, deps);
+      await finishAfterResponse(leave ? answered.then(() => Promise.all([...groups.values()].map(({ e, fresh }) => leave(e, known, fresh)))) : answered);
       return response(failed ? 503 : 200);
     } catch { return response(503); } // Never log raw DB/provider errors or private webhook material.
   };

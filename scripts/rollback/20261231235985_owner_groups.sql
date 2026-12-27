@@ -1,8 +1,9 @@
 -- Put the previous app version back first: the new one calls these functions. The owners' groups, their lists and their notes are deleted; the log stays.
--- With platform_settings.line_group_leave on, the account then leaves such a group only when it is added to it again. Then remove platform_settings.owner_group.
+-- Leaving is switched off first: without these tables every such group looks unknown, and the account would leave it at its next message. Then remove platform_settings.owner_group.
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
+DELETE FROM public.platform_settings WHERE key='line_group_leave';
 
 CREATE OR REPLACE FUNCTION app.line_group_set_up(p_channel uuid,p_group_hash text) RETURNS boolean
 LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$

@@ -1059,7 +1059,7 @@ flags:
     ring: internal
     global_kill: "platform_settings.line_group_leave enabled must be boolean true; missing or malformed is OFF. No row is seeded"
     org_override: "none; it concerns only the shared LINE account in groups that belong to no company"
-    activation: "PLT-60: the shared LINE account leaves a group right after it was added, or at the next event there, when no company set it up or its setup has ended, and no code is waiting. Leaving can't be undone by us: switch on only with Ron's agreement. Order for people: make the code first, then add the account; a group whose tie ended needs a new code before the account is added again"
+    activation: "PLT-60: the shared LINE account leaves a group right after it was added, or at the next event there, when no company set it up or its setup has ended, and no code is waiting. Leaving can't be undone by us: switch on only with Ron's agreement, because it then leaves every group without a tie at its next message, old ones too. Switch it off before the LINE secret with its identity pepper, the provider id or the shared channel's row is changed (also by scripts/line-channel-seed.mjs): afterwards no tied group is recognised. Order for people: make the code first, then add the account; a group whose tie ended needs a new code before the account is added again"
 
   assistant_one_to_one:
     owner: Ron
