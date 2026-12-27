@@ -31,7 +31,7 @@ export function buildLiffUrl(input: { liffId: string; portal?: never; orgId?: ne
   return `https://liff.line.me/${input.liffId}`;
  if (!input.portal || !LINE_PERSONAS.includes(input.portal)) rejectLine(400, "invalid_request");
  if (input.orgId === undefined) {
-  if (input.portal !== "tenant" || input.next === undefined || !TENANT_PAGES.includes(input.next) || input.mode === "legacy") rejectLine(400, "invalid_request");
+  if (input.portal !== "tenant" || input.next === undefined || !TENANT_PAGES.includes(input.next)) rejectLine(400, "invalid_request");
   return `https://liff.line.me/${input.liffId}?${new URLSearchParams({ portal: input.portal, next: input.next })}`;
  }
  if (!LINE_UUID.test(input.orgId)) rejectLine(400, "invalid_request");

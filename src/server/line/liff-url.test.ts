@@ -120,7 +120,6 @@ test("company discovery keeps other destinations and mixed selectors out", () =>
    `?portal=tenant&${param}&flow=${handle}`, `?portal=tenant&${param}&handoff=${handle}`, `?portal=tenant&${param}&${param}`])
    assert.throws(() => parseLiffSelectors(query), /invalid_request/, query);
   assert.throws(() => parseLiffSelectors(`?${param}`, "tenant"), /invalid_request/);
-  assert.throws(() => buildLiffUrl({ liffId: id, portal: "tenant", next, mode: "legacy" } as Parameters<typeof buildLiffUrl>[0]), /invalid_request/);
  }
 });
 

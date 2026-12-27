@@ -67,6 +67,18 @@ test("TEN-64-AC7 it leads to tenant pages only, about the lease it opened", asyn
   assert.equal((await open(await href(B, `/t/pay?lease=${A}`), { found: { ended: false } })).to, `/t/pay?lease=${B}&opened=1`);
 });
 
+test("TEN-64-AC7 a page that needs a lease first says where the choice leads: 繳款, its report form, 訊息", async () => {
+  const { selectedLease } = load("lib/tenant-lease.ts", { "next/navigation": { redirect }, "@/server/session": {}, "@/server/queries": { tenantLeases: async () => [{ lease_id: A }, { lease_id: B }] } }) as unknown as { selectedLease: (s: object, to?: string) => Promise<{ lease: { lease_id: string } }> };
+  const asks = async (to?: string) => selectedLease({ leaseId: null }, to).then(() => null, error => { assert.ok(error instanceof Moved); return error.to; });
+  assert.equal(await asks(), "/t");
+  for (const to of ["/t/pay", "/t/pay?report=1", "/t/messages"]) {
+    assert.deepEqual([...new URL((await asks(to))!, "https://app.test").searchParams], [["to", to]]);
+    const answer = await open(await href(B, to), { found: { ended: false } });
+    assert.equal(answer.to, to); assert.deepEqual(answer.cookies, cookies({ leaseCookie: B }));
+  }
+  assert.equal((await selectedLease({ leaseId: B }, "/t/pay")).lease.lease_id, B);
+});
+
 test("TEN-64-AC7 signed out or before consent, the whole address comes back", async () => {
   const address = await href(B, `/t/pay?lease=${B}&via=n`);
   for (const [state, page] of [[{ session: null }, "/login"], [{ consent: false }, "/consent/portal"]] as [State, string][]) {
