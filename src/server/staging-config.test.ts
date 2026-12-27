@@ -76,6 +76,9 @@ test("the staging wrangler env names secrets and keeps demo mode off", () => {
   assert.equal(staging.vars?.MOVE_OUT_NOTICE_ENABLED, "true");
   assert.equal(parseJsonc(raw).env?.production?.vars?.MOVE_OUT_NOTICE_ENABLED, "true");
   assert.equal(raw.match(/"MOVE_OUT_NOTICE_ENABLED"/g)?.length, 2);
+  // The import's row and column errors: on staging only, until one import has been tried there.
+  assert.equal(staging.vars?.IMPORT_ERROR_DETAILS_ENABLED, "true");
+  assert.equal(raw.match(/"IMPORT_ERROR_DETAILS_ENABLED"/g)?.length, 1);
   assert.equal(staging.vars?.MAIL_ALLOWED_RECIPIENTS, undefined);
   assert.equal(staging.vars?.MAIL_ALLOWED_UNTIL, undefined);
   assert.equal(staging.vars?.MAIL_DAILY_LIMIT, undefined);
@@ -131,8 +134,9 @@ test("the production wrangler env serves app.condola.app and keeps demo mode off
     "CRON_SECRET",
     "ESIGN_EMAIL_SECRET",
   ]);
-  // Every plain setting of staging is named here too, so a feature cannot be left out by accident. Production waits for these two.
-  const staging = parseJsonc(read("wrangler.jsonc")).env?.staging, waits = ["HYPERDRIVE_ENABLED", "BRAND_V4_PUBLIC"];
+  // Every plain setting of staging is named here too, so a feature cannot be left out by accident. Production waits for these.
+  // Spec-Change: import error details are on staging only, until one import has been tried there.
+  const staging = parseJsonc(read("wrangler.jsonc")).env?.staging, waits = ["HYPERDRIVE_ENABLED", "BRAND_V4_PUBLIC", "IMPORT_ERROR_DETAILS_ENABLED"];
   assert.deepEqual(Object.keys(staging?.vars ?? {}).filter(name => production.vars?.[name] === undefined).sort(), waits.sort());
   assert.deepEqual(production.triggers?.crons, ["0 1 * * *", "0 19 * * *", "7,22,37,52 * * * *"]);
   assert.equal(production.services?.[0]?.service, "condola-prod");
