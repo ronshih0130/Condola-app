@@ -10,7 +10,7 @@ import { tenantSharedRepairs } from "./mgt204-shared-repairs";
 import { taipeiToday } from "./money";
 import { tenantRepairs } from "./queries";
 import { tenantHomeRead } from "./b090-tenant-home-reader";
-import { homeRepairs, lateBillNote, tenantHomeHeadline, tenantHomeWaiting, type HomeRepairStep, type TenantHomeHeadline } from "./b090-tenant-home-rules";
+import { homeRepairs, lateBillNote, tenantHomeHeadline, tenantHomeWaiting, withPaidAhead, type HomeRepairStep, type TenantHomeHeadline } from "./b090-tenant-home-rules";
 import type { Session } from "./types";
 
 /**
@@ -43,7 +43,7 @@ export async function tenantHomeView(session: Session, leaseId: string, deps: De
     const home = await read(session, leaseId);
     if (home.state === "off") return { state: "off" };
     if (home.state !== "ready") return { state: "error" };
-    const headline = tenantHomeHeadline(home.bill, home.facts);
+    const headline = withPaidAhead(tenantHomeHeadline(home.bill, home.facts), (deps.today ?? taipeiToday)());
     const snapshot = current ?? await deps.history?.(session, leaseId, { view: "current", turn: true });
     const plain = snapshot && await withDepositRest(tenantBillDetail(home.bill, home.facts, snapshot, leaseId), session, leaseId, deps.depositRest);
     const detail = await withElectricityDays(plain, session, leaseId, deps.electricity);

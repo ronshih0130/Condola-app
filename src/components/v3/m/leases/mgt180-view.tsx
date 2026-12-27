@@ -5,6 +5,7 @@ import { mgt180Copy } from "../../../../i18n/lanes/brand-v3-mgt180";
 import { mgt202 } from "../../../../i18n/lanes/brand-v3-mgt202";
 import { brandV3NavigationCopy, brandV3OwnerStateCopy } from "../../../../i18n/lanes/brand-v3";
 import { inviteCardCopy } from "../../../../i18n/lanes/brand-v3-invite-card";
+import { prepaidCopy } from "../../../../i18n/lanes/brand-v3-prepaid-rent";
 import { brandV3TenantPayCopy } from "../../../../i18n/lanes/brand-v3-tenant-pay";
 import { esignCopy } from "../../../../i18n/lanes/brand-v3-esign";
 import { moneyPageCopy } from "../../../../i18n/lanes/brand-v3-money";
@@ -124,14 +125,17 @@ export function Mgt180TermsCard({ id, lease, lessor, room, edit, locked, deposit
 }
 
 /** AC4 繳款: one card, every bill of this lease, newest month first: month (link) | amount due | the money page's status word. */
-export function Mgt180BillsCard({ id, bills, payRecord, signingComplete, signingLink, noReminder }: {
+export function Mgt180BillsCard({ id, bills, payRecord, signingComplete, signingLink, noReminder, prepaid }: {
   id: string; bills: Mgt180Bill[]; payRecord: boolean; signingComplete: boolean; signingLink: boolean;
   /** MGT-216: tenants who get no rent reminder, by reason. Named under each unpaid bill with rent. */
   noReminder?: RentReminderLeftOut;
+  /** MGT-245-AC1: where 「記錄預繳租金」 leads. */
+  prepaid?: string | null;
 }) {
   const m = moneyPageCopy(L), pay = brandV3TenantPayCopy(L), leftOut = rentReminderLines(noReminder, L);
   return <section className="v3-lease-card v3-lease-bills" data-testid="mgt180-bills" aria-labelledby="mgt180-bills-title">
     <h2 id="mgt180-bills-title">{mgt180Copy.tabs.pay}</h2>
+    {prepaid ? <p><Link className="v3-lease-text" href={prepaid} data-testid="to-prepaid">{prepaidCopy(L).title}</Link></p> : null}
     {bills.length === 0 ? <p className="v3-lease-empty" data-testid="mgt180-bills-empty">{signingComplete ? mgt180Copy.noBills : <>
       {t("i_no_invoice_yet")}{signingLink && <> <Link href={`/m/leases/${encodeURIComponent(id)}#${MGT180_SIGNING_ANCHOR}`}>{esignCopy(L).title}</Link></>}</>}</p>
       : mgt180BillOrder(bills).map(bill => {

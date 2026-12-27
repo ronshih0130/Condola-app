@@ -2,7 +2,7 @@ import type { Client } from "pg";
 import { dictionary, type Locale } from "../i18n";
 import { mgt226Copy } from "../i18n/lanes/brand-v3-mgt226";
 import { asService } from "./b109b-run-split";
-import { guardEffectiveSession, withEffectiveAuthority, withEffectiveReadAuthority } from "./b017-custom-role-governance";
+import { assertCustomAuthorityOn, guardEffectiveSession, withEffectiveAuthority, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { tx } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { formatDate, moneyLabel } from "./format";
@@ -48,6 +48,7 @@ export async function recordingQuestion(input: Session, body: unknown, locale: L
 }
 /** The same question inside a transaction that saves, about the bills as they are there (MGT-245). */
 export async function questionOn(client: Client, session: Session, typed: TypedPayment, locale: Locale): Promise<RecordingQuestion | null> {
+  await assertCustomAuthorityOn(client, session, "pay.record");
   const { entry, payments } = await recordedOn(client, session, typed);
   return inWords(session, typed, entry, payments, locale);
 }

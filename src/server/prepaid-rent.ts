@@ -3,7 +3,6 @@ import type { Client } from "pg";
 import { stableStringify } from "@/idempotency";
 import { displaySampleName } from "@/sample-name";
 import type { Locale } from "../i18n";
-import { recordMoneyEnabledForOrg } from "./b074-quick-action-access";
 import { parseRecordMethod, recordDigestPayload, type RecordMethod } from "./b078-record-method";
 import { asService } from "./b109b-run-split";
 import { guardEffectiveSession, withEffectiveAuthority, withEffectiveReadAuthority } from "./b017-custom-role-governance";
@@ -19,9 +18,9 @@ import { lockOwnerMonths } from "./owner-open-month";
 import { companyDaySql } from "./paid-date";
 import { ALLOCATION_BILLS_SQL } from "./payment-allocation";
 import { lockPaymentResultContext } from "./payment-result-events";
-import { can } from "./perms";
+import { mayPrepay, prepaidSwitchesOn } from "./prepaid-rent-access";
 import { planMonths } from "./prepaid-rent-plan";
-import { addMonths, firstNewMonth, lastWholeMonth, monthInBetween, monthsToChoose, newBills, restsOf, splitPayment, totalOf, voidedToName,
+import { firstNewMonth, lastWholeMonth, monthInBetween, monthsToChoose, newBills, restsOf, splitPayment, totalOf, voidedToName,
   type NewBill, type OpenBill, type PlannedMonth, type Split } from "./prepaid-rent-rules";
 import { questionOn, type RecordingQuestion } from "./recording-question";
 import { isUuid } from "./repair-rules";
@@ -47,7 +46,7 @@ export type PrepaidForm = {
   leaseId: string; currency: string; today: string; endDate: string | null;
   /** Sentence 7: the latest month, when the lease is what stops it. */ latest: string | null;
   /** A later month that can't be billed, after the last one offered (16). */ blocked: { month: string; reason: string } | null;
-  voided: string[]; open: { month: string | null; balanceMinor: string }[]; months: PrepaidMonth[];
+  voided: string[]; open: { month: string; balanceMinor: string }[]; months: PrepaidMonth[];
   /** Sentence 10: electricity of this lease is charged by Condola. */ electricity: boolean;
 };
 export type PrepaidRead = { state: "forbidden" | "unavailable" } | ({ state: "no"; leaseId: string } & PrepaidWhy) | ({ state: "ready" } & PrepaidForm);
@@ -57,7 +56,8 @@ export type PrepaidResult =
   | { ok: true; step: "check"; bills: number; rests: { month: string | null; restMinor: string }[] }
   | { ok: true; step: "saved"; bills: number; paymentId: string; reportMonth: string | null; reportStart: string | null }
   | { ok: true; step: "same" }
-  | { ok: false; error: "high" | "low" | "changed" | "failed" }
+  /** unknown: the connection broke while saving, so nobody knows yet (13b). The same press again tells. */
+  | { ok: false; error: "high" | "low" | "changed" | "failed" | "unknown" }
   | { ok: false; error: "no"; no: PrepaidWhy }
   | { ok: false; error: "question"; question: RecordingQuestion }
   | { ok: false; error: "flow"; key: string };
@@ -68,9 +68,7 @@ const sha256 = (value: string) => createHash("sha256").update(value).digest("hex
 /** AC1: administrators and accountants, who may both make bills and record payments. The planner and both writers ask again. */
 async function requirePrepaid(input: Session): Promise<Session> {
   const session = await guardEffectiveSession(await guardEffectiveSession(input, "pay.record"), "stmt.generate");
-  if (session.kind !== "staff" || session.needsSandbox || !["admin", "accountant"].includes(session.role ?? "") || !can(session, "pay.record") || !can(session, "stmt.generate")
-    || !session.orgId || !session.liveOrgId || !session.sessionId || !session.userId) throw new FlowError("errors.forbidden");
-  if (!await recordMoneyEnabledForOrg(session.orgId)) throw new FlowError("errors.forbidden");
+  if (!mayPrepay(session) || !session.orgId || !session.liveOrgId || !session.sessionId || !session.userId || !await prepaidSwitchesOn(session.orgId)) throw new FlowError("errors.forbidden");
   return session;
 }
 
@@ -88,7 +86,7 @@ const MONTHS_SQL = `SELECT DISTINCT to_char(m.day,'YYYY-MM') AS month, i.status:
   CROSS JOIN LATERAL generate_series(date_trunc('month',coalesce(lower(il.service_period),l.start_date)::timestamp),
     coalesce((upper(il.service_period)-1),l.start_date)::timestamp,interval '1 month') AS m(day)
  WHERE i.org_id=$1 AND i.lease_id=$2 AND i.status::text<>'draft'`;
-const OPEN_SQL = `SELECT id::text, to_char(period_start,'YYYY-MM') AS month, due_date::text AS "dueDate", period_start::text AS "periodStart", balance_minor::text AS "balanceMinor"
+const OPEN_SQL = `SELECT id::text, to_char(coalesce(period_start,due_date),'YYYY-MM') AS month, due_date::text AS "dueDate", period_start::text AS "periodStart", balance_minor::text AS "balanceMinor"
   FROM invoices WHERE org_id=$1 AND lease_id=$2 AND ${ALLOCATION_BILLS_SQL}`;
 
 type Prepared = { form: PrepaidForm; open: OpenBill[]; planned: PlannedMonth[]; bills: NewBill[] };
@@ -117,7 +115,7 @@ async function prepareOn(client: Client, session: Session, leaseId: string): Pro
   const shown = (count: number) => sha256(JSON.stringify([session.orgId, leaseId.toLowerCase(), open.map(bill => [bill.id, bill.balanceMinor]),
     bills.slice(0, count).map(bill => [bill.month, bill.dueDate, bill.totalMinor])]));
   return { planned, open, bills, form: { leaseId, currency: lease.currency, today: lease.today, endDate: lease.endDate, blocked: refused, voided: voidedToName(billed, current),
-    latest: leaseIsLimit && !refused ? lastWholeMonth(lease.endDate) : null, open: open.map(bill => ({ month: bill.month, balanceMinor: bill.balanceMinor })), electricity: lease.electricity === true,
+    latest: leaseIsLimit && !refused ? lastWholeMonth(lease.endDate) : null, open: open.map(bill => ({ month: bill.month!, balanceMinor: bill.balanceMinor })), electricity: lease.electricity === true,
     months: bills.map((bill, i) => ({ month: bill.month, dueDate: bill.dueDate, totalMinor: bill.totalMinor, dueMinor: totalOf(open, bills.slice(0, i + 1)), shown: shown(i + 1) })) } };
 }
 
@@ -130,30 +128,33 @@ const LEASES_SQL = `SELECT l.id::text AS "leaseId", coalesce(pt.names,'') AS ten
  WHERE l.org_id=$1 AND l.status='active' AND app.b074_can_record_money(l.org_id,l.id) ORDER BY p.name,3,l.id`;
 
 export async function prepaidLeases(input: Session): Promise<{ state: "forbidden" | "unavailable" } | { state: "ready"; leases: PrepaidLease[] }> {
-  return reading(input, "mgt245_leases", async (client, session) => ({ state: "ready" as const,
-    leases: (await client.query<PrepaidLease>(LEASES_SQL, [session.orgId])).rows.map(row => ({ ...row, tenant: displaySampleName(row.tenant) })) }));
+  try {
+    const session = await requirePrepaid(input);
+    return await reading(session, async client => ({ state: "ready" as const,
+      leases: (await client.query<PrepaidLease>(LEASES_SQL, [session.orgId])).rows.map(row => ({ ...row, tenant: displaySampleName(row.tenant) })) }));
+  } catch (error) { return unread("mgt245_leases", error); }
 }
 
 export async function readPrepaid(input: Session, leaseId: string): Promise<PrepaidRead> {
   if (!isUuid(leaseId)) return { state: "no", leaseId, why: "notFound" };
-  return reading<PrepaidRead>(input, "mgt245_read", async (client, session) => {
-    const prepared = await prepareOn(client, session, leaseId);
-    return "no" in prepared ? { state: "no", leaseId, ...prepared.no } : { state: "ready", ...prepared.form };
-  });
-}
-
-async function reading<T>(input: Session, label: string, fn: (client: Client, session: Session) => Promise<T>): Promise<T | { state: "forbidden" | "unavailable" }> {
   try {
     const session = await requirePrepaid(input);
-    return await tx(session.userId, client => withEffectiveReadAuthority(client, session, "pay.record", () => withEffectiveReadAuthority(client, session, "stmt.generate", async () => {
-      await client.query("SET LOCAL statement_timeout='5s'");
-      return fn(client, session);
-    })), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
-  } catch (error) {
-    if (error instanceof FlowError && error.key === "errors.forbidden") return { state: "forbidden" };
-    logServerError(label, error);
-    return { state: "unavailable" };
-  }
+    return await reading<PrepaidRead>(session, async client => {
+      const prepared = await prepareOn(client, session, leaseId);
+      return "no" in prepared ? { state: "no", leaseId, ...prepared.no } : { state: "ready", ...prepared.form };
+    });
+  } catch (error) { return unread("mgt245_read", error); }
+}
+
+const reading = <T>(session: Session, fn: (client: Client) => Promise<T>): Promise<T> =>
+  tx(session.userId, client => withEffectiveReadAuthority(client, session, "pay.record", () => withEffectiveReadAuthority(client, session, "stmt.generate", async () => {
+    await client.query("SET LOCAL statement_timeout='5s'");
+    return fn(client);
+  })), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
+function unread(label: string, error: unknown): { state: "forbidden" | "unavailable" } {
+  if (error instanceof FlowError && error.key === "errors.forbidden") return { state: "forbidden" };
+  logServerError(label, error);
+  return { state: "unavailable" };
 }
 
 /** Ends the transaction with an answer and without a trace: a FlowError passes tx() as it is, after its ROLLBACK. */
@@ -189,9 +190,13 @@ async function run(input: Session, raw: unknown, locale: Locale, step: "check" |
     if (error instanceof TakenBack) return error.answer;
     if (error instanceof FlowError && error.key !== "errors.generic") return { ok: false, error: "flow", key: error.key };
     if (!(error instanceof FlowError)) logServerError("mgt245_prepaid", error);
-    return { ok: false, error: "failed" };
+    return { ok: false, error: step === "save" && !provesUndone(error) ? "unknown" : "failed" };
   }
 }
+
+/** Refused by a rule of ours, or by the database with a code that isn't about the connection or a shutdown: PostgreSQL then undid it all. */
+const provesUndone = (error: unknown) => error instanceof FlowError
+  || /^(?!08|57P)[0-9A-Z]{5}$/.test(String((error as { code?: unknown } | null)?.code ?? ""));
 
 /** Every lock that others wait for is taken in their order: the owners' months, the lease's bills (paper lease correction, move-out
  * day, 帳單預覽), the lease's reports; then what the two writers take. */
@@ -267,10 +272,4 @@ async function billsMadeWith(client: Client, session: Session, paymentId: string
    WHERE p.org_id=$1 AND p.id=$2`, [session.orgId, paymentId]);
   if (!count || last !== until) throw new FlowError("errors.generic");
   return count;
-}
-
-/** Sentence 10: electricity that isn't on a bill yet comes from this month on; null when the lease ends with the last new bill. */
-export function electricityFrom(until: string, form: Pick<PrepaidForm, "endDate" | "today">): string | null {
-  const last = form.endDate !== null && form.endDate >= form.today ? lastWholeMonth(form.endDate) : null;
-  return last !== null && until >= last ? null : addMonths(until, 1);
 }

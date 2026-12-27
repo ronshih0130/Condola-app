@@ -129,3 +129,9 @@ export function splitPayment(amountMinor: string, open: readonly OpenBill[], fre
 
 /** AC4: what stays open, for the confirmation. */
 export const restsOf = (split: Split) => split.bills.filter(bill => bill.restMinor !== "0").map(bill => ({ month: bill.month, restMinor: bill.restMinor }));
+
+/** Sentence 10: electricity that isn't on a bill yet comes from this month on; null when the lease ends with the last new bill. */
+export function electricityFrom(until: string, form: { endDate: string | null; today: string }): string | null {
+  const last = form.endDate !== null && form.endDate >= form.today ? lastWholeMonth(form.endDate) : null;
+  return last !== null && until >= last ? null : addMonths(until, 1);
+}
