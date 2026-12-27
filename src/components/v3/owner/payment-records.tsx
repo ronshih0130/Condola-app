@@ -2,7 +2,7 @@ import React from "react";
 import type { OwnerPaymentRecord } from "../../../server/b062-owner-payments";
 import { moneyLabel } from "../../../server/format";
 import type { Locale } from "../../../i18n";
-import { ownerPaymentCopy, ownerPaymentPeriod, ownerPaymentWords } from "../../../i18n/lanes/brand-v3-owner-payment";
+import { ownerPaymentCopy, ownerPaymentLine, ownerPaymentPeriod } from "../../../i18n/lanes/brand-v3-owner-payment";
 
 export function PaymentRecords({ rows, locale = "zh-TW" }: { rows: OwnerPaymentRecord[] | null; locale?: Locale }) {
   const copy = ownerPaymentCopy(locale);
@@ -13,7 +13,7 @@ export function PaymentRecords({ rows, locale = "zh-TW" }: { rows: OwnerPaymentR
         const period = ownerPaymentPeriod(row.months, locale);
         return <React.Fragment key={row.id}>
           {(index === 0 || rows[index-1].confirmed_at.slice(0,7) !== month) && <h2>{copy.recordMonth(month.slice(0,4), Number(month.slice(5)))}</h2>}
-          <div className="owner-task-card"><b>{ownerPaymentWords(locale, Boolean(row.moreThanRent)).row(row.property, period, moneyLabel(row.amount_minor, row.currency, locale))}</b>
+          <div className="owner-task-card"><b>{ownerPaymentLine(row, period, moneyLabel(row.amount_minor, row.currency, locale), locale)}</b>
             <p>{copy.attribution(row.actor_role, row.actor_name, row.confirmed_at)}</p></div>
         </React.Fragment>;
       })}
