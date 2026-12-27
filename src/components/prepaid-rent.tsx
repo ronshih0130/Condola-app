@@ -12,12 +12,12 @@ import { recordMoneyCopy } from "@/i18n/lanes/brand-v3-record-money";
 import { reportHref } from "@/lib/report-href";
 import { displaySampleName } from "@/sample-name";
 import { moneyLabel } from "@/server/format";
-import type { PrepaidInput, PrepaidLease, PrepaidRead, PrepaidResult, PrepaidWhy } from "@/server/prepaid-rent";
+import type { PrepaidBlocked, PrepaidInput, PrepaidLease, PrepaidRead, PrepaidResult, PrepaidWhy } from "@/server/prepaid-rent";
 import { checkPrepaidAction, samePrepaidAction, savePrepaidAction } from "@/server/prepaid-rent-actions";
 import { electricityFrom } from "@/server/prepaid-rent-rules";
 import type { RecordingQuestion } from "@/server/recording-question";
 import { isNextRedirect } from "./submit-once";
-import { reasonText } from "./v3/m/money/full-bills";
+import { excludedText, reasonText } from "./v3/m/money/full-bills";
 import { PaymentMonthNote } from "./v3/m/money/payment-month-note";
 import { OpsDrawer } from "./v3/m/ops-drawer";
 import { SheetV4 } from "./v4/sheet";
@@ -29,20 +29,19 @@ const labels = (locale: Locale) => locale === "zh-TW" ? recordMoneyCopy : { ...r
 const refusal = (locale: Locale, key: string) => locale === "zh-TW" && Object.hasOwn(recordMoneyCopy.errors, key) ? recordMoneyCopy.errors[key as keyof typeof recordMoneyCopy.errors] : errorText(makeT(locale), key);
 
 /** The reason 「帳單預覽」 gives for a month it can't bill, or for a part it wants checked first. */
-function monthReason(locale: Locale, reason: string) {
-  const c = j32Copy(locale), check: Record<string, string> = { check_electricity: c.electricityChanged, check_deposit: c.depositPending, check_other: c.otherPendingUnnamed };
-  const text = check[reason] ?? reasonText({ reason } as Parameters<typeof reasonText>[0], locale) ?? "";
+function monthReason(locale: Locale, { reason, item }: PrepaidBlocked) {
+  const text = item ? excludedText([item], j32Copy(locale), false) : reasonText({ reason } as Parameters<typeof reasonText>[0], locale) ?? "";
   return /[。.]$/.test(text) ? text : text + (locale === "en" ? "." : "。");
 }
-const cannot = (locale: Locale, { month, reason }: { month: string; reason: string }) =>
-  fill(prepaidCopy(locale).month, { month: prepaidMonth(locale, month) }) + prepaidCopy(locale).space + monthReason(locale, reason);
+const cannot = (locale: Locale, no: PrepaidBlocked) =>
+  fill(prepaidCopy(locale).month, { month: prepaidMonth(locale, no.month) }) + prepaidCopy(locale).space + monthReason(locale, no);
 
 type Known = Extract<PrepaidWhy, { why: string }>;
 /** AC7: why nothing can be made for this lease, in place of the form. */
 function WhyNot({ no, leaseId, panel, locale, v4 }: { no: Known; leaseId: string; panel: boolean; locale: Locale; v4: boolean }) {
   const c = prepaidCopy(locale), link = v4 ? "b4-lk" : "v3-record-link";
   const say = no.why === "owner" ? c.owner : no.why === "moveOut" ? c.moveOut : no.why === "report" ? c.report : no.why === "noMonth" ? fill(c.noMonth, { date: prepaidDate(no.endDate) })
-    : no.why === "between" ? fill(c.between, { month: prepaidMonth(locale, no.month) }) : no.why === "month" ? cannot(locale, no) : errorText(makeT(locale), "errors.notFound");
+    : no.why === "credit" ? fill(c.credit, { amount: moneyLabel(no.amountMinor, no.currency, locale) }) : no.why === "between" ? fill(c.between, { month: prepaidMonth(locale, no.month) }) : no.why === "month" ? cannot(locale, no) : errorText(makeT(locale), "errors.notFound");
   return <div className={v4 ? "b4-form" : undefined} data-testid="prepaid-not" data-why={no.why}><p className={v4 ? "b4-say" : undefined}>{say}</p>
     {no.why === "report" ? <a className={link} href={reportHref(panel, no.paymentId)}>{c.viewReport}</a> : no.why === "noMonth" ? <a className={link} href={`/m/leases/${leaseId}`}>{c.viewLease}</a> : null}</div>;
 }
@@ -74,6 +73,7 @@ function Prepaid({ locale, v4, leases, read, leaseId, cancelHref, from, panel }:
 
   const at = form ? form.months.findIndex(month => month.month === until) : -1, chosen = at < 0 ? null : form!.months[at];
   const money = (minor: string) => moneyLabel(minor, form?.currency ?? "TWD", locale), monthOf = (month: string) => prepaidMonth(locale, month);
+  const cents = Number(chosen?.dueMinor ?? 0) % 100 !== 0; // Whole dollars, unless the bills themselves have cents.
   const needsLast5 = method === "bank_transfer" && form?.currency === "TWD";
   // MGT-226-AC10: another month, amount or date is another payment, so the question and its answer go.
   const typed = `${until}|${Number(amount)}|${paidOn}`;
@@ -161,7 +161,7 @@ function Prepaid({ locale, v4, leases, read, leaseId, cancelHref, from, panel }:
               {form.open.map((bill, i) => <div key={`open-${i}`} data-row="open"><dt>{fill(c.bill, { month: monthOf(bill.month) })}</dt><dd>{fill(c.left, { amount: money(bill.balanceMinor) })}</dd></div>)}
               {rows.map(month => <div key={month.month} data-row="new"><dt>{fill(c.bill, { month: monthOf(month.month) })} <span className={v4 ? "b4-m" : undefined}>{c.willMake}</span></dt><dd>{money(month.totalMinor)}</dd></div>)}
               <div data-row="total"><dt>{c.total}</dt><dd><b>{money(chosen.dueMinor)}</b></dd></div></dl></div> : null}
-          {field(l.amount, <input className={inp} required type="number" inputMode="decimal" min="0.01" step="0.01" value={amount} {...told("amount")} onChange={event => setAmount(event.target.value)} />, line("amount"))}
+          {field(l.amount, <input className={inp} required type="number" inputMode={cents ? "decimal" : "numeric"} min={cents ? "0.01" : "1"} step={cents ? "0.01" : "1"} value={amount} {...told("amount")} onChange={event => setAmount(event.target.value)} />, line("amount"))}
           {field(l.date, <input className={inp} required type="date" max={form.today} value={paidOn} {...told("date")} onChange={event => setPaidOn(event.target.value)} />,
             <>{line("date")}<PaymentMonthNote locale={locale} of={{ leaseId }} day={paidOn} /></>)}
           {field(l.method, <select className={inp} value={method} onChange={event => setMethod(event.target.value === "cash" ? "cash" : "bank_transfer")}><option value="bank_transfer">{l.transfer}</option><option value="cash">{l.cash}</option></select>)}

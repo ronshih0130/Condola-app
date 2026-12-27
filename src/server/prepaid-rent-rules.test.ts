@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { addMonths, firstNewMonth, lastWholeMonth, monthInBetween, monthsToChoose, newBills, restsOf, splitPayment, totalOf, voidedToName,
+import { addMonths, firstNewMonth, lastWholeMonth, monthInBetween, monthsToChoose, newBills, restsOf, splitPayment, totalOf, undoneState, voidedToName,
   type OpenBill, type PlannedMonth, type PlannedPart } from "./prepaid-rent-rules";
 
 const nt = (amount: number) => String(amount * 100);
@@ -76,6 +76,8 @@ test("case M and AC2: a voided month doesn't stop the page; it is named, once, f
   assert.deepEqual(voidedToName({ billed: ["2025-11"], voided: ["2025-12", "2026-01", "2026-03", "2026-02"] }, "2027-01"), ["2026-01", "2026-02", "2026-03"]);
   const now = { billed: ["2026-12"], voided: ["2027-01"] };
   assert.deepEqual([firstNewMonth(now, "2027-01"), voidedToName(now, "2027-01")], ["2027-01", []], "the current month is among the new ones, where the planner refuses it");
+  const later = { billed: ["2026-12", "2027-02"], voided: ["2027-01"] };
+  assert.deepEqual([monthInBetween(later, "2027-01"), firstNewMonth(later, "2027-01"), voidedToName(later, "2027-01")], [null, "2027-03", ["2027-01"]], "the current month, voided, with a later bill");
 });
 
 test("case A: 60,000 until June is six bills of 10,000, all paid", () => {
@@ -156,4 +158,9 @@ test("AC4: on the same day the earlier month goes first, a bill without a period
 test("the amount: whole, above zero, and at least one new bill", () => {
   for (const amount of ["0", "-1", "1.5", "", "abc"]) assert.throws(() => splitPayment(amount, [], newBills(months(1))), { key: "errors.amount" });
   assert.throws(() => splitPayment("100", [], []), /without a new bill/);
+});
+
+test("what proves that nothing was saved: a code of PostgreSQL, but none about the connection, a shutdown or an unknown end", () => {
+  for (const code of ["23514", "P0001", "40001", "40P01", "57014", "J3201"]) assert.equal(undoneState(code), true, code);
+  for (const code of ["", "08006", "57P01", "40003", "EPIPE", "ECONNRESET"]) assert.equal(undoneState(code), false, code);
 });

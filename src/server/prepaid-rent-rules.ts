@@ -27,9 +27,10 @@ export function lastWholeMonth(endDate: string | null): string | null {
 
 /** The months of a lease that have a bill, and those whose bill was voided or written off with none in its place. */
 export type BilledMonths = { billed: readonly string[]; voided: readonly string[] };
-/** AC2: somebody decided a voided month, and the app never bills it again. From the current month on it's among the new bills, and the planner refuses it. */
+/** AC2: somebody decided a voided month, and the app never bills it again. From the current month on, with no later bill, it's among
+ * the new bills, and the planner refuses it. */
 const decided = ({ billed, voided }: BilledMonths, currentMonth: string) =>
-  [...new Set(voided)].filter(month => month < currentMonth && !billed.includes(month)).sort();
+  [...new Set(voided)].filter(month => !billed.includes(month) && (month < currentMonth || billed.some(later => later > month))).sort();
 
 /** AC2: the first new bill is the month after the last one, voided or not; without any bill, the current month. */
 export function firstNewMonth(months: BilledMonths, currentMonth: string): string {
@@ -135,3 +136,7 @@ export function electricityFrom(until: string, form: { endDate: string | null; t
   const last = form.endDate !== null && form.endDate >= form.today ? lastWholeMonth(form.endDate) : null;
   return last !== null && until >= last ? null : addMonths(until, 1);
 }
+
+/** An SQLSTATE that proves PostgreSQL undid the transaction. Not one about the connection or a shutdown, nor 40003, which says that
+ * nobody knows. A code of the network, such as EPIPE, has five letters too, but no digit. */
+export const undoneState = (code: string) => /^(?!08|57P|40003)(?=.*\d)[0-9A-Z]{5}$/.test(code);

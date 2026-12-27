@@ -89,8 +89,10 @@ test("both designs, the same steps: rows, refusals, the question, the confirmati
     // Why nothing can be made: in place of the form, the list stays, except for rent that goes to the owner.
     for (const [no, line, link] of [[{ why: "moveOut" }, "此份租約已登記搬離日或收到退租通知，無法預先產生帳單。", null], [{ why: "report", paymentId: "r" }, "此份租約有待確認的回報，請先處理。", "/m/payments?tab=yours&confirm=r"],
       [{ why: "between", month: "2026-11" }, "2026 年 11 月沒有帳單，請先處理該月份，再記錄預繳租金。", null], [{ why: "noMonth", endDate: "2027-01-20" }, "此份租約到 2027/1/20 為止，沒有可以預繳的完整月份。租客續住時，請先更新租約。", "/m/leases/b"],
-      [{ why: "month", month: "2027-01", reason: "voided_month" }, "2027 年 1 月帳單目前無法產生。本月帳單已作廢或轉呆帳，此次不會重新產生。", null], [{ why: "month", month: "2027-01", reason: "check_deposit" }, "2027 年 1 月帳單目前無法產生。押金待確認。", null],
-      [{ why: "month", month: "2027-01", reason: "check_electricity" }, "2027 年 1 月帳單目前無法產生。電費資料已更改，待確認。", null], [{ why: "month", month: "2027-01", reason: "check_other" }, "2027 年 1 月帳單目前無法產生。其他費用金額待確認。", null],
+      [{ why: "month", month: "2027-01", reason: "voided_month" }, "2027 年 1 月帳單目前無法產生。本月帳單已作廢或轉呆帳，此次不會重新產生。", null], [{ why: "month", month: "2027-01", reason: "check_deposit", item: { type: "deposit_pending" } }, "2027 年 1 月帳單目前無法產生。押金待確認。", null],
+      [{ why: "month", month: "2027-01", reason: "check_other", item: { type: "other_pending", label: "停車費" } }, "2027 年 1 月帳單目前無法產生。停車費金額待確認。", null],
+      [{ why: "credit", amountMinor: "80000", currency: "TWD" }, "此份租約有 NT$800 的退款尚未抵用，無法在此記錄預繳租金。請聯絡租多啦。", null],
+      [{ why: "month", month: "2027-01", reason: "check_electricity", item: { type: "electricity_pending" } }, "2027 年 1 月帳單目前無法產生。電費資料已更改，待確認。", null], [{ why: "month", month: "2027-01", reason: "check_other", item: { type: "other_pending", label: null } }, "2027 年 1 月帳單目前無法產生。其他費用金額待確認。", null],
       [{ why: "owner" }, "此頁只用於匯給公司的租金。此份租約的租金直接匯給屋主，請在每個月的帳單產生後，再到「記錄收到的錢」記錄該月租金。", null]] as const) {
       await show({ state: "no", leaseId: "b", ...no }, "b"); const box = page.getByTestId("prepaid-not"); await page.getByText(line, { exact: true }).waitFor(); assert.equal(await box.getAttribute("data-why"), no.why);
       assert.deepEqual([await box.getByRole("link").count(), await amount.count(), await next.count(), await page.getByLabel("租客").count()], [link ? 1 : 0, 0, 0, no.why === "owner" ? 0 : 1], no.why); if (link) assert.equal(await box.getByRole("link").getAttribute("href"), link); await wide(no.why);

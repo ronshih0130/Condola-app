@@ -34,6 +34,7 @@ test.before(async () => {
   await q("DELETE FROM month_closes WHERE org_id=$1", [org]);
   await setOwnerPaymentFlags(db, true, ["mgt176_payee_s1", "payment_results_v2", "brand_v2", "brand_v3"]);
   await q("UPDATE platform_settings SET value=value||jsonb_build_object('expires_at',to_char((now() AT TIME ZONE 'UTC')+interval '1 day','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')) WHERE key='mgt176_payee_s1'");
+  await q("UPDATE organizations SET feature_flags=feature_flags||'{\"b135b_custodian_settings\":true}' WHERE id=$1", [org]);
   for (const key of ["billing_previews", "monthly_rent_posting"]) {
     await q("INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text))) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, org]);
     await q("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [org, key]);
@@ -155,6 +156,22 @@ test("cases F and H: electricity, the deposit and a one-time charge stand once, 
 test("case J: a deposit without a keeper is refused, no bill and no payment", async () => {
   const x = await home({ deposit: 20_000, keeper: false });
   await untouched(x, async () => { for (const act of [check, save]) { assert.deepEqual(await act(await form(x, 2, 40_000)), { ok: false, error: "flow", key: "errors.firstBillCustodianMissing" }); } });
+  // Also when the bill keeps a rest, where the payment's own writer doesn't ask yet.
+  await untouched(x, async () => { for (const act of [check, save]) assert.deepEqual(await act(await form(x, 1, 25_000)), { ok: false, error: "flow", key: "errors.firstBillCustodianMissing" }); });
+  const y = await home({ deposit: 20_000 }); assert.deepEqual(await check(await form(y, 1, 25_000)), { ok: true, step: "check", bills: 1, rests: [{ month: now, restMinor: nt(5_000) }] });
+});
+
+test("what the page may not say: a credit, a first month that isn't whole, a lease that has ended, cents, and a last day changed meanwhile", async () => {
+  const credit = await home(), below = await bill(credit, month(-1));
+  await q("UPDATE invoice_lines SET charge_type='credit',unit_amount_minor=-80000,amount_minor=-80000 WHERE invoice_id=$1", [below]);
+  assert.deepEqual(await q("SELECT status::text,balance_minor::text AS balance FROM invoices WHERE id=$1", [below]), [{ status: "open", balance: "-80000" }]);
+  assert.deepEqual(await why(credit), { state: "no", leaseId: credit.lease, why: "credit", amountMinor: "80000", currency: "TWD" });
+  const part = await home({ start: `${now}-16` }); assert.deepEqual(await why(part), { state: "no", leaseId: part.lease, why: "between", month: now });
+  const left = await home(); await q("UPDATE leases SET status='terminated',terminated_on=$2 WHERE id=$1", [left.lease, today]); assert.equal((await why(left)).why, "moveOut");
+  const x = await home({ end: `${month(5)}-28` });
+  await untouched(x, async () => { for (const act of [check, save]) assert.deepEqual(await act(await form(x, 2, 19_999.99)), { ok: false, error: "flow", key: "errors.amount" }); });
+  const body = await form(x, 2, 20_000); await q("UPDATE leases SET end_date=$2 WHERE id=$1", [x.lease, `${month(9)}-28`]);
+  await untouched(x, async () => assert.deepEqual(await save(body), { ok: false, error: "changed" }, "what the confirmation says about electricity depends on the last day"));
 });
 
 test("AC4: an open bill is paid first, and the page counts what is left on it", async () => {
@@ -250,6 +267,10 @@ test("locks: a month being closed, 帳單預覽's own bill and a tenant's report
   const n = await home(); await electricity(n, 800, now); const [{ run: meter }] = await q<{ run: string }>("SELECT run_id::text AS run FROM utility_allocation_lines WHERE lease_id=$1", [n.lease]), near = await form(n, 2, 20_800);
   assert.ok((await whileHeld("SELECT pg_advisory_xact_lock(hashtextextended('mgt185a:'||$1::text,0))", [n.unit], () => save(near), async () =>
     assert.deepEqual(await q("SELECT pg_try_advisory_xact_lock(hashtext('utility-post:'||$1::text)) AS free", [meter]), [{ free: true }])) as { ok: boolean }).ok);
+  // The move-out settlement and a deposit's receipt take the lease's deposit and then its row, so we may not have the row and wait for the deposit.
+  const d = await home({ deposit: 20_000 }), whole = await form(d, 2, 40_000);
+  assert.ok((await whileHeld("SELECT pg_advisory_xact_lock(hashtextextended('b011/lease/'||$1::uuid||'/'||$2::uuid,0))", [org, d.lease], () => save(whole), async () =>
+    assert.equal((await q("SELECT 1 FROM leases WHERE id=$1 FOR SHARE NOWAIT", [d.lease])).length, 1)) as { ok: boolean }).ok);
   // Both at the same moment, ten times: one of the two makes this month's bill, never both, and nobody is refused for a deadlock.
   for (let i = 0; i < 10; i++) {
     const both = await home(), form2 = await form(both, 2, 20_000), [saved, made] = await Promise.all([save(form2), generate(both)]);

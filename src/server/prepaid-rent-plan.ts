@@ -1,11 +1,12 @@
 import type { Client } from "pg";
 import { one } from "./db";
 import { FlowError } from "./errors";
+import { excludedItems, type ExcludedItem } from "./j32-full-bill-view";
 import type { PlannedMonth } from "./prepaid-rent-rules";
 import type { Session } from "./types";
 
-/** What 「帳單預覽」 would make of one month. reason: its own code for a month it can't bill. */
-export type MonthPlan = { month: string; ready: PlannedMonth & { digest: string } } | { month: string; ready: null; reason: string };
+/** What 「帳單預覽」 would make of one month. reason: its own code for a month it can't bill; item: the part it wants checked first. */
+export type MonthPlan = { month: string; ready: PlannedMonth & { digest: string } } | { month: string; ready: null; reason: string; item?: ExcludedItem };
 type Raw = { state?: unknown; reason?: unknown; dueDate?: unknown; totalMinor?: unknown; digest?: unknown; parts?: unknown } | null;
 
 /**
@@ -48,7 +49,7 @@ export function parsePlan(month: string, raw: Raw): MonthPlan {
     return { kind, state, amountMinor: part.amountMinor === null || part.amountMinor === undefined ? null : String(part.amountMinor),
       sourceId: text(part.sourceId), frequency: kind === "other" ? text(calculation?.frequency) : null, reasonCode: text(part.reasonCode) };
   });
-  const check = parts.find(part => part.state === "pending_confirmation");
-  if (check) return { month, ready: null, reason: `check_${check.kind}` };
+  const check = parts.findIndex(part => part.state === "pending_confirmation");
+  if (check >= 0) return { month, ready: null, reason: `check_${parts[check].kind}`, item: excludedItems({ parts: [raw.parts[check]] })[0] };
   return { month, ready: { month, dueDate, totalMinor, digest, parts: parts.map(part => ({ kind: part.kind, state: part.state, amountMinor: part.amountMinor, sourceId: part.sourceId, frequency: part.frequency })) } };
 }

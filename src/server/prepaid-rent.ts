@@ -5,11 +5,12 @@ import { displaySampleName } from "@/sample-name";
 import type { Locale } from "../i18n";
 import { parseRecordMethod, recordDigestPayload, type RecordMethod } from "./b078-record-method";
 import { asService } from "./b109b-run-split";
-import { guardEffectiveSession, withEffectiveAuthority, withEffectiveReadAuthority } from "./b017-custom-role-governance";
+import { assertCustomAuthorityOn, guardEffectiveSession, withEffectiveAuthority, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { maybe, one, tx } from "./db";
 import { recordStaffPaymentOn } from "./domain";
 import { FlowError, logServerError, sqlStateForLog } from "./errors";
 import { fullBillRequestId } from "./j32-full-bill-generate";
+import type { ExcludedItem } from "./j32-full-bill-view";
 import { scheduleLineSend } from "./line/send-now";
 import { toMinor } from "./money";
 import { lockLeaseReports, waitingReportsOn } from "./one-transfer";
@@ -18,9 +19,10 @@ import { lockOwnerMonths } from "./owner-open-month";
 import { companyDaySql } from "./paid-date";
 import { ALLOCATION_BILLS_SQL } from "./payment-allocation";
 import { lockPaymentResultContext } from "./payment-result-events";
+import { can } from "./perms";
 import { mayPrepay, prepaidSwitchesOn } from "./prepaid-rent-access";
 import { planMonths } from "./prepaid-rent-plan";
-import { firstNewMonth, lastWholeMonth, monthInBetween, monthsToChoose, newBills, restsOf, splitPayment, totalOf, voidedToName,
+import { firstNewMonth, lastWholeMonth, monthInBetween, monthsToChoose, newBills, restsOf, splitPayment, totalOf, undoneState, voidedToName,
   type NewBill, type OpenBill, type PlannedMonth, type Split } from "./prepaid-rent-rules";
 import { questionOn, type RecordingQuestion } from "./recording-question";
 import { isUuid } from "./repair-rules";
@@ -31,6 +33,8 @@ import type { Session } from "./types";
  * writer behind 「帳單預覽」 (app.j32_full_bill_issue), the payment from the one behind 「記錄收到的錢」 (recordStaffPaymentOn).
  * 「下一步」 does the same work and takes all of it back, so every amount, refusal and question is the one of saving itself.
  */
+/** A month that can't be billed. item: the part 「帳單預覽」 wants checked first. */
+export type PrepaidBlocked = { month: string; reason: string; item?: ExcludedItem };
 export type PrepaidLease = { leaseId: string; tenant: string; spaceLabel: string; propertyName: string };
 export type PrepaidWhy =
   /** The rent goes to the owner (sentence 19). */ | { why: "owner" }
@@ -38,14 +42,15 @@ export type PrepaidWhy =
   /** A report waits (15). */ | { why: "report"; paymentId: string }
   /** No whole month left (20). */ | { why: "noMonth"; endDate: string }
   /** Never billed, in between (17). */ | { why: "between"; month: string }
-  /** The planner refuses the first new month (16). reason: its own code. */ | { why: "month"; month: string; reason: string }
+  /** Money of the tenant's that no bill has taken yet. */ | { why: "credit"; amountMinor: string; currency: string }
+  /** The planner refuses the first new month (16). reason: its own code. */ | { why: "month" } & PrepaidBlocked
   | { why: "notFound" };
 export type PrepaidMonth = { month: string; dueDate: string; totalMinor: string; /** Everything up to this month, with the open bills. */ dueMinor: string;
   /** Stands for what the page showed up to this month. */ shown: string };
 export type PrepaidForm = {
   leaseId: string; currency: string; today: string; endDate: string | null;
   /** Sentence 7: the latest month, when the lease is what stops it. */ latest: string | null;
-  /** A later month that can't be billed, after the last one offered (16). */ blocked: { month: string; reason: string } | null;
+  /** A later month that can't be billed, after the last one offered (16). */ blocked: PrepaidBlocked | null;
   voided: string[]; open: { month: string; balanceMinor: string }[]; months: PrepaidMonth[];
   /** Sentence 10: electricity of this lease is charged by Condola. */ electricity: boolean;
 };
@@ -72,8 +77,8 @@ async function requirePrepaid(input: Session): Promise<Session> {
   return session;
 }
 
-type LeaseRow = { status: string; currency: string; endDate: string | null; leaves: boolean; today: string; electricity: boolean; company: boolean };
-const LEASE_SQL = `SELECT l.status::text, btrim(l.currency) AS currency, l.end_date::text AS "endDate", l.moved_out_on IS NOT NULL OR l.terminated_on IS NOT NULL AS leaves,
+type LeaseRow = { status: string; currency: string; startDate: string; endDate: string | null; leaves: boolean; today: string; electricity: boolean; company: boolean };
+const LEASE_SQL = `SELECT l.status::text, btrim(l.currency) AS currency, l.start_date::text AS "startDate", l.end_date::text AS "endDate", l.moved_out_on IS NOT NULL OR l.terminated_on IS NOT NULL AS leaves,
     (SELECT ${companyDaySql("clock_timestamp()")} FROM organizations WHERE id=l.org_id)::text AS today,
     coalesce(r.electricity_method::text,u.electricity_method::text) IN ('submeter','by_reading','even') AS electricity,
     app.b074_can_record_money(l.org_id,l.id) AS company
@@ -94,26 +99,33 @@ type Prepared = { form: PrepaidForm; open: OpenBill[]; planned: PlannedMonth[]; 
 async function prepareOn(client: Client, session: Session, leaseId: string): Promise<{ no: PrepaidWhy } | Prepared> {
   const ids = [session.orgId, leaseId];
   const lease = await maybe<LeaseRow>(client, LEASE_SQL, ids);
+  if (lease && lease.leaves && ["ended", "terminated"].includes(lease.status)) return { no: { why: "moveOut" } };
   if (!lease || lease.status !== "active") return { no: { why: "notFound" } };
   if (!lease.company) return { no: { why: "owner" } };
   const notice = await asService(client, () => client.query("SELECT 1 FROM app.read_effective_move_out_notice($1,$2,$3::date) n WHERE n.planned_on IS NOT NULL", [...ids, lease.today]));
   if (lease.leaves || notice.rows.length) return { no: { why: "moveOut" } };
   const [report] = await waitingReportsOn(client, session.orgId, [leaseId]);
   if (report) return { no: { why: "report", paymentId: report.id } };
+  // A credit is a bill of its own below zero, and no payment takes it. The tenant owes less than the bills say.
+  const credit = await maybe<{ amount: string | null }>(client, "SELECT (-sum(balance_minor))::text AS amount FROM invoices WHERE org_id=$1 AND lease_id=$2 AND status IN ('open','partially_paid') AND balance_minor<0", ids);
+  if (credit?.amount) return { no: { why: "credit", amountMinor: credit.amount, currency: lease.currency } };
 
   const rows = (await client.query<{ month: string; voided: boolean }>(MONTHS_SQL, ids)).rows, current = lease.today.slice(0, 7);
   const billed = { billed: rows.filter(row => !row.voided).map(row => row.month), voided: rows.filter(row => row.voided).map(row => row.month) };
   const between = monthInBetween(billed, current);
   if (between) return { no: { why: "between", month: between } };
   const first = firstNewMonth(billed, current), { months, leaseIsLimit } = monthsToChoose(first, lease.endDate, lease.today);
+  // The lease's first month isn't a whole one: its bill is made in 「帳單預覽」, as today (17).
+  if (first === lease.startDate.slice(0, 7) && !lease.startDate.endsWith("-01")) return { no: { why: "between", month: first } };
   if (!months.length) return { no: { why: "noMonth", endDate: lease.endDate! } };
   const plans = await planMonths(client, session, leaseId, months, lease.today), stop = plans.find(plan => !plan.ready);
-  const refused = stop && !stop.ready ? { month: stop.month, reason: stop.reason } : null;
+  const refused = stop && !stop.ready ? { month: stop.month, reason: stop.reason, ...(stop.item ? { item: stop.item } : {}) } : null;
   if (refused?.month === first) return { no: { why: "month", ...refused } };
   const planned = plans.slice(0, stop ? plans.indexOf(stop) : undefined).map(plan => plan.ready!);
   const open = (await client.query<OpenBill>(OPEN_SQL, ids)).rows, bills = newBills(planned);
-  const shown = (count: number) => sha256(JSON.stringify([session.orgId, leaseId.toLowerCase(), open.map(bill => [bill.id, bill.balanceMinor]),
-    bills.slice(0, count).map(bill => [bill.month, bill.dueDate, bill.totalMinor])]));
+  // What the page and its confirmation say: the bills with their parts, and the lease's last day and electricity (sentence 10).
+  const shown = (count: number) => sha256(JSON.stringify([session.orgId, leaseId.toLowerCase(), lease.endDate, lease.electricity === true, open.map(bill => [bill.id, bill.balanceMinor]),
+    bills.slice(0, count).map(bill => [bill.month, bill.dueDate, bill.totalMinor, bill.parts.map(part => [part.kind, part.amountMinor])])]));
   return { planned, open, bills, form: { leaseId, currency: lease.currency, today: lease.today, endDate: lease.endDate, blocked: refused, voided: voidedToName(billed, current),
     latest: leaseIsLimit && !refused ? lastWholeMonth(lease.endDate) : null, open: open.map(bill => ({ month: bill.month!, balanceMinor: bill.balanceMinor })), electricity: lease.electricity === true,
     months: bills.map((bill, i) => ({ month: bill.month, dueDate: bill.dueDate, totalMinor: bill.totalMinor, dueMinor: totalOf(open, bills.slice(0, i + 1)), shown: shown(i + 1) })) } };
@@ -196,14 +208,18 @@ async function run(input: Session, raw: unknown, locale: Locale, step: "check" |
 
 /** Refused by a rule of ours, or by the database with a code that isn't about the connection or a shutdown: PostgreSQL then undid it all.
  * tx() wraps what the database or the connection says in a FlowError with a cause; a rule of ours has none. */
-const provesUndone = (error: unknown) => (error instanceof FlowError && error.cause === undefined) || /^(?!08|57P)[0-9A-Z]{5}$/.test(sqlStateForLog(error) ?? "");
+const provesUndone = (error: unknown) => (error instanceof FlowError && error.cause === undefined) || undoneState(sqlStateForLog(error) ?? "");
 
 /** Every lock that others wait for is taken in their order: the owners' months, the lease's bills (paper lease correction, move-out
- * day, 帳單預覽), the lease's reports; then what the two writers take. */
+ * day, 帳單預覽), the lease's reports, its deposit (move-out settlement and receipts, which need the lease's row after it); then what the two
+ * writers take. */
 async function writeOn(client: Client, session: Session, input: PrepaidInput & { amount: number }, locale: Locale, step: "check" | "save" | "same") {
   await lockOwnerMonths(client, session.orgId);
   await client.query("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))", [session.orgId, `monthly-rent:${input.leaseId.toLowerCase()}`]);
   await lockLeaseReports(client, session.orgId, input.leaseId);
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended('b011/lease/'||$1::uuid||'/'||$2::uuid,0))", [session.orgId, input.leaseId]);
+  // Both rights again: they may have been taken away while we waited, and every answer below says something about the bills.
+  for (const right of ["pay.record", "stmt.generate"] as const) await assertCustomAuthorityOn(client, session, right);
   const payment = { leaseId: input.leaseId, amountMajor: input.amountMajor, paidOn: input.paidOn, last5: input.last5, reference: input.reference, requestId: input.requestId,
     ...(input.method === undefined ? {} : { method: input.method }), recordedShown: input.recordedShown };
   const record = () => recordStaffPaymentOn(client, session, payment, { amount: input.amount, method: input.method, proxy: false });
@@ -218,6 +234,9 @@ async function writeOn(client: Client, session: Session, input: PrepaidInput & {
   if (at < 0 || prepared.form.months[at].shown !== input.shown) refuse("changed");
   const bills = prepared.bills.slice(0, at + 1), split = splitPayment(String(input.amount), prepared.open, bills);
   if (split === "high" || split === "low") return refuse(split);
+  // Whole dollars, as every page shows them: otherwise a rest of some cents would read as nothing. Only a total that has cents itself may have them.
+  if (input.amount % 100 !== 0 && String(input.amount) !== split.totalMinor) throw new FlowError("errors.amount");
+  if (bills[0].parts.some(part => part.kind === "deposit")) await assertKeeper(client, session, input.leaseId);
 
   await lockElectricityOn(client, session, input.leaseId);
   const ids: string[] = [];
@@ -233,6 +252,16 @@ async function writeOn(client: Client, session: Session, input: PrepaidInput & {
     throw new TakenBack({ ok: true, step: "check", bills: bills.length, rests: restsOf(split) });
   }
   return { bills: bills.length, paymentId: saved.paymentId, reportMonth: saved.reportMonth, reportStart: saved.reportStart };
+}
+
+/** AC5: the writer of the payment asks for the deposit's keeper only when its bill is paid in full. Here it's asked for in any case.
+ * Where the setting isn't in use, or this person may not see it, the writer's own question stays the only one. */
+async function assertKeeper(client: Client, session: Session, leaseId: string) {
+  if (!can(session, "props.view")) return;
+  const { answer } = await asService(client, () => one<{ answer: { status?: string; resolved?: string | null } }>(client,
+    "SELECT app.b135b_read_custodian($1::uuid,$2::uuid,$3::text,$4::uuid,'property',(SELECT property_id FROM leases WHERE org_id=$1::uuid AND id=$5::uuid)) AS answer",
+    [session.orgId, session.liveOrgId, session.environment, session.sessionId, leaseId]));
+  if (answer.status === "ok" && !answer.resolved) throw new FlowError("errors.firstBillCustodianMissing");
 }
 
 /** The writer locks for each bill the home, then its electricity, then the company's row of bill numbers. From the second bill on we
