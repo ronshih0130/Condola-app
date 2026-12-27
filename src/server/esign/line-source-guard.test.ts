@@ -101,6 +101,8 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   "src/server/mgt172-room-invite.integration.test.ts": "d7bd8bbe27be7e83001c5e4c54637337a2b0482208ac8538bedcd8915f933fc0",
   // J3.2 C (MGT-169-AC6 amended, Gemini r1A A3): exact transaction-local role statements around the private decision hook.
   "src/server/j32-c-deposit.ts": "8ebd75f222943c9969484d20aa55c5290dea938953ed5d552c55d41133d36c2c",
+  // Spec-Change: MGT-245 (CoS 2026-12-26, yes to this one entry): one read-only statement, the bill plan of one lease, as the connection's owner; then back to authenticated.
+  "src/server/prepaid-rent-plan.ts": "9492786ff92dcb275485b728f5437e3790a400899e2966dcf21de06220da0ec2",
   // Gemini r1B MINOR 1: exact role SQL assertions on a mocked Client; no database writer.
   "src/server/j32-c-deposit.test.ts": "52698fd21733774dfdc8ac0f3b91cb0833d3382e02fcf5c4146ca9150345490f",
   // Bill-level 看紀錄: one transaction-local session_replication_role line that writes a pre-audit invoice (audit_log is append-only); local disposable DB only.

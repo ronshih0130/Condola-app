@@ -9,7 +9,11 @@ import { recordPayment } from "./domain";
 import { enableFullBillForTest } from "./fixtures/j32-full-bill";
 import { generateFullBills } from "./j32-full-bill-generate";
 import { readFullBillPreview } from "./j32-full-bill-preview";
-import { ORG_ID, USERS } from "./ids";
+import { tx } from "./db";
+import { FlowError } from "./errors";
+import { ORG_ID, ORG2_ID, USERS } from "./ids";
+import { requireOrgScope } from "./org-guard";
+import { planMonths } from "./prepaid-rent-plan";
 import { checkPrepaid, prepaidLeases, readPrepaid, samePrepaid, savePrepaid } from "./prepaid-rent";
 import { addMonths } from "./prepaid-rent-rules";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -110,6 +114,21 @@ test("an accountant does the same; a manager can't, neither read nor save", asyn
   const saved = await save(body, accountant); assert.ok(saved.ok, JSON.stringify(saved)); assert.equal((await bills(x)).length, 2);
 });
 
+test("the plan: only this company's lease, only with both the right and the switches, and afterwards the role is the person's again", async () => {
+  const mine = await home(), [theirs] = await q<{ id: string }>("SELECT id::text FROM leases WHERE org_id=$1 AND status='active' LIMIT 1", [ORG2_ID]); assert.ok(theirs);
+  const ask = (session: Session, lease: string) => tx(session.userId, async client => {
+    const [plan] = await planMonths(client, session, lease, [now], today);
+    return { plan, role: (await client.query<{ role: string }>("SELECT current_user::text AS role")).rows[0].role };
+  }, requireOrgScope(session));
+  const own = await ask(admin, mine.lease); assert.equal(own.plan.ready?.totalMinor, nt(RENT)); assert.equal(own.role, "authenticated");
+  assert.deepEqual(await ask(admin, theirs.id), { plan: { month: now, ready: null, reason: "unsupported" }, role: "authenticated" });
+  const refused = (error: unknown) => error instanceof FlowError && error.key === "errors.forbidden";
+  await assert.rejects(ask(manager, mine.lease), refused); await assert.rejects(ask({ ...admin, orgId: ORG2_ID, liveOrgId: ORG2_ID }, theirs.id), refused);
+  await assert.rejects(ask({ ...admin, sessionId: randomUUID() }, mine.lease), refused);
+  await q("UPDATE organizations SET feature_flags=feature_flags||'{\"monthly_rent_posting\":false}' WHERE id=$1", [org]);
+  try { await assert.rejects(ask(admin, mine.lease), refused); } finally { await q("UPDATE organizations SET feature_flags=feature_flags||'{\"monthly_rent_posting\":true}' WHERE id=$1", [org]); }
+});
+
 test("cases D and E: a rest is named; too little and too much are refused before anything is written", async () => {
   const x = await home();
   await untouched(x, async () => {
@@ -185,19 +204,22 @@ test("AC6: what changed since the page was read is refused, and nothing stays", 
 });
 
 /** 「產生」 in 帳單預覽 for this one lease and the current month. */
-async function generate(x: Home) {
+async function digest(x: Home) {
   const preview = await readFullBillPreview(admin, now); assert.ok(preview.state === "ready");
-  return (await generateFullBills(admin, { month: now, rows: [{ leaseId: x.lease, digest: preview.rows.find(row => row.leaseId === x.lease)?.digest ?? "0".repeat(64) }] })).outcomes[0].status;
+  return preview.rows.find(row => row.leaseId === x.lease)?.digest ?? "0".repeat(64);
 }
-/** Two connections: `holder` keeps what the other writer holds until the save waits for it; then it commits. */
-async function whileHeld(sql: string, args: unknown[], save: () => Promise<unknown>) {
+const press = async (x: Home, shown: string, session = admin) => (await generateFullBills(session, { month: now, rows: [{ leaseId: x.lease, digest: shown }] })).outcomes[0].status;
+const generate = async (x: Home) => press(x, await digest(x));
+/** Two connections: `holder` keeps what the other writer holds until the save waits for it; then `meanwhile`, and it commits. */
+async function whileHeld(sql: string, args: unknown[], save: () => Promise<unknown>, meanwhile?: (waiting: number) => Promise<unknown>) {
   const holder = new Client({ connectionString: clone.url }); await holder.connect();
   try {
     await holder.query("BEGIN"); await holder.query("SELECT set_config('request.jwt.claim.role','service_role',true)"); await holder.query(sql, args);
     const { pid } = (await holder.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0]; let done = false;
     const pending = save().finally(() => { done = true; });
     for (let i = 0; ; i++) {
-      if ((await q<{ n: number }>("SELECT count(*)::int AS n FROM pg_stat_activity a WHERE $1=ANY(pg_blocking_pids(a.pid))", [pid]))[0].n) break;
+      const [waiting] = await q<{ pid: number }>("SELECT a.pid FROM pg_stat_activity a WHERE $1=ANY(pg_blocking_pids(a.pid))", [pid]);
+      if (waiting) { await meanwhile?.(waiting.pid); break; }
       assert.ok(!done && i < 160, "the save waits for the other writer"); await new Promise(resolve => setTimeout(resolve, 25));
     }
     await holder.query("COMMIT"); return await pending;
@@ -224,10 +246,85 @@ test("locks: a month being closed, 帳單預覽's own bill and a tenant's report
   }
 });
 
-test("twelve bills on a company with sixty leases stay under two seconds", async t => {
-  for (let i = 0; i < 60; i++) await home();
-  const x = await home(), body = await form(x, 12, 120_000), times: Record<string, number> = {};
-  for (const [name, act] of [["read", () => readPrepaid(admin, x.lease)], ["next", () => check(body)], ["save", () => save(body)]] as const) { const start = performance.now(); await act(); times[name] = Math.round(performance.now() - start); }
+/** Every table of the database: how many rows, and a sum over all of their contents. */
+async function everything() {
+  const tables = await q<{ name: string }>(`SELECT format('%I.%I',n.nspname,c.relname) AS name FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE c.relkind='r' AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg\\_%' ORDER BY 1`), state: Record<string, string> = {};
+  for (const { name } of tables) state[name] = (await q<{ s: string }>(`SELECT count(*)||':'||coalesce(sum(hashtextextended(t::text,0)::numeric),0) AS s FROM ${name} t`))[0].s;
+  assert.ok(tables.length > 100 && "public.audit_log" in state && "public.invoices" in state, String(tables.length));
+  return state;
+}
+/** What would run outside of the transaction: the Worker's work after the answer, requests, and lines in the log. */
+async function outside<T>(act: () => Promise<T>) {
+  const seen = { after: 0, log: [] as unknown[][] }, env = { ...process.env }, console_ = { ...console };
+  const worker = Symbol.for("__cloudflare-context__"), globals = globalThis as Record<symbol, unknown>, before = globals[worker];
+  // Refuses the work after counting it, so that nothing is really sent.
+  globals[worker] = { ctx: { waitUntil: () => { seen.after++; throw Error("counted"); } } };
+  Object.assign(process.env, { LINE_PLATFORM_ENABLED: "true", B137_LINE_PUSH_ENABLED: "true", LINE_LIVE_TRANSPORT: "true" });
+  for (const name of ["log", "info", "warn", "error", "debug"] as const) console[name] = (...line: unknown[]) => { seen.log.push(line); };
+  try { return { answer: await act(), ...seen }; } finally {
+    Object.assign(console, console_); globals[worker] = before;
+    for (const key of ["LINE_PLATFORM_ENABLED", "B137_LINE_PUSH_ENABLED", "LINE_LIVE_TRANSPORT"]) if (env[key] === undefined) delete process.env[key]; else process.env[key] = env[key];
+  }
+}
+
+test("「下一步」 leaves no trace in any table and starts nothing outside: not when it goes well, not with a question, not when refused", async () => {
+  const x = await home({ deposit: 20_000 }); await electricity(x, 800, month(-1)); await charge(x, "one_time", 1_200, `${now}-01`);
+  const good = await form(x, 6, 82_000), asks = await home(); await bill(asks, month(-1));
+  await recordPayment(admin, { leaseId: asks.lease, amountMajor: 4_000, paidOn: today, last5: "12345", reference: "", requestId: randomUUID() });
+  const question = await form(asks, 2, 26_000), low = await form(x, 6, 40_000);
+  for (const [body, expected] of [[good, "check"], [question, "question"], [low, "low"]] as const) {
+    const before = await everything(), sentBefore = sent, { answer, after, log } = await outside(() => check(body));
+    assert.equal(answer.ok ? answer.step : answer.error, expected, JSON.stringify(answer));
+    assert.deepEqual(await everything(), before, expected); assert.deepEqual([after, log, sent], [0, [], sentBefore], expected);
+  }
+  const saved = await outside(() => save(good)); assert.ok(saved.answer.ok, JSON.stringify(saved.answer));
+  assert.equal(saved.after, 1, "the same work is started once after the real save, so the count above isn't blind");
+});
+
+test("bill numbers have no gap after 「下一步」", async () => {
+  const x = await home(), y = await home(), body = await form(x, 3, 30_000);
+  const last = async () => Number((await q<{ n: string }>("SELECT max((regexp_match(invoice_number,'^INV-[0-9]{6}-([0-9]+)$'))[1]::bigint)::text AS n FROM invoices WHERE org_id=$1 AND invoice_number LIKE 'INV-'||to_char(clock_timestamp() AT TIME ZONE 'Asia/Taipei','YYYYMM')||'-%'", [org]))[0].n ?? 0);
+  const before = await last(); for (let i = 0; i < 3; i++) assert.ok((await check(body)).ok);
+  assert.equal(await generate(y), "issued"); assert.equal(await last(), before + 1);
+});
+
+test("the connection breaks in the middle, after the bills were made: nothing is saved, and the next press works", async () => {
+  for (const act of [check, save]) {
+    const x = await home(), body = await form(x, 3, 30_000), before = await everything();
+    // The lock of this request is only waited for when the payment is written, after the three bills. (Saving takes it before them too, so there another one is held.)
+    const lock = act === check ? ["b010:payment:" + org + ":" + USERS.admin + ":" + body.requestId, 0] : null;
+    const answer = await whileHeld(lock ? "SELECT pg_advisory_xact_lock(hashtextextended($1,$2))" : "SELECT 1 FROM lease_parties WHERE lease_id=$1 FOR UPDATE", lock ?? [x.lease],
+      () => act(body), async waiting => {
+        const [{ made }] = await q<{ made: boolean }>("SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid=$1 AND locktype='relation' AND relation='app.j32_full_bill_occurrences'::regclass AND mode='RowExclusiveLock') AS made", [waiting]);
+        assert.equal(made, true, "the bills were already made in that transaction"); await q("SELECT pg_terminate_backend($1)", [waiting]);
+      }) as { ok: boolean };
+    assert.equal(answer.ok, false); assert.deepEqual(await everything(), before); assert.ok((await save(body)).ok);
+  }
+});
+
+test("two people on one lease: one save; the other reads that something changed, never an error", async () => {
+  for (let i = 0; i < 10; i++) {
+    const x = await home(), mine = await form(x, 2, 20_000), theirs = await form(x, 2, 20_000, accountant);
+    const [saved, asked] = await Promise.all([save(mine), check(theirs, accountant)]);
+    assert.ok(saved.ok, JSON.stringify(saved)); assert.ok(asked.ok ? asked.step === "check" : ["changed", "question"].includes(asked.error), JSON.stringify(asked));
+    const y = await home(), one = await form(y, 2, 20_000), two = await form(y, 2, 20_000, accountant), answers = await Promise.all([save(one), save(two, accountant)]);
+    assert.equal(answers.filter(answer => answer.ok).length, 1, JSON.stringify(answers));
+    const other = answers.find(answer => !answer.ok); assert.ok(other && !other.ok && ["changed", "question"].includes(other.error), JSON.stringify(other));
+    assert.deepEqual([(await bills(y)).length, (await q("SELECT 1 FROM payments WHERE lease_id=$1", [y.lease])).length], [2, 1]);
+  }
+});
+
+test("twelve bills on a company with sixty leases stay under two seconds, also while somebody makes a bill for another lease", async t => {
+  const others: Home[] = []; for (let i = 0; i < 60; i++) others.push(await home());
+  const x = await home(), body = await form(x, 12, 120_000), times: Record<string, number> = {}, digests = [await digest(others[0]), await digest(others[1])];
+  const timed = async (name: string, act: () => Promise<unknown>) => { const start = performance.now(), answer = await act(); times[name] = Math.round(performance.now() - start); return answer; };
+  await timed("read", () => readPrepaid(admin, x.lease));
+  for (const [at, act] of [check, save].entries()) {
+    const name = at ? "save" : "next";
+    const [answer, made] = await Promise.all([timed(name, () => act(body)), timed(`${name}: the other bill`, () => press(others[at], digests[at], accountant))]) as [{ ok: boolean }, string];
+    assert.ok(answer.ok, JSON.stringify(answer)); assert.equal(made, "issued");
+  }
   assert.equal((await bills(x)).filter(row => row.status === "paid").length, 12);
   t.diagnostic(`milliseconds: ${JSON.stringify(times)}`);
   for (const ms of Object.values(times)) assert.ok(ms < 2_000, JSON.stringify(times));
