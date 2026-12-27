@@ -96,7 +96,8 @@ test("PLT-60 a group nobody set up is left when the account is added, without a 
   for (const send of [harness(), harness(false)]) {
     assert.deepEqual(await send(event("join")), { replies: 0, left: [`group/${group}/leave`] });
     assert.deepEqual(await send(event("join", room)), { replies: 0, left: [`room/${room}/leave`] });
-    assert.deepEqual(await send(say("大家好"), event("memberJoined"), event("leave")), nothing, "only the moment of being added counts");
+    assert.deepEqual(await send(say("大家好"), event("memberJoined"), event("leave")), nothing, "it is already out");
+    assert.deepEqual(await send(say("大家好"), say("有人在嗎"), event("memberJoined"), event("message", room)), { replies: 0, left: [`group/${group}/leave`, `room/${room}/leave`] }, "being added was missed: at the next event, once for each group");
   }
   assert.equal((await db.query("SELECT count(*)::int n FROM app.helper_group_setups")).rows[0].n, 0);
 });
@@ -115,6 +116,8 @@ test("PLT-60 while a code waits it stays silent in every group; the group that p
 test("PLT-60 a code that ran out holds it nowhere; a company's own account never leaves", async () => {
   await setting({ enabled: true }); await prepare(code()); assert.equal(await toLeave(group), false);
   await db.query("UPDATE app.helper_group_setups SET created_at=now()-interval '3 days',expires_at=now()-interval '1 second'"); assert.equal(await toLeave(group), true);
+  await prepare(code()); assert.deepEqual(await harness()(say("大家好")), nothing, "a new code waits"); await db.query("UPDATE app.helper_group_setups SET ended_at=now() WHERE ended_at IS NULL");
+  assert.deepEqual(await harness()(say("大家好")), { replies: 0, left: [`group/${group}/leave`] });
   await db.query("UPDATE line_channels SET is_active=false WHERE id=$1", [channel]); assert.equal(await toLeave(group), false, "not the active account");
   await db.query("UPDATE line_channels SET is_active=true WHERE id=$1", [channel]);
   assert.equal(await toLeave(group, randomUUID()), false, "an account the database doesn't know");

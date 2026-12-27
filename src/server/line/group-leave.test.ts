@@ -1,4 +1,4 @@
-// PLT-60: the shared LINE account leaves a group it was just added to when nobody set the group up. LINE and the database are stand-ins; all ids are made up.
+// PLT-60: the shared LINE account leaves a group that nobody set up, or whose tie has ended, when it is added or at the next event. LINE and the database are stand-ins; all ids are made up.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -36,9 +36,13 @@ test("PLT-60 it stays when the group is known, when a code appears in between, a
   }
   for (const odd of [null, "true", 1]) { const h = harness([odd as never, odd as never]); await h.leave(event(), channel, true); assert.deepEqual(h.sent, []); }
 });
-test("PLT-60 only the moment of being added counts: nothing else, no repeat and no odd address is ever asked about", async () => {
+test("PLT-60 whatever shows that it is in the group now is asked about, as when it was added", async () => {
+  for (const type of ["join", "message", "memberJoined", "memberLeft", "postback"]) { const h = harness([true, true]); await h.leave(event({ type }), channel, true); assert.equal(h.sent.length, 1, type);
+    const known = harness([false]); await known.leave(event({ type }), channel, true); assert.deepEqual([known.asked.length, known.sent], [1, []], type); }
+});
+test("PLT-60 nothing about an older message, no repeat and no odd address is ever asked about", async () => {
   const h = harness([]);
-  for (const type of ["message", "leave", "memberJoined", "memberLeft", "postback", "unsend", "messageEdited", "follow"]) await h.leave(event({ type }), channel, true);
+  for (const type of ["leave", "unsend", "messageEdited", "follow"]) await h.leave(event({ type }), channel, true);
   await h.leave(event(), channel, false);
   for (const source of [undefined, { type: "user", userId: "U" + "3".repeat(32) }, { type: "group" }, { type: "group", groupId: roomId }, { type: "room", groupId }, { type: "group", groupId: groupId + "/x" }, { type: "group", groupId: "../" + groupId }])
     await h.leave(event({ source }), channel, true);

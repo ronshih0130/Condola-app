@@ -24,16 +24,19 @@ function placeOf(event: WebhookEvent): { id: string; path: string } | null {
 const askDatabase = (channelId: string, group: string) => svc(null, async c =>
   (await c.query<{ leave: boolean }>("SELECT app.line_group_to_leave($1,$2) AS leave", [channelId, group])).rows[0].leave);
 
+/** What shows that the account is in the group now. An "unsend" or an edit concerns something older, and after "leave" it is gone. */
+const HERE = new Set<unknown>(["join", "message", "memberJoined", "memberLeft", "postback"]);
+
 /**
- * The account was just added to a group. When nobody set that group up it leaves again, without a word. Leaving can't be undone by us, so it
- * happens only at that moment, never in a group the account is already part of, and only on a clear yes. Any error means it stays.
+ * When nobody set a group up, or its tie has ended, and no code waits either, the account leaves without a word: right after it was added, or
+ * at the next event if that was missed or the setup ended since. Leaving can't be undone by us, so only on a clear yes. Any error means it stays.
  */
 export function createGroupLeave(deps: LeaveDeps = {}): GroupLeave {
   const env = deps.env ?? process.env, unknown = deps.unknown ?? askDatabase;
   // Codes only: never the group.
   const log = deps.log ?? (code => { console.warn("line_group", code); });
   return async (event, channel, fresh) => {
-    const place = event.type === "join" ? placeOf(event) : null;
+    const place = HERE.has(event.type) ? placeOf(event) : null;
     if (!place || !fresh || !readLineConfig(env).platformEnabled) return;
     try {
       const group = groupHash(channel.providerId, place.id, channel.identityPepper);
