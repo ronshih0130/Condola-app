@@ -92,17 +92,17 @@ test("PLT-60 \"ready\" is said exactly when the owner's page shows the month, re
   assert.deepEqual((gone?.reports ?? []).filter(one => one.id === issued && !("unavailable" in one && one.unavailable)), [], "this very report");
 });
 test("PLT-60 a corrected report counts by its newest version, as on the page", async () => {
-  const a = await owner(), other = await owner(), g = await group(a), zero = { opening_minor: "0", company_rent_minor: "0", direct_rent_minor: "0", other_income_minor: "0", management_fee_minor: "0", expenses_minor: "0", payouts_minor: "0", closing_minor: "0", prepay_draws_minor: "0" };
-  // Planted without the checks of the page that corrects a report: only which homes are read matters here.
+  const a = await owner(), other = await owner(), g = await group(a), zero = { opening_minor: "0", company_rent_minor: "0", direct_rent_minor: "0", other_income_minor: "0", management_fee_minor: "0", expenses_minor: "0", payouts_minor: "0", closing_minor: "0", prepay_draws_minor: "0", schema: "b014-v1", fingerprint: "synthetic" };
+  // Through the database's own checks. Without homes: a version from before details were kept, so the check that asks for them is off for it.
   const corrected = async (when: string, first: string[], homes: string[] | null) => {
     const id = await report(a.contact, when, first), [period] = await q("SELECT period_start::text s,period_end::text e FROM owner_statements WHERE id=$1", [id]), snapshot = { ...zero, statement_id: id, currency: "TWD", period_start: period.s, period_end: period.e };
-    await q("BEGIN");
+    const old = (on: string) => homes ? null : q(`ALTER TABLE app.b014_statement_versions ${on} TRIGGER statement_version_requires_detail`);
+    await old("DISABLE"); await q("BEGIN");
     try {
-      await q("SET LOCAL session_replication_role=replica");
       const version = await one("INSERT INTO app.b014_statement_versions(org_id,statement_id,version_no,request_id,reason,actor_user_id,snapshot,closing_minor,fingerprint) VALUES($1,$2,2,$3,'Synthetic',$4,$5,0,'synthetic') RETURNING id::text", [ORG_ID, id, randomUUID(), USERS.admin, JSON.stringify(snapshot)]);
       if (homes) await q("INSERT INTO app.owner_statement_details(org_id,statement_id,version_id,detail) VALUES($1,$2,$3,$4)", [ORG_ID, id, version, JSON.stringify({ snapshot, owner_contact_id: a.contact, properties: homes, lines: [], receipts: [], transfers: [], deposits: [], deposit: "0" })]);
       await q("COMMIT");
-    } catch (error) { await q("ROLLBACK"); throw error; }
+    } catch (error) { await q("ROLLBACK"); throw error; } finally { await old("ENABLE"); }
   };
   await corrected(month(-2), [a.home], [a.home, other.home]); await corrected(month(-3), [other.home], [a.home]); await corrected(month(-4), [a.home], null);
   for (const [n, right] of [[-2, "button"], [-3, "ready"], [-4, "button"]] as const) {
