@@ -2195,9 +2195,20 @@ export async function allocateAndLedger(
   await decidePaidFirstBillDeposits(client, payment.org_id, payment.id, paidInvoiceIds, userId, actorRole);
 }
 
+async function assertConfirmationAudit(client: Client, session: Session, paymentId: string,
+  decision: Extract<ReturnType<typeof decideConfirmation>, { ok: true }>) {
+  const audit = await maybe<{confirmed_via:string;on_behalf_of_owner_contact_id:string|null}>(client,
+    "SELECT confirmed_via,on_behalf_of_owner_contact_id::text FROM app.b010_confirmation_audit($1,$2,$3)",
+    [paymentId,session.orgId,session.environment]);
+  if (audit?.confirmed_via !== decision.confirmedVia || audit.on_behalf_of_owner_contact_id !== decision.onBehalfOfOwnerContactId) {
+    throw new FlowError("errors.proxyCollectorChanged");
+  }
+}
+
 export async function recordPayment(
   session: Session,
   input: { leaseId: string; amountMajor: number; paidOn: string; last5: string; reference: string; requestId?: string; method?: RecordMethod; screenshotIntentId?: string;
+    proxyOwnerConfirmed?: boolean; proxyOwnerContactId?: string; proxyPayeeBankAccountId?: string;
     /** MGT-226-AC2: the ids of the waiting reports the form showed. */ reportsShown?: unknown;
     /** MGT-226-AC10: which confirmed reports the person said are another payment (recordedValue). */ recordedShown?: unknown },
 ) {
@@ -2206,6 +2217,12 @@ export async function recordPayment(
   if (!(amount > 0) || !input.paidOn) throw new FlowError("errors.amount");
   // B-078 MGT-143-AC4: a method is staff only; an absent method keeps the legacy path byte for byte.
   if (session.kind === "tenant" && input.method !== undefined) throw new FlowError("errors.forbidden");
+  const proxy = input.proxyOwnerConfirmed === true;
+  const hasPayee = input.proxyOwnerContactId !== undefined || input.proxyPayeeBankAccountId !== undefined;
+  if (input.proxyOwnerConfirmed !== undefined || hasPayee) {
+    if (session.kind !== "staff" || input.screenshotIntentId !== undefined) throw new FlowError("errors.forbidden");
+    if (!proxy && (hasPayee || input.proxyOwnerConfirmed !== false)) throw new FlowError("errors.proxyOwnerConfirmRequired");
+  }
   const method = parseRecordMethod(input.method);
   if (input.screenshotIntentId !== undefined) return submitScreenshotReport(session, { ...input, screenshotIntentId: input.screenshotIntentId, amountMinor: amount });
 
@@ -2284,12 +2301,16 @@ export async function recordPayment(
       `SELECT property_id::text, currency FROM leases WHERE id = $1 AND org_id = $2`,
       [input.leaseId, session.orgId],
     );
-    assertRecordLast5(lease.currency, method, input.last5);
+    // MGT-244: only an acknowledged owner transfer may omit the digits.
+    const ownerTransfer = proxy && method !== "cash";
+    if (ownerTransfer && input.last5 !== "" && input.last5 !== undefined
+      && (typeof input.last5 !== "string" || !/^\d{5}$/.test(input.last5))) throw new FlowError("errors.last5");
+    if (!ownerTransfer) assertRecordLast5(lease.currency, method, input.last5);
     const enabled=await lockPaymentResultContext(client,session,input.leaseId);
     if (enabled) {
       lease=await one<{property_id:string;currency:string}>(client,`SELECT property_id::text,currency FROM leases WHERE id=$1 AND org_id=$2`,[input.leaseId,session.orgId]);
-      assertRecordLast5(lease.currency, method, input.last5);
-    }
+      if (!ownerTransfer) assertRecordLast5(lease.currency, method, input.last5);
+    } else if (proxy) throw new FlowError("errors.proxyCollectorChanged");
     let digest:string | null=null;
     if (enabled) {
       if (!input.requestId || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(input.requestId)) throw new FlowError("errors.generic");
@@ -2300,14 +2321,21 @@ export async function recordPayment(
         return {paymentId:prior.id,enabled,reportMonth:saved.month,reportStart:saved.start};
       }
     }
+    // MGT-244-AC7: check the dialog under the B-010 lease lock, after replay and before asking about reports.
+    if (proxy) {
+      const owner = await maybe<{ owner_contact_id: string; payee_bank_account_id: string }>(client,
+        "SELECT owner_contact_id,payee_bank_account_id FROM app.b074_record_owner($1,$2)", [session.orgId, input.leaseId]);
+      if (!owner || owner.owner_contact_id !== input.proxyOwnerContactId || owner.payee_bank_account_id !== input.proxyPayeeBankAccountId) {
+        throw new FlowError("errors.proxyCollectorChanged");
+      }
+    }
     // MGT-226-AC2: after the lookup above, so that a retry of a save that succeeded is still answered with that payment.
     await assertReportsShown(client, session.orgId, input.leaseId, input.reportsShown);
     const newPaymentId=randomUUID();
     const center=await beginPaymentCenter(client,session,{leaseId:input.leaseId,paymentId:newPaymentId,action:"record"});
     const invoices = await lockAllocationInvoices(client,session.orgId,input.leaseId);
     if (enabled && !await lockPaymentResultContext(client,session,input.leaseId)) throw new FlowError("errors.generic");
-    // Rent that the owner collects: refused before the question below, by the rule of the list of leases. The check after the insert decides.
-    if (!(await one<{ ok: boolean }>(client, "SELECT app.b074_can_record_money($1,$2) AS ok", [session.orgId, input.leaseId])).ok) throw new FlowError("errors.proxyOwnerConfirmRequired");
+    if (!proxy && !(await one<{ ok: boolean }>(client, "SELECT app.b074_can_record_money($1,$2) AS ok", [session.orgId, input.leaseId])).ok) throw new FlowError("errors.proxyOwnerConfirmRequired");
     // MGT-226-AC10: a report of the same money may already be confirmed.
     await assertOtherPayment(client, session.orgId, { leaseId: input.leaseId, currency: lease.currency, amount_minor: String(amount), paidOn: input.paidOn }, invoices, input.recordedShown);
     const balance = invoices.reduce((sum, invoice) => sum + Number(invoice.balance_minor), 0);
@@ -2351,13 +2379,25 @@ export async function recordPayment(
       ],
     );
     await assertPaidOn(client, session.orgId, input.paidOn);
-    if (enabled) {
-      // B-010 CAP-M-35: staff entry of an owner-collected payment would be an
-      // unacknowledged proxy confirmation; use the confirmation flow instead.
+    let decision: ReturnType<typeof decideConfirmation> | undefined;
+    if (proxy) {
+      const collector = await maybe<{ collector: string; owner_contact_id: string | null }>(client,
+        "SELECT collector,owner_contact_id FROM app.b010_payment_collector($1)", [payment.id]);
+      if (collector?.collector !== "owner" || !collector.owner_contact_id || collector.owner_contact_id !== input.proxyOwnerContactId) {
+        throw new FlowError("errors.proxyCollectorChanged");
+      }
+      decision = decideConfirmation({ newEntry: true, collector: collector.collector, ownerContactId: collector.owner_contact_id,
+        actor: { kind: "staff", role: session.role, userId: session.userId }, proxyOwnerConfirmed: proxy });
+      if (!decision.ok) throw new FlowError("errors.forbidden");
+    } else if (enabled) {
       const collector = await maybe<{collector:string}>(client,`SELECT collector FROM app.b010_payment_collector($1)`,[payment.id]);
       if (!collector || collector.collector !== "management") throw new FlowError("errors.proxyOwnerConfirmRequired");
     }
     await allocateAndLedger(client, payment, session.userId, invoices, session.role ?? session.kind);
+    if (decision?.ok) {
+      await client.query("SELECT app.b010_record_confirmation($1,true,'staff_ui')", [payment.id]);
+      await assertConfirmationAudit(client, session, payment.id, decision);
+    }
     const source=enabled ? await emitPaymentResult(client,payment.id,"payment_confirmed") : null;
     await finalizePaymentCenter(client,center,source);
     await producePaymentResultEvent(client,session,payment.id);
@@ -2503,14 +2543,7 @@ export async function confirmPayment(session: Session, paymentId: string, option
         `SELECT app.b010_record_confirmation($1,$2,$3)`,
         [payment.id,options.proxyOwnerConfirmed === true,options.source ?? (session.kind === "owner" ? "owner_portal" : "staff_ui")],
       );
-      if (options.confirmPanel) {
-        const audit = await maybe<{confirmed_via:string;on_behalf_of_owner_contact_id:string|null}>(c,
-          "SELECT confirmed_via,on_behalf_of_owner_contact_id::text FROM app.b010_confirmation_audit($1,$2,$3)",
-          [payment.id,session.orgId,session.environment]);
-        if (audit?.confirmed_via !== decision.confirmedVia || audit.on_behalf_of_owner_contact_id !== decision.onBehalfOfOwnerContactId) {
-          throw new FlowError("errors.proxyCollectorChanged");
-        }
-      }
+      if (options.confirmPanel) await assertConfirmationAudit(c, session, payment.id, decision);
     }
     const source=ownerPreview !== undefined
       ? (await one<{id:string}>(c,"SELECT app.b062_emit_quiet_confirmation($1,$2)::text AS id",[session.orgId,payment.id])).id
