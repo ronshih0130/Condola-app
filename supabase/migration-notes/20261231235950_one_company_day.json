@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "Both post_reversal overloads date new entries on the original transaction's company calendar. At 07:00 on 1 January in Taiwan this is still January. At the same instant in Los Angeles it is December. The rent-only bill and its ledger entry also use one company day. No existing date, receipt, ownership, right or close rule changes. Undo restores the fixed Taipei expressions for future reversals."
+}
