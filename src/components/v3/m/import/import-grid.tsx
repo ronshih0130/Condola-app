@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { ImportDepositLink } from "../../../import-deposit-link";
 import { useLocale, useT } from "../../../locale";
 import { claimFormSubmit, releaseFormSubmit } from "../../../submit-once";
 import { brandV3ImportGridCopy } from "../../../../i18n/lanes/brand-v3-import-grid";
@@ -313,7 +314,7 @@ export function ImportGridApp({ detailsEnabled, region, bills = false }: { detai
     firstMonthNote(locale, rows.filter(row => row.fullFirstMonth).map(fileRow), done)].filter(Boolean);
   const openingNotice = openingNote(locale, openingBalanceRows(table), phase.kind === "done");
   if (phase.kind === "done") {
-    return <ImportDoneView locale={locale} notice={openingNotice} notes={leaseNotes(added, true)} imported={phase.imported} skipped={phase.skipped} onDownload={() => downloadSkipped(doneRows)} />;
+    return <ImportDoneView locale={locale} notice={openingNotice} notes={leaseNotes(added, true)} imported={phase.imported} skipped={phase.skipped} depositLink={<ImportDepositLink className="btn txt" />} onDownload={() => downloadSkipped(doneRows)} />;
   }
 
   const ignoredHeaders = ignoredNationalIdHeaders(headers);

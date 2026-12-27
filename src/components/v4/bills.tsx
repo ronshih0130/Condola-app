@@ -11,6 +11,7 @@ import { moveOutBillWords, recordMoveOutLabel } from "@/i18n/lanes/brand-v3-mgt2
 import { displaySampleName } from "@/sample-name";
 import { adjacentBillMonth, billsHref } from "@/server/b169-paths";
 import type { FullBillRow, FullBillView } from "@/server/j32-full-bill-view";
+import { HeldDepositListLink } from "../v3/m/money/held-leases";
 import { ResponsiveList } from "../v3/m/responsive-list";
 import { breakdownLines, excludedText, fullBillFailureMessage, fullBillRowAmounts, fullBillsPendingDeposits, fullBillsSummary, fullBillsWithoutElectricity, md, nextLeaseHome, reasonText, refusalText, submitFullBillView, type FullBillsPage } from "../v3/m/money/full-bills";
 
@@ -46,7 +47,7 @@ function Month({ month, current, locale }: { month: string; current?: string; lo
 
 /** 帳單預覽 (hub wave5 `c-bills*`): what needs a person first, then the button, then every bill. A row opens its bill in a panel.
  * The view, the request that makes the bills, the sums and every sentence are the 3.0 page's own. */
-export function BillsV4({ view: initialView, locale, addLease = false, mayCorrect = false, moveOut = null, action, current }: ComponentProps<typeof FullBillsPage>) {
+export function BillsV4({ view: initialView, locale, addLease = false, mayCorrect = false, moveOut = null, action, current, importDeposits }: ComponentProps<typeof FullBillsPage>) {
   const [view, submit, pending] = useActionState(async (previous: FullBillView | null) => previous && action ? submitFullBillView(previous, action) : previous, initialView);
   const [open, setOpen] = useState<string | null>(null);
   const box = useRef<HTMLDialogElement>(null), opener = useRef<HTMLButtonElement | null>(null), id = useId();
@@ -59,6 +60,7 @@ export function BillsV4({ view: initialView, locale, addLease = false, mayCorrec
   const at = { "data-testid": "bills-v4", "data-mode": view.mode, "data-month": view.month };
   const held = view.held?.length || view.heldCount ? <li data-testid="bills-held"><div><b>{fill(c.heldTitle, { n: view.heldCount ?? view.held?.length ?? 0 })}</b>
     <span className="b4-m b4-line">{c.heldEarlier}</span><span className="b4-m b4-line">{c.checkRent}</span>
+    {importDeposits && <HeldDepositListLink locale={locale} className="b4-lk" />}
     {view.held?.map(h => <p key={h.leaseId} className="b4-bills-part">{fill(c.heldRow, { lease: name(h), date: whole(h.start) })}{h.pending ? c.heldDeposit : null} <Link className="b4-lk" href={`/m/leases/${h.leaseId}?tab=deposit`} aria-label={`${c.toLease} ${name(h)}`}>{c.toLease}</Link></p>)}</div></li> : null;
   if (view.mode === "empty") return <Frame locale={locale} {...at}>{nav}{held ? <ul className="b4-list b4-bills-todo">{held}</ul> : null}
     <div className="b4-empty" data-testid="bills-empty"><h1 className="b4-h1">{fill(m.emptyTitle, { month })}</h1><p className="b4-m">{m.emptyReason}</p>

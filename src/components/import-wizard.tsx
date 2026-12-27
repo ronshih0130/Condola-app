@@ -4,6 +4,7 @@ import Link from "@/components/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { claimFormSubmit, releaseFormSubmit } from "./submit-once";
 import { useLocale, useT } from "./locale";
+import { ImportDepositLink } from "./import-deposit-link";
 import { depositNote, firstMonthNote, goneNote, noDepositNote, openingNote, stayNote } from "@/i18n/lanes/import-notes";
 import { importPageCopy } from "@/i18n/lanes/import-page";
 import { slashDay } from "@/i18n/lanes/brand-v4-expenses";
@@ -670,6 +671,7 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
           <p>{brandV3 ? importPageCopy(locale).nextFee : t("im_next_fee")}</p>
           {serverErrors.length ? <p data-testid="import-server-errors">{t("im_err_n", { n: new Set(serverErrors.map((issue) => issue.line)).size })}</p> : null}
           <div className="row wrap" data-testid="import-result-actions" style={{ marginTop: 12 }}>
+            <ImportDepositLink className="btn txt" />
             <Link className="btn" href="/m/properties" data-testid="import-go-props">
               {t("im_go_props")}
             </Link>

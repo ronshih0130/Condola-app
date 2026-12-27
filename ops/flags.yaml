@@ -450,6 +450,15 @@ flags:
     org_override: "organizations.feature_flags.deposit_settlement must be boolean true"
     activation: "B-011 / PROP-09 build-only (merged SEG2); registry entry added by PROP-05 consistency check; OFF; activation Ron decides"
 
+  import_deposit_list:
+    owner: Product Engineering
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "Requires deposit_settlement, b135b_custodian_settings and effective brand_v4"
+    org_override: "organizations.feature_flags.import_deposit_list must be boolean true on the selected organization"
+    activation: "MGT-185a-AC5/AC10 and MGT-110 bulk security deposit recording; OFF by default"
+
   deposit_settles_bills:
     owner: Ron
     expires_at: "2027-03-31T23:59:59-07:00 PT (America/Los_Angeles)"
