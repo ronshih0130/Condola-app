@@ -24,10 +24,10 @@ const copy = {
     emptyMonth: "No bills are due in {月}.",
     ownerDeposit: "This includes a security deposit of {amount}. It will be recorded as held by the owner.",
     companyDeposit: "This includes a security deposit of {amount}. It will be recorded as held by the company.",
-    depositByHand: "This includes a security deposit of {amount}, which isn't recorded automatically. When you're done, check the lease's security deposit tab. If the deposit is missing there, record it.",
-    ownerDepositLater: "This includes {amount} of the security deposit. Once the bill is paid in full, the deposit will be recorded as held by the owner.",
-    companyDepositLater: "This includes {amount} of the security deposit. Once the bill is paid in full, the deposit will be recorded as held by the company.",
-    depositBack: "The deposit went to the owner with this payment. Get it back from them before you confirm.",
+    depositByHand: "This includes a security deposit of {amount}, which isn't recorded automatically. When you're done, check the lease's security deposit tab. If the security deposit is missing there, record it.",
+    ownerDepositLater: "This includes {amount} of the security deposit. Once the bill is paid in full, the security deposit will be recorded as held by the owner.",
+    companyDepositLater: "This includes {amount} of the security deposit. Once the bill is paid in full, the security deposit will be recorded as held by the company.",
+    depositBack: "The security deposit went to the owner with this payment. Get it back from them before you confirm.",
   },
 };
 export const payConfirmCopy = (locale: Locale) => copy[locale];

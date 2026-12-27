@@ -66,9 +66,9 @@ test("the first three sentences are the ones of 「記錄收到的錢」", () =>
 test("English", () => {
   assert.deepEqual(said(drawer(ready({ proxyDeposit: part("owner") }), true, "en")), ["This includes a security deposit of NT$40,000. It will be recorded as held by the owner."]);
   assert.deepEqual(said(drawer(ready({ proxyDeposit: part("company") }), true, "en")), ["This includes a security deposit of NT$40,000. It will be recorded as held by the company.",
-    "The deposit went to the owner with this payment. Get it back from them before you confirm."]);
-  assert.equal(said(drawer(ready({ proxyDeposit: some("company") }), true, "en"))?.[0], "This includes NT$10,000 of the security deposit. Once the bill is paid in full, the deposit will be recorded as held by the company.");
-  assert.deepEqual(said(drawer(ready({ proxyDeposit: some("owner") }), true, "en")), ["This includes NT$10,000 of the security deposit. Once the bill is paid in full, the deposit will be recorded as held by the owner."]);
+    "The security deposit went to the owner with this payment. Get it back from them before you confirm."]);
+  assert.equal(said(drawer(ready({ proxyDeposit: some("company") }), true, "en"))?.[0], "This includes NT$10,000 of the security deposit. Once the bill is paid in full, the security deposit will be recorded as held by the company.");
+  assert.deepEqual(said(drawer(ready({ proxyDeposit: some("owner") }), true, "en")), ["This includes NT$10,000 of the security deposit. Once the bill is paid in full, the security deposit will be recorded as held by the owner."]);
   assert.match(said(drawer(ready({ proxyDeposit: part("owner", true) }), true, "en"))![0], /^This includes a security deposit of NT\$40,000, which isn't recorded automatically\./);
 });
 
