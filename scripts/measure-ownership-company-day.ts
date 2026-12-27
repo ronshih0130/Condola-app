@@ -7,6 +7,7 @@ import test from "node:test";
 import { Client } from "pg";
 import { leasesListSql, leasesSummarySql } from "../src/server/b3-leases";
 import { syntheticOwner } from "../src/server/b062-owner-payments.test.fixture";
+import { asApiRole } from "../src/server/esign/line-source-guard.test";
 import { USERS } from "../src/server/ids";
 import { roomFactsSql } from "../src/server/mgt175-lists";
 import { ownerPropertyScope } from "../src/server/owner-scope";
@@ -52,7 +53,7 @@ test(`OWN-33 authenticated owner and staff plans, ${size} uncommitted leases`, a
       async function explain(user: string, label: string, sql: string, values: unknown[] = [org]) {
         await db.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claim.role','authenticated',true),
           set_config('app.active_org_id',$2,true),set_config('app.env','live',true)`, [user, org]);
-        await db.query("SET LOCAL ROLE authenticated");
+        await asApiRole(db, "authenticated");
         const plan = await db.query(`EXPLAIN (ANALYZE, BUFFERS) ${sql}`, values);
         await db.query("RESET ROLE");
         console.log(`${version} / ${label} / ${size}\n` + plan.rows.map(r => r["QUERY PLAN"]).join("\n"));

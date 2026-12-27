@@ -12,6 +12,7 @@ import { closeStatus, currentCloseMonth, monthCloseReadiness } from "./b3-month-
 import { brandProperty } from "./b3-property";
 import { closeMonth, createProperty } from "./domain";
 import { txOn } from "./db";
+import { asApiRole } from "./esign/line-source-guard.test";
 import { bill, leave, raw, saved, settledHome, settlement, staff, startSettledOwner, topUp } from "./fixtures/settled-owner";
 import { ORG_ID, USERS } from "./ids";
 import { commitImportBatch } from "./import-batch";
@@ -210,7 +211,7 @@ async function asService<T>(s: Session, sql: string, args: unknown[]) {
   await q("BEGIN");
   try {
     await q("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)", [s.userId, s.orgId]);
-    await q("SET LOCAL ROLE service_role");
+    await asApiRole(db, "service_role");
     const [row] = await q<{ result: T }>(sql, args);
     await q("COMMIT");
     return row.result;
