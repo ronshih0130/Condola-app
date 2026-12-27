@@ -11,8 +11,8 @@ export const OWNER_GROUP_POLICIES: readonly string[] = [];
 export type OwnerGroupStep = { do: "silent" } | { do: "look" } | { do: "tell"; round: number } | { do: "read"; groupId: string; contactId: string };
 /** Everywhere null = this is not a group of owners; hashes only, never LINE's own numbers. */
 export interface OwnerGroupStore {
-  /** Somebody posted a one-time code. `at` = LINE's time. */
-  tie(channelId: string, group: string, code: string, at: Date): Promise<string | null>;
+  /** `person` posted a one-time code. `at` = LINE's time. */
+  tie(channelId: string, group: string, person: string | null, code: string, at: Date): Promise<string | null>;
   shown(channelId: string, group: string, name: string, members: number): Promise<void>;
   heard(channelId: string, group: string, person: string | null, at: Date): Promise<OwnerGroupStep | null>;
   moved(channelId: string, group: string, people: string[], left: boolean, at: Date): Promise<OwnerGroupStep | null>;
@@ -36,7 +36,7 @@ export type OwnerGroupSaid = { id: string; orgId: string; said: "ready" | "not_y
 const value = <T>(sql: string, params: unknown[]): Promise<T> => svc(null, async c => (await c.query<{ value: T }>(sql, params)).rows[0].value);
 /** The database gateways (20261231235985, 20261231235990). Each one checks both switches, the company, the channel and the group itself. */
 export const ownerGroupStore: OwnerGroupStore = {
-  tie: (channel, group, code, at) => value("SELECT app.owner_group_tie($1,$2,$3,$4) AS value", [channel, group, code, at]),
+  tie: (channel, group, person, code, at) => value("SELECT app.owner_group_tie($1,$2,$3,$4,$5) AS value", [channel, group, person, code, at]),
   shown: async (channel, group, name, members) => { await value("SELECT app.owner_group_shown($1,$2,$3,$4) AS value", [channel, group, name, members]); },
   heard: (channel, group, person, at) => value("SELECT app.owner_group_heard($1,$2,$3,$4,$5,$6) AS value", [channel, group, person, at, OWNER_GROUP_NOTICE_VERSION, OWNER_GROUP_POLICIES]),
   moved: (channel, group, people, left, at) => value("SELECT app.owner_group_moved($1,$2,$3,$4,$5) AS value", [channel, group, people, left, at]),

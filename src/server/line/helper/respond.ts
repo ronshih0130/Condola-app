@@ -58,13 +58,14 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
 
   const owners = deps.owners ?? createOwnerGroup({ log, keep: keepTrying, read: createOwnerReader({ env: deps.env, log: deps.log }) });
 
-  async function answer(event: HelperEvent, channel: HelperChannel, fresh: boolean, readBy: number | undefined, onAccepted: Where["onAccepted"], onStill: (still: () => Promise<boolean>) => void): Promise<readonly LineReplyMessage[]> {
+  async function answer(event: HelperEvent, open: boolean, channel: HelperChannel, fresh: boolean, readBy: number | undefined, onAccepted: Where["onAccepted"], onStill: (still: () => Promise<boolean>) => void): Promise<readonly LineReplyMessage[]> {
     const group = groupHash(channel.providerId, event.groupId, channel.identityPepper);
     const person = event.userId ? providerUserHash(channel.providerId, event.userId, channel.identityPepper) : null;
     const at: Where = { channelId: channel.channelId, pepper: channel.identityPepper, group, person, readBy, onAccepted };
     const people = event.kind === "joined" || event.kind === "parted" ? event.people.map(one => providerUserHash(channel.providerId, one, channel.identityPepper)) : [];
     const owned = await owners(event, { channelId: channel.channelId, group, person, people, readBy }, fresh);
     if (owned) { if (owned.accepted) onAccepted(owned.accepted); if (owned.still) onStill(owned.still); return owned.messages; }
+    if (!open && (event.kind === "joined" || event.kind === "parted")) return [];
     if (event.kind === "leave") { await store.left(channel.channelId, group, event.at); return []; }
     // LINE gives no reply to an unsend. Our copy goes even when LINE repeats the event.
     if (event.kind === "unsend") { await forget(event.messageId, false, at); return []; }
@@ -91,17 +92,18 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
 
   const read = (raw: WebhookEvent, channel: HelperChannel) => {
     const env = deps.env ?? process.env, open = helperWindow(env, deps.now?.() ?? new Date()) !== null;
-    // Deleting goes on after the test: an unsent message and a left group are still handled on staging. Neither gets a reply.
-    if (!open && !(env.CONDOLA_ENV === "staging" && (raw.type === "unsend" || raw.type === "leave"))) return null;
-    return readHelperEvent(raw, channel.destination);
+    // After the test these are still handled on staging: deleting, and who joined or left a group of owners, which LINE tells only once. No reply.
+    if (!open && !(env.CONDOLA_ENV === "staging" && ["unsend", "leave", "memberJoined", "memberLeft"].includes(raw.type))) return null;
+    const event = readHelperEvent(raw, channel.destination);
+    return event && { event, open };
   };
   return {
     async answer(raw, channel, fresh, readBy) {
-      const event = read(raw, channel);
-      if (!event) return { messages: [] };
+      const known = read(raw, channel);
+      if (!known) return { messages: [] };
       let accepted: (() => Promise<void>) | undefined, still: (() => Promise<boolean>) | undefined;
-      const messages = (await answer(event, channel, fresh, readBy, run => { accepted = run; }, run => { still = run; })).slice(0, HELPER_REPLY_MAX);
-      return { messages, ...(still ? { still } : {}), ...(accepted ? { accepted } : {}) };
+      const messages = (await answer(known.event, known.open, channel, fresh, readBy, run => { accepted = run; }, run => { still = run; })).slice(0, HELPER_REPLY_MAX);
+      return known.open ? { messages, ...(still ? { still } : {}), ...(accepted ? { accepted } : {}) } : { messages: [] };
     },
   };
 }
