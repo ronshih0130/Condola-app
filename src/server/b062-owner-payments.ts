@@ -8,6 +8,7 @@ import { recordedQuestionOn } from "./one-transfer";
 import type { PaymentAllocation } from "./payment-allocation";
 import { onlyRentLines } from "./tenant-monthly-due-rules";
 import { ownerElevated } from "./payment-result-events";
+import { paymentSpacesOn, shownTenant, type PaymentSpace } from "./owner-report-space";
 import { requireOrgScope } from "./org-guard";
 import { isUuid } from "./repair-rules";
 import { reasonLength, REJECT_REASON_MAX } from "./b169-paths";
@@ -43,18 +44,22 @@ async function moreThanRentOn(elevated: Client, orgId: string, invoiceIds: strin
   return new Set(bills.filter(bill => !onlyRentLines(bill.lines)).map(bill => bill.id));
 }
 
-export async function ownerPendingPayments(input: Session, paymentId: string | null = null) {
+/** `opened`: the payment whose drawer is open. Its row alone carries the tenant's name (OWN-38-AC11). */
+export async function ownerPendingPayments(input: Session, paymentId: string | null = null, opened: string | null = paymentId) {
   const s = await guardEffectiveSession(input,null);
   if (!isOwnerPaymentPersona(s) || !(await ownerPaymentsEnabled(s))) return {state:"forbidden"} as const;
   if (paymentId !== null && !isUuid(paymentId)) return {state:"forbidden"} as const;
   try {
-    return await tx(s.userId,async c => {
+    let spaces = new Map<string,PaymentSpace>();
+    const listed = await tx(s.userId,async c => {
       const snapshots = await pendingReportsOn(c,s,paymentId);
       // MGT-226-AC8: an owner doesn't see payments that staff recorded by hand. So only the question leaves the server role:
       // which payments it is about, as a value that names none, and who recorded them. No amount, date or month.
       let moreThanRent = new Set<string>();
+      spaces = new Map(); // A repeated transaction starts over.
       const questions = !snapshots.length ? new Map<string,{shown:string;company:string}>() : await ownerElevated(c,s,async elevated => {
         moreThanRent = await moreThanRentOn(elevated,s.orgId,snapshots.flatMap(({invoices}) => invoices.map(invoice => invoice.id)));
+        spaces = await paymentSpacesOn(elevated,s.orgId,snapshots.map(({report}) => report.id));
         const found = new Map<string,{shown:string;company:string}>();
         for (const {report,invoices} of snapshots) {
           const question = await recordedQuestionOn(elevated,s.orgId,{id:report.id,amount_minor:report.amountMinor},invoices);
@@ -72,10 +77,14 @@ export async function ownerPendingPayments(input: Session, paymentId: string | n
         // What is left of each bill would tell the recorded amount: 12,000 reported and 11,985 recorded leaves 15 and 11,985.
         if (recorded && preview) preview = {version:preview.version,plan:preview.plan.map(({invoiceId,periodStart}) => ({invoiceId,periodStart}))};
         const bills = preview?.plan.map(part => part.invoiceId).filter(bill => moreThanRent.has(bill)) ?? [];
-        return {id,property,amountMinor,currency,paidOn,last5,preview,...(bills.length ? {moreThanRent:bills} : {}),...(recorded ? {recorded} : {}), rejectionVersion: rejectionVersion(snapshot)};
+        // OWN-38-AC11: beside the report, never in it: the report is what the versions of an open panel are made of.
+        const space = spaces.get(id)?.space;
+        return {id,property,...(space ? {space} : {}),amountMinor,currency,paidOn,last5,preview,...(bills.length ? {moreThanRent:bills} : {}),...(recorded ? {recorded} : {}), rejectionVersion: rejectionVersion(snapshot)};
       });
-      return {state:"ready",rows} as const;
+      return rows;
     }, requireOrgScope(s),{isolation:"repeatable read",readOnly:true});
+    const tenant = opened === null ? undefined : await shownTenant(s,spaces.get(opened));
+    return {state:"ready",rows: listed.map((row): typeof row & { tenant?: string } => tenant && row.id === opened ? {...row,tenant} : row)} as const;
   } catch { return {state:"unavailable"} as const; }
 }
 
@@ -111,6 +120,7 @@ export async function decideOwnerPayment(input: Session, action: "confirm" | "re
 export type OwnerPaymentRecord = {
   id: string; property: string; amount_minor: string; currency: string; months: string[];
   actor_role: string | null; actor_name: string | null; confirmed_at: string;
+  /** OWN-38-AC11: the unit or room, as in 我的物件. */ space?: string;
   /** It paid a bill with more than rent on it. */
   moreThanRent?: true;
 };
@@ -123,14 +133,18 @@ export async function ownerPaymentRecords(input: Session) {
       const records = (await c.query<OwnerPaymentRecord>("SELECT * FROM app.b062_payment_records($1,$2,$3,$4)",
         [s.orgId,s.liveOrgId,s.environment,s.sessionId])).rows;
       if (!records.length) return records;
-      const mixed = await ownerElevated(c, s, async elevated => {
+      const { mixed, spaces } = await ownerElevated(c, s, async elevated => {
         const paid = (await elevated.query<{ payment: string; bill: string }>(
           "SELECT payment_id::text AS payment,invoice_id::text AS bill FROM public.payment_allocations WHERE org_id=$1 AND payment_id=ANY($2::uuid[])",
           [s.orgId, records.map(record => record.id)])).rows;
         const moreThanRent = await moreThanRentOn(elevated, s.orgId, [...new Set(paid.map(part => part.bill))]);
-        return new Set(paid.filter(part => moreThanRent.has(part.bill)).map(part => part.payment));
+        return { mixed: new Set(paid.filter(part => moreThanRent.has(part.bill)).map(part => part.payment)),
+          spaces: await paymentSpacesOn(elevated, s.orgId, records.map(record => record.id)) };
       });
-      return records.map(record => mixed.has(record.id) ? { ...record, moreThanRent: true as const } : record);
+      return records.map(record => {
+        const space = spaces.get(record.id)?.space;
+        return { ...record, ...(space ? { space } : {}), ...(mixed.has(record.id) ? { moreThanRent: true as const } : {}) };
+      });
     }, requireOrgScope(s), {readOnly:true});
   } catch { return null; }
 }

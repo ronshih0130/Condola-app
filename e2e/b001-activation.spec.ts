@@ -58,7 +58,9 @@ async function setup(db:Client,zero:boolean,sessionIds:string[]) {
 
 async function reviewAndSign(page:Page, info:TestInfo, pdfStatuses:number[]) {
   const review=page.locator('[aria-label="契約內容審閱"]');
-  await expect(review).toBeVisible(); await expect(review.locator("iframe")).toHaveCount(1);
+  await expect(review).toBeVisible();
+  // The app draws the contract itself: one page, one picture.
+  await expect(review.getByRole("img").locator("canvas")).toHaveCount(1);
   const next=page.getByRole("button",{name:"已閱畢，下一步",exact:true});
   // One page: it fits the box, so it counts as read once it has loaded. Pages that don't fit: company-signer-mounted.test.tsx.
   try {
@@ -69,10 +71,8 @@ async function reviewAndSign(page:Page, info:TestInfo, pdfStatuses:number[]) {
     }).toBe(true);
   } catch(error) {
     const state=await review.evaluate(el=>{
-      const frame=el.querySelector("iframe");
       return {scrollHeight:el.scrollHeight,clientHeight:el.clientHeight,scrollTop:el.scrollTop,
-        frameScheme:frame?.getAttribute("src")?.split(":")[0] ?? null,
-        frameReady:frame?.contentDocument?.readyState ?? null};
+        busy:el.getAttribute("aria-busy"),drawn:el.querySelectorAll("canvas").length};
     });
     await info.attach("review-diagnostic",{body:Buffer.from(JSON.stringify({...state,pdfStatuses})),contentType:"application/json"});
     throw error;

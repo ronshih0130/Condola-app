@@ -5,8 +5,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { claimFormSubmit, releaseFormSubmit } from "./submit-once";
 import { useLocale, useT } from "./locale";
 import { ImportDepositLink } from "./import-deposit-link";
-import { depositNote, firstMonthNote, noDepositNote, openingNote } from "@/i18n/lanes/import-notes";
+import { depositNote, firstMonthNote, goneNote, noDepositNote, openingNote, stayNote } from "@/i18n/lanes/import-notes";
 import { importPageCopy } from "@/i18n/lanes/import-page";
+import { slashDay } from "@/i18n/lanes/brand-v4-expenses";
 import { csvDocument, buildXlsx, readSpreadsheet, SpreadsheetError } from "@/lib/spreadsheet";
 import {
   IMPORT_FIELDS,
@@ -41,11 +42,15 @@ import {
 
 import { taipeiToday } from "@/server/money";
 import type { ImportRegion } from "@/server/import-region";
-import { ImportV4, type ImportRowV4 } from "./v4/import";
+import { ImportV4, type ImportQuestionV4, type ImportRowV4 } from "./v4/import";
 
 const PREVIEW_ROWS = 5;
 
 const NO_ANSWERS: SameOwners = { file: [], saved: [], other: [] };
+/** A lease past its end date goes on being billed only by the complete bill. Without it such a row is refused, not asked about. */
+const noAnswers = (bills: boolean): SameOwners => bills ? { ...NO_ANSWERS, stay: [], gone: [] } : NO_ANSWERS;
+/** Answered on this page: a row with nothing else has no mistake in the file. */
+const QUESTIONS = new Set(["im_e_owner_ask", "im_e_owner_saved", "im_e_ended_ask"]);
 
 const EMPTY: ImportResult = {
   dryRun: true,
@@ -78,7 +83,7 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
   const [done, setDone] = useState<ImportResult>(EMPTY);
   const [serverIssues, setServerIssues] = useState<ImportIssue[]>([]);
   const [serverErrors, setServerErrors] = useState<ImportIssue[]>([]);
-  const [sameOwners, setSameOwners] = useState<SameOwners>(NO_ANSWERS);
+  const [sameOwners, setSameOwners] = useState<SameOwners>(() => noAnswers(bills));
   const submitGuard = useRef(false);
   const tRef = useRef(t);
   tRef.current = t;
@@ -107,6 +112,7 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
     [parsed, serverByLine],
   );
   const ownerQuestions = useMemo(() => ownerQuestionsOf(viewed), [viewed]);
+  const stayRows = viewed.filter((row) => row.issues.some((issue) => issue.key === "im_e_ended_ask")), openQuestions = ownerQuestions.length + stayRows.length;
   const problemRows = viewed.filter((row) => rowHasError(row));
   const sendable = viewed.filter((row) => !rowHasError(row));
   const importable = sendable.filter((row) => !row.issues.some((issue) => issue.key === "im_row_exists"));
@@ -123,11 +129,13 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
   // Without error details `line` counts the rows that were read; the file can have empty lines between them.
   const fileLine = (line: number) => (detailsEnabled ? line : rowNumbers[line - 1] ?? line);
   const added = bills && previewDone ? importable.filter((row) => !existing.has(row.line)) : [], today = region?.today ?? taipeiToday();
-  const leaseNotes = [depositNote(locale, added.filter((row) => hasOpenDeposit(row, today)).length),
+  const linesOf = (rows: ParsedImportRow[]) => rows.map((row) => fileLine(row.line));
+  const leaseNotes = [stayNote(locale, linesOf(previewDone ? importable.filter((row) => row.stays && !existing.has(row.line)) : []), step === 3),
+    goneNote(locale, linesOf(viewed.filter((row) => sameOwners.gone?.includes(String(row.line)))), step === 3), depositNote(locale, added.filter((row) => hasOpenDeposit(row, today)).length),
     firstMonthNote(locale, added.filter((row) => hasFullFirstMonth(row, today)).map((row) => fileLine(row.line)), step === 3)].filter(Boolean);
   const noDeposit = previewDone ? noDepositNote(locale, importable.filter((row) => !existing.has(row.line) && hasNoDeposit(row)).map((row) => fileLine(row.line))) : "";
   const stepperAt = step >= 2 ? 3 : step + 1;
-  const canRun = previewDone && !busy && !previewing && !previewFailed && importableCount > 0 && ownerQuestions.length === 0;
+  const canRun = previewDone && !busy && !previewing && !previewFailed && importableCount > 0 && openQuestions === 0;
 
   useEffect(() => {
     if (step !== 2) return;
@@ -171,7 +179,10 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
     };
   }, [step, table, rowNumbers, fileName, detailsEnabled, region, sameOwners, checks]);
 
+  // The file chosen last. One that is read more slowly than the next must not take its place, with the answers given for that one.
+  const reading = useRef(0);
   async function loadFile(file: File, choice: "auto" | "utf-8" | "big5") {
+    const turn = ++reading.current;
     setNotice("");
     setFailed(false);
     setPreviewFailed(false);
@@ -179,12 +190,14 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
     setProgress("");
     setServerIssues([]);
     setServerErrors([]);
-    setSameOwners(NO_ANSWERS);
+    setSameOwners(noAnswers(bills));
     const buffer = new Uint8Array(await file.arrayBuffer());
+    if (turn !== reading.current) return;
     setBytes(buffer);
     setFileName(file.name);
     try {
       const read = await readSpreadsheet(file.name, buffer, file.name.toLowerCase().endsWith(".xlsx") ? "auto" : choice, { reject1904: detailsEnabled });
+      if (turn !== reading.current) return;
       if (read.rows.length < 2) {
         setNotice(t("im_empty"));
         setTable([]);
@@ -211,6 +224,7 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
       setPreviewing(true);
       setStep(2);
     } catch (error) {
+      if (turn !== reading.current) return;
       const code = error instanceof SpreadsheetError ? error.code : "xlsx";
       setNotice(code === "epoch" ? t("im_xlsx_epoch") : code === "xls" ? t("im_xls_note") : code === "empty" ? t("im_empty") : t("im_xlsx_bad"));
       setTable([]);
@@ -284,6 +298,14 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
     setSameOwners(change);
   }
 
+  /** A lease in the file has ended: only the person importing knows whether its tenant still lives there. */
+  function stayQuestion(row: ParsedImportRow): ImportQuestionV4 {
+    const line = String(row.line), space = spaceText(table, mapping, row, detailsEnabled ? rowNumbers : undefined), name = row.tenantName ?? t("im_col_tenant");
+    return { id: `stay-${line}`, name, other: true, labels: { yes: t("im_stay_yes"), no: t("im_stay_no") }, note: t("im_stay_note"),
+      text: t("im_stay_q", { n: fileLine(row.line), place: `${row.propertyName} ${space}`.trim(), name, date: slashDay(row.endDate ?? "") }),
+      yes: () => answer((previous) => ({ ...previous, stay: [...(previous.stay ?? []), line] })), no: () => answer((previous) => ({ ...previous, gone: [...(previous.gone ?? []), line] })) };
+  }
+
   function reasonOf(issue: ImportIssue) {
     // These two sentences name a row: the same number as in the list.
     return t(issue.key, (issue.key === "im_e_phone_name" || issue.key === "im_e_dup") && issue.vars?.n ? { ...issue.vars, n: fileLine(Number(issue.vars.n)) } : issue.vars);
@@ -334,13 +356,13 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
     const list = preview.map((row): ImportRowV4 => {
       const status = rowStatus(row, t, previewDone), rent = cell(row, "rent"), elsewhere = status.ok ? row.issues.find((issue) => issue.key === IMPORT_NOTICE) : undefined;
       return { line: fileLine(row.line), problem: rowHasError(row), ok: status.ok, status: status.ok ? t("im_can") : status.text, notice: elsewhere ? t(elsewhere.key, elsewhere.vars) : "", reasons: mergeImportErrors(row.issues).map((issue) => locale === "zh-TW" ? describeIssue(issue, "：", "。") : describeIssue(issue, ": ", ".")),
-        ask: rowHasError(row) && row.issues.every((issue) => issue.severity !== "error" || issue.key === "im_e_owner_ask" || issue.key === "im_e_owner_saved"),
+        ask: rowHasError(row) && row.issues.every((issue) => issue.severity !== "error" || QUESTIONS.has(issue.key)),
         property: cell(row, "propertyName"), space: spaceText(table, mapping, row, detailsEnabled ? rowNumbers : undefined), tenant: cell(row, "tenantName"),
         rent: /^\d+$/.test(rent) ? `NT$${Number(rent).toLocaleString("en-US")}` : rent };
     });
     const created = Object.values(done.created).some((n) => n > 0), result = step === 3;
     return <ImportV4 view={{
-      step, fileName, rows: Math.max(0, table.length - 1), notice, missing: table.length ? missing.map((field) => fieldLabel(field, locale)) : [],
+      step, asksEnded: bills, fileName, rows: Math.max(0, table.length - 1), notice, missing: table.length ? missing.map((field) => fieldLabel(field, locale)) : [],
       encoding: { choice: encodingChoice, found: detected, choose: (choice) => {
         setEncodingChoice(choice);
         if (bytes && fileName && !fileName.toLowerCase().endsWith(".xlsx")) void loadFile(new File([copyBytes(bytes)], fileName), choice);
@@ -349,11 +371,11 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
       pick: (file) => void loadFile(file, encodingChoice), go: (to) => { setNotice(""); setFailed(false); setStep(to); },
       checked: previewDone && !previewing, checkFailed: previewFailed, recheck: () => { setNotice(""); setChecks((n) => n + 1); }, busy, failed, retry: failed && !busy && !refused.length, canRun, run: () => void runCommit(), progress,
       ready: importableCount, problems: problemRows.length, refused: refused.length > 0, list,
-      questions: ownerQuestions.map((question) => ({
+      questions: [...ownerQuestions.map((question): ImportQuestionV4 => ({
         id: `${question.kind}-${question.value}`, name: question.name, other: Boolean(question.email), note: t(question.email ? "im_owner_q_email_note" : "im_owner_q_no"),
         text: t(question.key, { name: question.name, props: question.count > 3 ? t("im_owner_q_props", { props: question.props, n: question.count }) : question.props, email: question.email }),
         yes: () => answer((previous) => ({ ...previous, [question.kind]: [...previous[question.kind], question.value] })), no: () => answer((previous) => ({ ...previous, other: [...previous.other, question.value] })),
-      })),
+      })), ...stayRows.map(stayQuestion)],
       notes: [...(openingRows ? [{ id: "import-opening-notice", text: openingNote(locale, openingRows, result), warn: true }] : []), ...(noDeposit && !result ? [{ id: "import-no-deposit", text: noDeposit, warn: true }] : []), ...leaseNotes.map((text) => ({ id: "import-lease-note", text, warn: true })),
         ...(ignored.length ? [{ id: "import-ignored-id", text: importPageCopy(locale).ignored(ignored), warn: false }] : [])],
       download: downloadProblems, result: done, imported: importable.filter((row) => !existing.has(row.line)).length, already: done.duplicateRows > 0 ? created ? t("im_dup_some", { n: done.duplicateRows }) : t("im_already") : "",
@@ -410,7 +432,7 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
           <ul className="small">
             <li>{t("im_tpl_r1")}</li>
             <li>{t("im_tpl_r2")}</li>
-            <li>{t("im_tpl_r3")}</li>
+            <li>{t(bills ? "im_tpl_r3_ask" : "im_tpl_r3")}</li>
             <li>{t("im_tpl_r4", { cap: 2 })}</li>
             <li>{t("im_tpl_r5")}</li>
           </ul>
@@ -532,6 +554,16 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
               </div>
             </div>
           ))}
+          {stayRows.map(stayQuestion).map((question) => (
+            <div className="alert" style={{ display: "block" }} key={question.id} data-testid="import-stay-question" role="group" aria-label={question.name}>
+              <p>{question.text}</p>
+              <p className="small">{question.note}</p>
+              <div className="row wrap" style={{ marginTop: 8 }}>
+                <button className="btn sm" type="button" data-testid="import-stay-yes" disabled={busy || previewing} onClick={question.yes}>{question.labels?.yes}</button>
+                <button className="btn sm" type="button" data-testid="import-stay-no" disabled={busy || previewing} onClick={question.no}>{question.labels?.no}</button>
+              </div>
+            </div>
+          ))}
           {previewDone && importableCount === 0 ? (
             <p className="alert" data-testid="import-nothing" role="status">
               {t("im_nothing")}
@@ -609,8 +641,8 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
             <button className="btn" type="button" data-testid="import-errors-csv" disabled={problemRows.length === 0} onClick={downloadProblems}>
               {t("im_dl_problems")}
             </button>
-            {previewDone && ownerQuestions.length ? (
-              <p className="small" data-testid="import-owner-left" role="status">{t("im_owner_q_left", { n: ownerQuestions.length })}</p>
+            {previewDone && openQuestions ? (
+              <p className="small" data-testid="import-owner-left" role="status">{t("im_owner_q_left", { n: openQuestions })}</p>
             ) : null}
             <button className="btn pri" type="button" data-testid="import-run" disabled={busy || !canRun} onClick={() => void runCommit()}>
               {importableCount > 0 ? t("im_run", { n: importableCount }) : t("im_run_empty")}

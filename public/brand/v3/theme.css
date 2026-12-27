@@ -156,6 +156,9 @@ html[data-brand="v2"][data-brand-v3] .v3-rent-preview [data-testid="monthly-subt
 html[data-brand="v2"][data-brand-v3] .v3-statement-preview table.t { width: 100%; margin-block: var(--sp-3, 12px); }
 html[data-brand="v2"][data-brand-v3] .v3-statement-preview td:first-child { overflow-wrap: anywhere; }
 html[data-brand="v2"][data-brand-v3] .v3-statement-preview .small { margin-top: var(--sp-1, 4px); }
+html[data-brand="v2"][data-brand-v3] [data-testid="statement-document"] table.t { width: 100%; }
+html[data-brand="v2"][data-brand-v3] [data-testid="statement-document"] td:first-child { overflow-wrap: anywhere; }
+html[data-brand="v2"][data-brand-v3] [data-testid="statement-document"] td.num { white-space: nowrap; }
 html[data-brand="v2"][data-brand-v3] .v3-preview-month { position: relative; }
 html[data-brand="v2"][data-brand-v3] .v3-preview-month > span { pointer-events: none; position: absolute; inset: 2px 2.5rem 2px 8px; display: flex; align-items: center; background: var(--c-surface); }
 html[data-brand="v2"][data-brand-v3] .v3-preview-month:focus-within > span { display: none; }

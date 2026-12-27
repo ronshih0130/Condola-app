@@ -6,6 +6,9 @@ import { ORG_ID, USERS } from "../src/server/ids";
 import { disposableDbUrl } from "../src/server/test-disposable-db";
 import { hashVendorToken, newVendorToken } from "../src/server/vendor-repair-rules";
 import { ACCOUNTS, resetDemo, signIn } from "./session";
+import { keepSwitches } from "./switches";
+
+keepSwitches("notification_center_v2", "rent_reminders_v2", "payment_results_v2", "vendor_link");
 
 test.use({trace:"off"}); // A job bearer must not be retained in a trace.
 // No local browser: skip cleanly. The same 4-portal x 6-control OFF matrix also runs
@@ -54,6 +57,8 @@ test("synthetic notifications are independently read in four actual portals",asy
   const ticket=(await c.query<{id:string}>(`INSERT INTO maintenance_tickets(org_id,ticket_number,property_id,lease_id,title,status,reported_by_user,reported_by_contact_id,assigned_vendor_contact_id) VALUES($1,987654,$2,$3,'Synthetic','open',$4,$5,$6) RETURNING id::text`,[ORG_ID,l.property,l.lease,USERS.tenant,l.tenant,vendor])).rows[0].id;
   const token=newVendorToken();
   const job=(await c.query<{id:string;created_at:string}>(`INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,vendor_contact_id,sharing_approved_at) VALUES($1,$2,'Synthetic','+886900111222','day',$3,clock_timestamp()+interval '1 hour',$4,clock_timestamp()) RETURNING id::text,created_at::text`,[ORG_ID,ticket,hashVendorToken(token),vendor])).rows[0];
+  // With vendor_link on, the app knows a link only by its stored token (as every dispatched job has).
+  await c.query(`INSERT INTO repair_vendor_secrets(job_id,token) VALUES($1,$2)`,[job.id,token]);
   await c.query('BEGIN');
   const source=(await c.query<{id:string;created_at:string}>(`INSERT INTO app.b010_source_events(org_id,lease_id,invoice_id,kind,occurrence_key,local_date) VALUES($1,$2,$3,'rent_due',$4,current_date) RETURNING id::text,created_at::text`,[ORG_ID,l.lease,l.invoice,randomUUID()])).rows[0];
   const bill=(await c.query<{id:string}>(`INSERT INTO app.b028_center_events(org_id,kind,b010_event_id,occurred_at) VALUES($1,'rent_due',$2,$3) RETURNING id::text`,[ORG_ID,source.id,source.created_at])).rows[0].id;
@@ -169,6 +174,7 @@ test("OFF matrix: four portals hide the center, 404 the route and write no marke
   const ticket=(await c.query<{id:string}>(`INSERT INTO maintenance_tickets(org_id,ticket_number,property_id,lease_id,title,status,reported_by_user,reported_by_contact_id,assigned_vendor_contact_id) VALUES($1,987656,$2,$3,'Synthetic OFF','open',$4,$5,$6) RETURNING id::text`,[ORG_ID,l.property,l.lease,USERS.tenant,l.tenant,vendor])).rows[0].id;
   const token=newVendorToken();
   const job=(await c.query<{id:string;created_at:string}>(`INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,vendor_contact_id,sharing_approved_at) VALUES($1,$2,'Synthetic','+886900111223','day',$3,clock_timestamp()+interval '1 hour',$4,clock_timestamp()) RETURNING id::text,created_at::text`,[ORG_ID,ticket,hashVendorToken(token),vendor])).rows[0];
+  await c.query(`INSERT INTO repair_vendor_secrets(job_id,token) VALUES($1,$2)`,[job.id,token]);
   await c.query('BEGIN');
   const source=(await c.query<{id:string;created_at:string}>(`INSERT INTO app.b010_source_events(org_id,lease_id,invoice_id,kind,occurrence_key,local_date) VALUES($1,$2,$3,'rent_due',$4,current_date) RETURNING id::text,created_at::text`,[ORG_ID,l.lease,l.invoice,randomUUID()])).rows[0];
   const bill=(await c.query<{id:string}>(`INSERT INTO app.b028_center_events(org_id,kind,b010_event_id,occurred_at) VALUES($1,'rent_due',$2,$3) RETURNING id::text`,[ORG_ID,source.id,source.created_at])).rows[0].id;

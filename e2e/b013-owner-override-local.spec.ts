@@ -3,6 +3,10 @@ import {Client} from 'pg';
 import {ORG_ID,USERS} from '../src/server/ids';
 import {disposableDbUrl} from '../src/server/test-disposable-db';
 import {ACCOUNTS,resetDemo,signIn} from './session';
+import {keepSwitches} from './switches';
+
+keepSwitches('repair_approvals');
+
 const databaseUrl=disposableDbUrl(process.env.DATABASE_URL,process.env.CONDOLA_RLS_DISPOSABLE).href;
 if(process.env.DEMO_MODE!=='true')throw new Error('Local synthetic demo only');
 async function db(){const c=new Client({connectionString:databaseUrl});await c.connect();return c;}

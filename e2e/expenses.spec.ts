@@ -32,7 +32,8 @@ test("staff record, edit, and void an expense in zh-TW", async ({ page }) => {
   await expect(page.getByTestId("expense-summary")).toContainText("e2e 水管檢修");
   await expect(page.getByTestId("expense-summary")).toContainText("3F");
   await expect(page.getByTestId("expense-receipt")).toHaveCount(0);
-  await page.screenshot({ path: "../e2e-artifacts/expense-detail.png", fullPage: true });
+  // Hiding the caret writes a style on every input, also before React has taken over the page, and React then logs a difference.
+  await page.screenshot({ path: "../e2e-artifacts/expense-detail.png", fullPage: true, caret: "initial" });
 
   await page.getByTestId("expense-note").fill("e2e 水管檢修改");
   await page.getByTestId("expense-save").click();
@@ -54,7 +55,7 @@ test("staff record, edit, and void an expense in zh-TW", async ({ page }) => {
   await page.getByTestId("expense-filter-property").selectOption({ label: "信義松仁" });
   await page.getByTestId("expense-filter-apply").click();
   await expect(page.getByTestId("expense-row").filter({ hasText: "冷氣維修" })).toBeVisible();
-  await page.screenshot({ path: "../e2e-artifacts/expense-list.png", fullPage: true });
+  await page.screenshot({ path: "../e2e-artifacts/expense-list.png", fullPage: true, caret: "initial" });
 
   await signIn(page, ACCOUNTS.maintenance);
   await page.goto("/api/demo/locale?set=zh-TW&next=/m/expenses");

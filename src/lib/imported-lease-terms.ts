@@ -1,5 +1,6 @@
 import type { DepositPolicy } from "../server/deposit-rules";
 import { firstInvoicePlan } from "../server/first-invoice-plan";
+import { payDayExists } from "./pay-day";
 /**
  * MGT-201: correcting the terms of an imported lease. The form and the server share these rules, so what the form says
  * before 「儲存」 is what the server checks. Months are 「YYYY-MM」, days 「YYYY-MM-DD」, money is in minor units.
@@ -80,7 +81,7 @@ export function termsProblems(facts: ImportedLeaseFacts, next: ImportedTerms): T
   if ((changed.has("depositMinor") && !amount(next.depositMinor)) || (next.rentMinor === 0 && next.depositMinor > 0)) {
     problems.push({ field: "deposit", why: "amount" });
   }
-  if (changed.has("dueDay") && !(Number.isInteger(next.dueDay) && next.dueDay >= 1 && next.dueDay <= 28)) problems.push({ field: "dueDay", why: "day" });
+  if (changed.has("dueDay") && !payDayExists(next.dueDay)) problems.push({ field: "dueDay", why: "day" });
   if (changed.has("startDate")) {
     if (!realDay(next.startDate)) return [...problems, { field: "startDate", why: "date" }];
     if (facts.billed) problems.push({ field: "startDate", why: "billed" });

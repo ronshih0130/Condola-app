@@ -14,7 +14,7 @@ export const mgt201 = {
   locked: "已開立的帳單是依起租日計算的，因此無法更改。",
   paperLocked: "起租日目前無法在此更正。如有錯誤，請聯絡租多啦。",
   title: "確認修改租約條件", reason: "修改原因（必填）", confirm: "確認修改",
-  dueDayRange: "繳租日須為 1–28",
+  dueDayRange: "繳租日須為 1–31",
   stale: "這份租約或帳單剛才有變動，因此尚未儲存。請確認目前的內容後，再重新修改。",
   viewRenewal: "查看續約租約", viewLease: "查看租約",
   signing: "此租約有一份簽署正在進行，目前無法修改。請先作廢該份簽署，再修改。",

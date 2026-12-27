@@ -73,11 +73,17 @@ test("MGT-201 form mounted: effects, field errors, dialog, refusals that keep wh
   await page.getByLabel("到期日").fill("2027-05-31");
   await expect(effects()).toHaveText(["新租金和繳租日從第一張帳單開始適用。", "押金會列入第一張帳單。", "修改到期日不會停止開立帳單，最後一個月也以整月計算。"]);
   await page.getByLabel("到期日").fill("2026-12-01");
-  await page.getByLabel("每月繳租日").fill("31");
+  await page.getByLabel("每月繳租日").fill("32");
   await save().click();
-  await expect(page.getByRole("alert")).toHaveText(["到期日不能早於今天。", "繳租日須為 1–28"]);
+  await expect(page.getByRole("alert")).toHaveText(["到期日不能早於今天。", "繳租日須為 1–31"]);
   await expect(page.locator("#mgt201-end")).toBeFocused();
   await expect(page.getByRole("dialog")).toHaveCount(0);
+  // A payment day of 29 to 31 is a day like any other: only the end date is still wrong.
+  for (const day of ["29", "31"]) {
+    await page.getByLabel("每月繳租日").fill(day);
+    await save().click();
+    await expect(page.getByRole("alert")).toHaveText(["到期日不能早於今天。"]);
+  }
   await page.getByLabel("到期日").fill("2027-05-31");
   await page.getByLabel("每月繳租日").fill("10");
   await expect(page.getByRole("alert")).toHaveCount(0);
