@@ -293,11 +293,9 @@ for (const scenario of rentSourceCases) test(`O-RPT-SRC PostgreSQL: ${scenario.n
    // are authorized. This distinguishes owner scope denial from a broken fixture.
    const ownershipId = randomUUID();
    try {
-    // app.statement_document checks ownership against two clocks: rent mode uses the org-local
-    // date, detail mode the DB session's current_date. They differ for hours each day whenever
-    // the session timezone is not the org's (e.g. a UTC CI server), so start on the earlier one.
+    // Ownership counts from the company's day, not from the database session's.
     await db.query(`INSERT INTO property_owners(id,org_id,property_id,owner_contact_id,is_primary,effective_from)
-     VALUES($1,$2,$3,$4,false,(SELECT LEAST(current_date,(clock_timestamp() AT TIME ZONE timezone)::date) FROM organizations WHERE id=$2))`,
+     VALUES($1,$2,$3,$4,false,(SELECT (now() AT TIME ZONE timezone)::date FROM organizations WHERE id=$2))`,
      [ownershipId, ORG_ID, otherLease!.property_id, contact]);
     assert.ok(await statementDetail(s, statementId));
     assert.deepEqual(await ownerStatementRentSource(s, statementId), { count: 2, date: "2095-01-10" });
@@ -321,7 +319,7 @@ for (const scenario of rentSourceCases) test(`O-RPT-SRC PostgreSQL: ${scenario.n
 test("ownership removal immediately removes property, home and reports, including previously issued PDFs", async () => {
  const a = await accepted();
  assert.equal((await pdf(report, a.token)).status, 200);
- await db.query("UPDATE property_owners SET effective_to=current_date WHERE owner_contact_id=$1", [contact]);
+ await db.query("UPDATE property_owners SET effective_to=(now() AT TIME ZONE 'Asia/Taipei')::date WHERE owner_contact_id=$1", [contact]);
  assert.deepEqual(await ownerPropertyNames(ownerSession()), []); assert.deepEqual(await ownerHome(ownerSession()), []);
  assert.deepEqual(await listStatements(ownerSession()), []); assert.equal(await statementDetail(ownerSession(), report), null);
  assert.equal((await pdf(report, a.token)).status, 404);
@@ -333,9 +331,9 @@ test("a report with any foreign property line denies the entire aggregate", asyn
  assert.ok(!(await listStatements(ownerSession())).some(r => r.id === report));
 });
 test("future or archived ownership never opens properties/reports", async () => {
- await db.query("UPDATE property_owners SET effective_from=current_date+1 WHERE owner_contact_id=$1", [contact]);
+ await db.query("UPDATE property_owners SET effective_from=(now() AT TIME ZONE 'Asia/Taipei')::date+1 WHERE owner_contact_id=$1", [contact]);
  assert.deepEqual(await ownerPropertyNames(ownerSession()), []); assert.equal(await statementDetail(ownerSession(), report), null);
- await db.query("UPDATE property_owners SET effective_from=current_date-1 WHERE owner_contact_id=$1", [contact]);
+ await db.query("UPDATE property_owners SET effective_from=(now() AT TIME ZONE 'Asia/Taipei')::date-1 WHERE owner_contact_id=$1", [contact]);
  await db.query("UPDATE contacts SET archived_at=now() WHERE id=$1", [contact]);
  assert.deepEqual(await ownerPropertyNames(ownerSession()), []); assert.equal(await statementDetail(ownerSession(), report), null);
 });

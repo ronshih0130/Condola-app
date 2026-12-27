@@ -60,7 +60,7 @@ test("a later file cannot add a second owner to a saved property, and a former o
   assert.deepEqual(keys((await commit("other", other)).errors), ["im_e_owner_current"]);
   assert.deepEqual((await owners("原本")).map((owner) => owner.name), [name]);
   assert.deepEqual(keys((await commit("same", [row(4, "原本", { ownerName: name })])).errors), [], "the current owner needs no question");
-  await query(`UPDATE property_owners SET effective_from=current_date-10, effective_to=current_date-1
+  await query(`UPDATE property_owners SET effective_from=(now() AT TIME ZONE 'Asia/Taipei')::date-10, effective_to=(now() AT TIME ZONE 'Asia/Taipei')::date-1
                 WHERE property_id=(SELECT id FROM properties WHERE org_id=$1 AND name=$2)`, [ORG_ID, `原本${stamp}`]);
   assert.deepEqual(keys((await commit("after", other)).errors), []);
 });
@@ -111,23 +111,23 @@ test("an import after an ownership has ended gives the property a current owner:
   const mail = `back.${stamp}@example.com`, name = `吳屋主${stamp}`, back = row(2, "回來", { ownerName: name, ownerEmail: mail });
   const current = async (property: string) => (await query<{ name: string; is_primary: boolean }>(
     `SELECT c.display_name AS name, po.is_primary FROM property_owners po JOIN properties p ON p.id=po.property_id JOIN contacts c ON c.id=po.owner_contact_id
-      WHERE p.org_id=$1 AND p.name=$2 AND po.effective_from<=current_date AND (po.effective_to IS NULL OR po.effective_to>current_date)`, [ORG_ID, `${property}${stamp}`])).rows;
+      WHERE p.org_id=$1 AND p.name=$2 AND po.effective_from<=(now() AT TIME ZONE 'Asia/Taipei')::date AND (po.effective_to IS NULL OR po.effective_to>(now() AT TIME ZONE 'Asia/Taipei')::date)`, [ORG_ID, `${property}${stamp}`])).rows;
   const end = (property: string, from: string, to: string) => query(`UPDATE property_owners SET effective_from=${from}, effective_to=${to}
     WHERE property_id=(SELECT id FROM properties WHERE org_id=$1 AND name=$2) AND effective_to IS NULL`, [ORG_ID, `${property}${stamp}`]);
   const rows = async () => (await query<{ n: number }>(`SELECT count(*)::int AS n FROM property_owners WHERE property_id=(SELECT id FROM properties WHERE org_id=$1 AND name=$2)`, [ORG_ID, `回來${stamp}`])).rows[0].n;
   assert.deepEqual(keys((await commit("back1", [back])).errors), []);
-  await end("回來", "current_date-10", "current_date-1");
+  await end("回來", "(now() AT TIME ZONE 'Asia/Taipei')::date-10", "(now() AT TIME ZONE 'Asia/Taipei')::date-1");
   assert.deepEqual(keys((await commit("back2", [{ ...back, line: 3, unitLabel: "3F" }])).errors), []);
   assert.deepEqual(await current("回來"), [{ name, is_primary: true }], "the former owner is the owner again");
   // Ended on the day it began: the same day can't hold a second row for this owner, so the ownership goes on.
-  await end("回來", "current_date", "current_date");
+  await end("回來", "(now() AT TIME ZONE 'Asia/Taipei')::date", "(now() AT TIME ZONE 'Asia/Taipei')::date");
   assert.deepEqual(keys((await commit("back3", [{ ...back, line: 4, unitLabel: "4F" }])).errors), []);
   assert.deepEqual(await current("回來"), [{ name, is_primary: true }]);
   assert.deepEqual(keys((await commit("back4", [{ ...back, line: 5, unitLabel: "5F" }])).errors), []);
   assert.equal(await rows(), 2, "a current owner is not added again");
 
   assert.deepEqual(keys((await commit("next1", [row(2, "換人", { ownerName: name, ownerEmail: mail })])).errors), []);
-  await end("換人", "current_date-10", "current_date-1");
+  await end("換人", "(now() AT TIME ZONE 'Asia/Taipei')::date-10", "(now() AT TIME ZONE 'Asia/Taipei')::date-1");
   const next = `許屋主${stamp}`;
   assert.deepEqual(keys((await commit("next2", [row(3, "換人", { ownerName: next, ownerEmail: `next.${stamp}@example.com` })])).errors), []);
   assert.deepEqual(await current("換人"), [{ name: next, is_primary: true }], "the new owner is the main one");
