@@ -48,11 +48,15 @@ export function reader(found) {
     else if (test && !/^\s*>?\s*\d+ \|/.test(text)) {
       if (test.kind === 'other' && /\bexpect\(|ERR_ASSERTION|AssertionError/.test(text)) test.kind = 'assertion';
       else if (test.kind === 'other' && /testTimeoutFailure|Test timeout|TimeoutError|timed out/i.test(text)) test.kind = 'timeout';
-      const at = !placed && text.split(test.file + ':')[1]?.match(/^\d+/);
-      if (at) { test.line = Number(at[0]); placed = true; }
+      // A test that hides its error text names the lines in the text, the innermost last.
+      const at = !placed && (/^\s*Error: .*? at line (?:\d+ > )*(\d+)/.exec(text)?.[1] ?? text.split(test.file + ':')[1]?.match(/^\d+/)?.[0]);
+      if (at) { test.line = Number(at); placed = true; }
     }
   };
 }
+
+// scripts/run-e2e.ts writes this line when the test server restarted itself. Only this form goes into the public log.
+export const restarted = line => /^# server-restart e2e\/[\w-]+(?:\/[\w-]+)*\.spec\.ts \d{2}:\d{2}:\d{2}$/.test(line);
 
 const quiet = { stdio: 'ignore' };
 export const ownDatabases = [
@@ -106,6 +110,7 @@ async function run(suite) {
       createInterface({ input }).on('line', line => {
         const file = failureLine(line);
         read(line);
+        if (restarted(line)) console.log(line);
         if (file) {
           failures.add(file);
           save();
