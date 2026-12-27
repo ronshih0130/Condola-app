@@ -88,7 +88,7 @@ test("PLT-60 \"ready\" is said exactly when the owner's page shows the month, re
   }
   // A home that isn't theirs any more takes the report away, on the page and here.
   await q("DELETE FROM app.owner_group_answers"); await q("UPDATE property_owners SET effective_to=$2::date WHERE owner_contact_id=$1", [a.contact, today]); await owns(a.contact, await home());
-  assert.equal(await say(g, a, month(-2)), "button"); assert.deepEqual((await loadOwnerReport(a.session, month(-2))).reports.filter(one => one.id && !("unavailable" in one && one.unavailable) && one.properties !== ""), []);
+  assert.equal(await say(g, a, month(-2)), "button"); assert.deepEqual((await loadOwnerReport(a.session, month(-2))).reports.filter(one => one.id && !("unavailable" in one && one.unavailable) && (one as { properties?: string }).properties !== ""), []);
 });
 test("PLT-60 \"not yet\" only while one can still be expected", async () => {
   const let_ = await one("SELECT property_id::text FROM leases WHERE org_id=$1 AND status='active' AND term @> $2::date AND term @> $3::date LIMIT 1", [ORG_ID, `${month(-1)}-28`, today]), a = await owner({ property: let_ }), g = await group(a), empty = await owner(), quiet = await group(empty);

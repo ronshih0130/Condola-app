@@ -103,7 +103,7 @@ test("PLT-60 owners: every sentence, and none holds an amount", () => {
   const at = (question: "report" | "paid" | "repair", what: OwnerGroupSaid["said"], month: string | null) => JSON.stringify(ownerAnswer(question, { said: what, month }, next => `https://example.invalid${next}`, "2027-01-04"));
   const all = [at("report", "ready", "2027-01"), at("report", "ready", "2026-12"), at("report", "not_yet", "2027-01"), at("report", "button", "2026-12"), at("report", "button", null), at("paid", "button", null), at("repair", "button", null)];
   for (const [index, words] of ([[0, "1 月月報已完成"], [1, "2026 年 12 月月報已完成"], [2, "1 月月報尚未完成"], [3, "2026 年 12 月月報是否已完成，請登入查看"], [4, "請登入查看月報。"], [5, "各房繳款狀況"], [6, "報修進度"]] as const)) assert.ok(all[index].includes(words), words);
-  assert.ok(!all[2].includes("uri"), "nothing to open yet"); for (const one of [5, 6]) assert.match(all[one], /example\.invalid\/o"/); for (const one of all) assert.doesNotMatch(one, /元|\$|TWD|\{/);
+  assert.ok(!all[2].includes("uri"), "nothing to open yet"); for (const one of [5, 6]) assert.match(all[one], /example\.invalid\/o"/); for (const one of all) assert.doesNotMatch(one, /元|\$|TWD|\{[a-z]+\}/i);
 });
 test("PLT-60 owners: silence when the day is full, nothing may be said, no page can be opened, or the message isn't text", async () => {
   for (const [over, log] of [[{ ...said("ready"), mayRead: async () => false }, ["owner_group_not_read"]], [{ ...said("ready"), answer: async () => null }, []], [{ ...said("ready"), entry: async () => null }, ["owner_group_no_link"]]] as const) {
