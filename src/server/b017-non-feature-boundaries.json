@@ -647,8 +647,8 @@
   },
   "src/app/api/line/webhook/route.ts#POST": {
     "classification": "webhook",
-    "reason": "LINE Messaging webhook authenticated by channel signature; no member session. PLT-60 (2026-12-22): group events go to the staging-only helper, which reads and writes through service gateways that check the company flag, channel, lease and end date; the transport can only reply.",
-    "sha256": "c0105ec811cc0d81450b1f68174ae45a78517cbd99ac48082551e53c5567d96b"
+    "reason": "LINE Messaging webhook authenticated by channel signature; no member session. PLT-60 (2026-12-22): group events go to the staging-only helper, which reads and writes through service gateways that check the company flag, channel, lease and end date; the transport can only reply. PLT-62 (2026-12-26): one-to-one text goes to a second staging-only responder, which reads through one service gateway that checks the setting, the company flag and the verified connection; it saves nothing and can only reply.",
+    "sha256": "908cd7e47ca0a2725a913f7bae51540f57e9a4bc0a229d3078f55c74c466bda8"
   },
   "src/server/upload-recovery.ts#uploadRecoveryEnabled": {
     "reason": "Feature-flag admission read only (boolean b031_upload_recovery_on for the session org); no business data; every caller guards tickets.update before its first business query",
