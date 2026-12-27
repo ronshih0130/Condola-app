@@ -2205,12 +2205,14 @@ async function assertConfirmationAudit(client: Client, session: Session, payment
   }
 }
 
+type RecordPaymentInput = { leaseId: string; amountMajor: number; paidOn: string; last5: string; reference: string; requestId?: string; method?: RecordMethod; screenshotIntentId?: string;
+  proxyOwnerConfirmed?: boolean; proxyOwnerContactId?: string; proxyPayeeBankAccountId?: string;
+  /** MGT-226-AC2: the ids of the waiting reports the form showed. */ reportsShown?: unknown;
+  /** MGT-226-AC10: which confirmed reports the person said are another payment (recordedValue). */ recordedShown?: unknown };
+
 export async function recordPayment(
   session: Session,
-  input: { leaseId: string; amountMajor: number; paidOn: string; last5: string; reference: string; requestId?: string; method?: RecordMethod; screenshotIntentId?: string;
-    proxyOwnerConfirmed?: boolean; proxyOwnerContactId?: string; proxyPayeeBankAccountId?: string;
-    /** MGT-226-AC2: the ids of the waiting reports the form showed. */ reportsShown?: unknown;
-    /** MGT-226-AC10: which confirmed reports the person said are another payment (recordedValue). */ recordedShown?: unknown },
+  input: RecordPaymentInput,
 ) {
   session = await guardEffectiveSession(session, "pay.record");
   const amount = toMinor(input.amountMajor);
@@ -2289,126 +2291,131 @@ export async function recordPayment(
   }
 
   assertStaff(session, ["admin", "manager", "accountant"], "pay.record");
-  const result = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "pay.record", async () => {
-    await assertCustomAuthorityOn(client, session, "pay.record");
-    // MGT-200: before any payment or invoice row is locked, so that no report or closing misses this payment.
-    await lockOwnerMonths(client, session.orgId);
-    // MGT-226-AC2: before any lease, payment or invoice row, as every tenant report takes it.
-    await lockLeaseReports(client, session.orgId, input.leaseId);
-    await assertRecordMethodAllowed(client, session.orgId, method);
-    let lease = await one<{ property_id: string; currency: string }>(
-      client,
-      `SELECT property_id::text, currency FROM leases WHERE id = $1 AND org_id = $2`,
-      [input.leaseId, session.orgId],
-    );
-    // MGT-244: only an acknowledged owner transfer may omit the digits.
-    const ownerTransfer = proxy && method !== "cash";
-    if (ownerTransfer && input.last5 !== "" && input.last5 !== undefined
-      && (typeof input.last5 !== "string" || !/^\d{5}$/.test(input.last5))) throw new FlowError("errors.last5");
+  const result = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "pay.record",
+    () => recordStaffPaymentOn(client, session, input, { amount, method, proxy })), requireOrgScope(session));
+  if (!result.enabled) await svc(session.userId, async (client) => withEffectiveAuthority(client, session, "pay.record", async () => queueDemoNotice(client, input.leaseId, "payment_confirmed")));
+  scheduleLineSend("payment", result.paymentId, session);
+  return { paymentId:result.paymentId, status: "confirmed" as const, reportMonth:result.reportMonth, reportStart:result.reportMonth ? result.reportStart : null };
+}
+
+/** What recordPayment does for staff, inside the caller's transaction. The caller has checked the person and the amount. */
+async function recordStaffPaymentOn(client: Client, session: Session, input: RecordPaymentInput,
+  { amount, method, proxy }: { amount: number; method: RecordMethod | undefined; proxy: boolean }) {
+  await assertCustomAuthorityOn(client, session, "pay.record");
+  // MGT-200: before any payment or invoice row is locked, so that no report or closing misses this payment.
+  await lockOwnerMonths(client, session.orgId);
+  // MGT-226-AC2: before any lease, payment or invoice row, as every tenant report takes it.
+  await lockLeaseReports(client, session.orgId, input.leaseId);
+  await assertRecordMethodAllowed(client, session.orgId, method);
+  let lease = await one<{ property_id: string; currency: string }>(
+    client,
+    `SELECT property_id::text, currency FROM leases WHERE id = $1 AND org_id = $2`,
+    [input.leaseId, session.orgId],
+  );
+  // MGT-244: only an acknowledged owner transfer may omit the digits.
+  const ownerTransfer = proxy && method !== "cash";
+  if (ownerTransfer && input.last5 !== "" && input.last5 !== undefined
+    && (typeof input.last5 !== "string" || !/^\d{5}$/.test(input.last5))) throw new FlowError("errors.last5");
+  if (!ownerTransfer) assertRecordLast5(lease.currency, method, input.last5);
+  const enabled=await lockPaymentResultContext(client,session,input.leaseId);
+  if (enabled) {
+    lease=await one<{property_id:string;currency:string}>(client,`SELECT property_id::text,currency FROM leases WHERE id=$1 AND org_id=$2`,[input.leaseId,session.orgId]);
     if (!ownerTransfer) assertRecordLast5(lease.currency, method, input.last5);
-    const enabled=await lockPaymentResultContext(client,session,input.leaseId);
-    if (enabled) {
-      lease=await one<{property_id:string;currency:string}>(client,`SELECT property_id::text,currency FROM leases WHERE id=$1 AND org_id=$2`,[input.leaseId,session.orgId]);
-      if (!ownerTransfer) assertRecordLast5(lease.currency, method, input.last5);
-    } else if (proxy) throw new FlowError("errors.proxyCollectorChanged");
-    let digest:string | null=null;
-    if (enabled) {
-      if (!input.requestId || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(input.requestId)) throw new FlowError("errors.generic");
-      digest=sha256(stableStringify(recordDigestPayload(input,amount,lease.currency,method)));
-      const prior=await one<{id:string | null}>(client,`SELECT app.b010_payment_command_lookup($1,$2,$3,$4,$5,$6,$7,$8)::text AS id`,[session.orgId,session.liveOrgId,session.environment,session.sessionId,input.leaseId,session.role,input.requestId,digest]);
-      if (prior.id) {
-        const saved=await one<{month:string | null;start:string | null}>(client,`SELECT to_char(report_month,'YYYY-MM') AS month, ${reportStartSql("org_id", "property_id", "currency", "paid_on")} AS start FROM payments WHERE id=$1 AND org_id=$2`,[prior.id,session.orgId]);
-        return {paymentId:prior.id,enabled,reportMonth:saved.month,reportStart:saved.start};
-      }
+  } else if (proxy) throw new FlowError("errors.proxyCollectorChanged");
+  let digest:string | null=null;
+  if (enabled) {
+    if (!input.requestId || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(input.requestId)) throw new FlowError("errors.generic");
+    digest=sha256(stableStringify(recordDigestPayload(input,amount,lease.currency,method)));
+    const prior=await one<{id:string | null}>(client,`SELECT app.b010_payment_command_lookup($1,$2,$3,$4,$5,$6,$7,$8)::text AS id`,[session.orgId,session.liveOrgId,session.environment,session.sessionId,input.leaseId,session.role,input.requestId,digest]);
+    if (prior.id) {
+      const saved=await one<{month:string | null;start:string | null}>(client,`SELECT to_char(report_month,'YYYY-MM') AS month, ${reportStartSql("org_id", "property_id", "currency", "paid_on")} AS start FROM payments WHERE id=$1 AND org_id=$2`,[prior.id,session.orgId]);
+      return {paymentId:prior.id,enabled,reportMonth:saved.month,reportStart:saved.start};
     }
-    // MGT-244-AC7: check the dialog under the B-010 lease lock, after replay and before asking about reports.
-    if (proxy) {
-      const owner = await maybe<{ owner_contact_id: string; payee_bank_account_id: string }>(client,
-        "SELECT owner_contact_id,payee_bank_account_id FROM app.b074_record_owner($1,$2)", [session.orgId, input.leaseId]);
-      if (!owner || owner.owner_contact_id !== input.proxyOwnerContactId || owner.payee_bank_account_id !== input.proxyPayeeBankAccountId) {
-        throw new FlowError("errors.proxyCollectorChanged");
-      }
+  }
+  // MGT-244-AC7: check the dialog under the B-010 lease lock, after replay and before asking about reports.
+  if (proxy) {
+    const owner = await maybe<{ owner_contact_id: string; payee_bank_account_id: string }>(client,
+      "SELECT owner_contact_id,payee_bank_account_id FROM app.b074_record_owner($1,$2)", [session.orgId, input.leaseId]);
+    if (!owner || owner.owner_contact_id !== input.proxyOwnerContactId || owner.payee_bank_account_id !== input.proxyPayeeBankAccountId) {
+      throw new FlowError("errors.proxyCollectorChanged");
     }
-    // MGT-226-AC2: after the lookup above, so that a retry of a save that succeeded is still answered with that payment.
-    await assertReportsShown(client, session.orgId, input.leaseId, input.reportsShown);
-    const newPaymentId=randomUUID();
-    const center=await beginPaymentCenter(client,session,{leaseId:input.leaseId,paymentId:newPaymentId,action:"record"});
-    const invoices = await lockAllocationInvoices(client,session.orgId,input.leaseId);
-    if (enabled && !await lockPaymentResultContext(client,session,input.leaseId)) throw new FlowError("errors.generic");
-    if (!proxy && !(await one<{ ok: boolean }>(client, "SELECT app.b074_can_record_money($1,$2) AS ok", [session.orgId, input.leaseId])).ok) throw new FlowError("errors.proxyOwnerConfirmRequired");
-    // MGT-226-AC10: a report of the same money may already be confirmed.
-    await assertOtherPayment(client, session.orgId, { leaseId: input.leaseId, currency: lease.currency, amount_minor: String(amount), paidOn: input.paidOn }, invoices, input.recordedShown);
-    const balance = invoices.reduce((sum, invoice) => sum + Number(invoice.balance_minor), 0);
-    if (amount > balance) throw new FlowError("errors.amountTooHigh");
-    const party = await one<{ contact_id: string }>(
-      client,
-      `SELECT contact_id FROM lease_parties WHERE lease_id = $1 AND role = 'primary' LIMIT 1`,
-      [input.leaseId],
-    );
-    const payment = await one<{
-      id: string;
-      org_id: string;
-      property_id: string;
-      lease_id: string;
-      currency: string;
-      amount_minor: string;
-      payer_contact_id: string | null;
-      report_month: string | null;
-      report_start: string | null;
-    }>(
-      client,
-      `INSERT INTO payments (
+  }
+  // MGT-226-AC2: after the lookup above, so that a retry of a save that succeeded is still answered with that payment.
+  await assertReportsShown(client, session.orgId, input.leaseId, input.reportsShown);
+  const newPaymentId=randomUUID();
+  const center=await beginPaymentCenter(client,session,{leaseId:input.leaseId,paymentId:newPaymentId,action:"record"});
+  const invoices = await lockAllocationInvoices(client,session.orgId,input.leaseId);
+  if (enabled && !await lockPaymentResultContext(client,session,input.leaseId)) throw new FlowError("errors.generic");
+  if (!proxy && !(await one<{ ok: boolean }>(client, "SELECT app.b074_can_record_money($1,$2) AS ok", [session.orgId, input.leaseId])).ok) throw new FlowError("errors.proxyOwnerConfirmRequired");
+  // MGT-226-AC10: a report of the same money may already be confirmed.
+  await assertOtherPayment(client, session.orgId, { leaseId: input.leaseId, currency: lease.currency, amount_minor: String(amount), paidOn: input.paidOn }, invoices, input.recordedShown);
+  const balance = invoices.reduce((sum, invoice) => sum + Number(invoice.balance_minor), 0);
+  if (amount > balance) throw new FlowError("errors.amountTooHigh");
+  const party = await one<{ contact_id: string }>(
+    client,
+    `SELECT contact_id FROM lease_parties WHERE lease_id = $1 AND role = 'primary' LIMIT 1`,
+    [input.leaseId],
+  );
+  const payment = await one<{
+    id: string;
+    org_id: string;
+    property_id: string;
+    lease_id: string;
+    currency: string;
+    amount_minor: string;
+    payer_contact_id: string | null;
+    report_month: string | null;
+    report_start: string | null;
+  }>(
+    client,
+    `INSERT INTO payments (
          id, org_id, property_id, lease_id, payer_contact_id, currency, amount_minor, paid_on, method,
          payer_account_last5, reference, status, source, submitted_by, confirmed_by, confirmed_at, report_month
        ) VALUES (
          $12,$1,$2,$3,$4,$5,$6,$7,$8::payment_method,$9,$10,'confirmed','manager_entry',$11,$11,now(),${paymentReportMonthSql("$1::uuid", "$2::uuid", "$5::bpchar", "$7::date")}
        ) RETURNING id, org_id::text, property_id::text, lease_id::text, currency, amount_minor::text, payer_contact_id::text, to_char(report_month, 'YYYY-MM') AS report_month, ${reportStartSql("org_id", "property_id", "currency", "paid_on")} AS report_start`,
-      [
-        session.orgId,
-        lease.property_id,
-        input.leaseId,
-        party.contact_id,
-        lease.currency,
-        amount,
-        input.paidOn,
-        resolveRecordMethod(lease.currency, method),
-        input.last5 || null,
-        input.reference || null,
-        session.userId,
-        newPaymentId,
-      ],
-    );
-    await assertPaidOn(client, session.orgId, input.paidOn);
-    let decision: ReturnType<typeof decideConfirmation> | undefined;
-    if (proxy) {
-      const collector = await maybe<{ collector: string; owner_contact_id: string | null }>(client,
-        "SELECT collector,owner_contact_id FROM app.b010_payment_collector($1)", [payment.id]);
-      if (collector?.collector !== "owner" || !collector.owner_contact_id || collector.owner_contact_id !== input.proxyOwnerContactId) {
-        throw new FlowError("errors.proxyCollectorChanged");
-      }
-      decision = decideConfirmation({ newEntry: true, collector: collector.collector, ownerContactId: collector.owner_contact_id,
-        actor: { kind: "staff", role: session.role, userId: session.userId }, proxyOwnerConfirmed: proxy });
-      if (!decision.ok) throw new FlowError("errors.forbidden");
-    } else if (enabled) {
-      const collector = await maybe<{collector:string}>(client,`SELECT collector FROM app.b010_payment_collector($1)`,[payment.id]);
-      if (!collector || collector.collector !== "management") throw new FlowError("errors.proxyOwnerConfirmRequired");
+    [
+      session.orgId,
+      lease.property_id,
+      input.leaseId,
+      party.contact_id,
+      lease.currency,
+      amount,
+      input.paidOn,
+      resolveRecordMethod(lease.currency, method),
+      input.last5 || null,
+      input.reference || null,
+      session.userId,
+      newPaymentId,
+    ],
+  );
+  await assertPaidOn(client, session.orgId, input.paidOn);
+  let decision: ReturnType<typeof decideConfirmation> | undefined;
+  if (proxy) {
+    const collector = await maybe<{ collector: string; owner_contact_id: string | null }>(client,
+      "SELECT collector,owner_contact_id FROM app.b010_payment_collector($1)", [payment.id]);
+    if (collector?.collector !== "owner" || !collector.owner_contact_id || collector.owner_contact_id !== input.proxyOwnerContactId) {
+      throw new FlowError("errors.proxyCollectorChanged");
     }
-    await allocateAndLedger(client, payment, session.userId, invoices, session.role ?? session.kind);
-    if (decision?.ok) {
-      await client.query("SELECT app.b010_record_confirmation($1,true,'staff_ui')", [payment.id]);
-      await assertConfirmationAudit(client, session, payment.id, decision);
-    }
-    const source=enabled ? await emitPaymentResult(client,payment.id,"payment_confirmed") : null;
-    await finalizePaymentCenter(client,center,source);
-    await producePaymentResultEvent(client,session,payment.id);
-    if (enabled) {
-      await client.query(`SELECT app.b010_payment_command_store($1,$2,$3,$4)`,[session.orgId,input.requestId,digest,payment.id]);
-    }
-    return {paymentId:payment.id,enabled,reportMonth:payment.report_month,reportStart:payment.report_start};
-  }), requireOrgScope(session));
-  if (!result.enabled) await svc(session.userId, async (client) => withEffectiveAuthority(client, session, "pay.record", async () => queueDemoNotice(client, input.leaseId, "payment_confirmed")));
-  scheduleLineSend("payment", result.paymentId, session);
-  return { paymentId:result.paymentId, status: "confirmed" as const, reportMonth:result.reportMonth, reportStart:result.reportMonth ? result.reportStart : null };
+    decision = decideConfirmation({ newEntry: true, collector: collector.collector, ownerContactId: collector.owner_contact_id,
+      actor: { kind: "staff", role: session.role, userId: session.userId }, proxyOwnerConfirmed: proxy });
+    if (!decision.ok) throw new FlowError("errors.forbidden");
+  } else if (enabled) {
+    const collector = await maybe<{collector:string}>(client,`SELECT collector FROM app.b010_payment_collector($1)`,[payment.id]);
+    if (!collector || collector.collector !== "management") throw new FlowError("errors.proxyOwnerConfirmRequired");
+  }
+  await allocateAndLedger(client, payment, session.userId, invoices, session.role ?? session.kind);
+  if (decision?.ok) {
+    await client.query("SELECT app.b010_record_confirmation($1,true,'staff_ui')", [payment.id]);
+    await assertConfirmationAudit(client, session, payment.id, decision);
+  }
+  const source=enabled ? await emitPaymentResult(client,payment.id,"payment_confirmed") : null;
+  await finalizePaymentCenter(client,center,source);
+  await producePaymentResultEvent(client,session,payment.id);
+  if (enabled) {
+    await client.query(`SELECT app.b010_payment_command_store($1,$2,$3,$4)`,[session.orgId,input.requestId,digest,payment.id]);
+  }
+  return {paymentId:payment.id,enabled,reportMonth:payment.report_month,reportStart:payment.report_start};
 }
 
 /** B-117 (TEN-53-AC8): statuses a tenant change leaves behind; staff writers refuse them with the approved race line. */
