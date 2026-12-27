@@ -654,7 +654,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] header.top .seg a:not(.on) {
 .b4.b4.b4.b4 .b4-money-panel .v3-ops-drawer { gap:18px; width:min(420px,100%); padding:22px 24px 28px; background:var(--c-surface); box-shadow:var(--shadow-panel); }
 .b4.b4.b4.b4 .b4-money-panel .v3-ops-drawer h2 { font-size:1.3125rem; line-height:1.4; font-weight:700; }
 .b4.b4.b4.b4 .b4-money-panel .v3-ops-drawer .v3-ops-note { color:var(--c-text-2); }
-.b4.b4.b4.b4 .b4-money-panel .v3-ops-drawer .v3-proxy-note { padding:14px; border-radius:var(--r-md); background:var(--c-surface-2); color:var(--c-text); }
+.b4.b4.b4.b4 .b4-money-panel .v3-ops-drawer :is(.v3-proxy-note,.v3-deposit-note) { padding:14px; border-radius:var(--r-md); background:var(--c-surface-2); color:var(--c-text); }
 .b4.b4.b4.b4 .b4-money-panel .v3-ops-drawer > p[role="alert"]:not(.v3-ops-fail) { padding:14px; border-radius:var(--r-md); background:var(--c-warning-soft); }
 .b4.b4.b4.b4 .b4-money-panel .v3-ops-drawer .v3-ops-kv { grid-template-columns:max-content minmax(0,1fr); gap:0; border-top:1px solid var(--c-border); }
 .b4.b4.b4.b4 .b4-money-panel .v3-ops-drawer .v3-ops-kv > :is(dt,dd) { padding:10px 0; border-bottom:1px solid var(--c-border); font-weight:400; }

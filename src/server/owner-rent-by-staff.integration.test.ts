@@ -5,13 +5,15 @@ import test from "node:test";
 import { Client } from "pg";
 import { stableStringify } from "@/idempotency";
 import { proxyMoneyAudit } from "./b010-f1-audit";
+import { brandPayConfirm } from "./b057-pay-confirm";
+import { depositShownValue, ownerDepositPart } from "../lib/owner-deposit-part";
 import { receiptAction } from "./b011-receipts";
 import { ownerPaymentRecords } from "./b062-owner-payments";
 import { decisionSession, selectOwnerAccount, setOwnerPaymentFlags } from "./b062-owner-payments.test.fixture";
 import { recordMoneyChoices } from "./b074-record-money";
 import { decideBankMatch, importBankFile } from "./bank-matching";
 import { tx } from "./db";
-import { approveMatch, dbCodeOf, generateStatement, recordPayment, reversePayment } from "./domain";
+import { approveMatch, confirmPayment, dbCodeOf, generateStatement, recordPayment, reversePayment } from "./domain";
 import { FlowError } from "./errors";
 import { bill, insert, report, settledHome, type Home } from "./fixtures/settled-owner";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
@@ -421,3 +423,108 @@ for (const reason of ["issued", "closed"]) {
     await directRent(x, "2026-02");
   });
 }
+
+// MGT-120 with MGT-244's sentences: staff confirm what a tenant reported to the owner. The real writer decides what is true.
+const reported = (x: Home, amount: number, source = "tenant_portal") => insert(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source)
+  VALUES($1,$2,$3,$4,'TWD',$5,$6,'bank_transfer','54321','submitted',$7)`, [org, x.property, x.lease, x.tenant, amount * 100, paidOn, source]);
+async function dialog(id: string, actor = manager) {
+  const panel = await brandPayConfirm(actor, id);
+  assert.ok(panel.state === "ready");
+  return panel;
+}
+/** What the open dialog sends. */
+const confirmFor = async (x: Home, id: string, shown?: string) => confirmPayment(manager, id, { confirmPanel: true, proxyOwnerConfirmed: true, proxyOwnerContactId: x.owner,
+  depositShown: shown ?? depositShownValue((await dialog(id)).proxyDeposit) });
+const entries = async (x: Fixture) => (await q(`SELECT deposit_custodian,amount_minor::int AS amount FROM app.deposit_receipts
+  WHERE lease_id=$1 AND source_invoice_id=$2 AND event_type='receipt'`, [x.lease, x.invoice])).rows;
+
+for (const keeper of ["owner", "company"] as const) {
+  test(`MGT-120: the dialog for a tenant's report names ${keeper} as holder, and that is what confirming records`, async () => {
+    const x = await home(keeper), id = await reported(x, 60000);
+    for (const actor of [manager, accountant, admin]) {
+      const panel = await dialog(id, actor);
+      assert.equal(panel.proxyOwnerContactId, x.owner);
+      assert.deepEqual(panel.proxyDeposit, { amountMinor: 4000000, paysBill: true, custodian: keeper, byHand: false });
+    }
+    assert.deepEqual(await entries(x), []);
+    await confirmFor(x, id);
+    await balance(x.invoice, "paid", 0);
+    assert.deepEqual(await entries(x), [{ deposit_custodian: keeper, amount: 4000000 }]);
+    assert.equal((await dialog(id)).proxyDeposit, undefined, "nothing is said about it any more");
+  });
+}
+
+test("MGT-120: a lease that already has a deposit entry is told so, and confirming writes none", async () => {
+  const x = await home("company");
+  assert.equal((await receiptAction(admin, async () => ({ action: "record", form: { requestId: randomUUID(), leaseId: x.lease, amountMinor: "1000000", receivedOn: paidOn } }))).status, "saved");
+  const id = await reported(x, 60000);
+  assert.deepEqual((await dialog(id)).proxyDeposit, { amountMinor: 4000000, paysBill: true, custodian: "company", byHand: true });
+  await confirmFor(x, id);
+  await balance(x.invoice, "paid", 0);
+  assert.deepEqual(await entries(x), []);
+});
+
+test("MGT-120: the dialog and 「記錄收到的錢」 give one answer for one bill", async () => {
+  const same = async (x: Home, amount: number, expected: number | null) => {
+    const { direct } = await list(x);
+    assert.ok(direct);
+    const form = ownerDepositPart(direct, amount * 100), panel = await dialog(await reported(x, amount));
+    assert.equal(panel.proxyOwnerContactId, x.owner);
+    assert.deepEqual(panel.proxyDeposit ?? null, form);
+    assert.equal(form?.amountMinor ?? null, expected);
+  };
+  const whole = await home("company");
+  await same(whole, 60000, 4000000); await same(whole, 20000, null); await same(whole, 45000, 2500000);
+  const part = await home("owner");
+  await recordPayment(admin, acknowledge(part, 5000));
+  await same(part, 55000, 4000000); await same(part, 15000, null);
+  await same(await home(null), 60000, null);
+  await same(await home(), 20000, null);
+});
+
+test("MGT-120: no holder set: the dialog says nothing, and confirming is refused as before", async () => {
+  const x = await home(null), id = await reported(x, 60000);
+  const panel = await dialog(id);
+  assert.equal(panel.proxyOwnerContactId, x.owner); assert.equal(panel.proxyDeposit, undefined);
+  await assert.rejects(confirmFor(x, id), refused("errors.firstBillCustodianMissing"));
+  await balance(x.invoice, "open", 6000000);
+});
+
+test("MGT-120: rent to the company's account: the ordinary dialog, without a word about the holder", async () => {
+  const x = await home("company"); await company(x);
+  const panel = await dialog(await reported(x, 60000));
+  assert.equal(panel.proxyOwner, undefined); assert.equal(panel.proxyDeposit, undefined);
+});
+
+test("MGT-120-AC12: a report that pays a part: no entry yet, and the whole deposit is recorded once the bill is paid", async () => {
+  const x = await home("company"), first = await reported(x, 30000);
+  assert.deepEqual((await dialog(first)).proxyDeposit, { amountMinor: 1000000, paysBill: false, custodian: "company", byHand: false });
+  await confirmFor(x, first);
+  await balance(x.invoice, "partially_paid", 3000000);
+  assert.deepEqual(await entries(x), []);
+  const rest = await reported(x, 30000);
+  assert.deepEqual((await dialog(rest)).proxyDeposit, { amountMinor: 3000000, paysBill: true, custodian: "company", byHand: false });
+  await confirmFor(x, rest);
+  await balance(x.invoice, "paid", 0);
+  assert.deepEqual(await entries(x), [{ deposit_custodian: "company", amount: 4000000 }]);
+});
+
+test("MGT-120-AC13: another holder or an entry made while the dialog was open: nothing is saved until staff have read the new words", async () => {
+  const keep = (x: Home, custodian: string) => q("INSERT INTO app.b135_property_custodian_versions(org_id,property_id,custodian,recorded_by,request_id) VALUES($1,$2,$3,$4,$5)", [org, x.property, custodian, admin.userId, randomUUID()]);
+  for (const [from, change] of [["company", (x: Home) => keep(x, "owner")], [null, (x: Home) => keep(x, "company")],
+    ["company", (x: Home) => receiptAction(admin, async () => ({ action: "record", form: { requestId: randomUUID(), leaseId: x.lease, amountMinor: "1000000", receivedOn: paidOn } }))]] as const) {
+    const x = await home(from), id = await reported(x, 60000), shown = depositShownValue((await dialog(id)).proxyDeposit);
+    await change(x);
+    assert.notEqual(depositShownValue((await dialog(id)).proxyDeposit), shown);
+    await assert.rejects(confirmFor(x, id, shown), refused("errors.paymentPlanChanged"));
+    await balance(x.invoice, "open", 6000000); assert.deepEqual(await entries(x), []); assert.deepEqual(await attribution(id), []);
+    await confirmFor(x, id);
+    await balance(x.invoice, "paid", 0);
+  }
+});
+
+test("MGT-120-AC13: a page from before this release sends nothing about the deposit and saves as it did", async () => {
+  const x = await home("owner"), id = await reported(x, 60000);
+  await confirmPayment(manager, id, { confirmPanel: true, proxyOwnerConfirmed: true, proxyOwnerContactId: x.owner });
+  assert.deepEqual(await entries(x), [{ deposit_custodian: "owner", amount: 4000000 }]);
+});
