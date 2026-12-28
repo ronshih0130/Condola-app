@@ -11,16 +11,6 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
   AND NOT app.owner_group_ended_by(g.line_channel_id,g.group_hash,g.org_id,o.id)
  GROUP BY o.id
 $$;
-CREATE OR REPLACE FUNCTION app.owner_group_homes(p_group uuid) RETURNS TABLE(property_id uuid,fresh boolean)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- SELECT po.property_id,bool_or(l.fresh) FROM app.owner_groups g JOIN public.organizations o ON o.id=g.org_id CROSS JOIN LATERAL (SELECT (now() AT TIME ZONE o.timezone)::date AS day) t
-  CROSS JOIN LATERAL app.owner_group_linked(g.id) l
-  JOIN public.property_owners po ON po.org_id=g.org_id AND po.owner_contact_id=l.contact_id AND po.effective_from<=t.day AND (po.effective_to IS NULL OR po.effective_to>t.day)
-  JOIN public.properties p ON p.org_id=po.org_id AND p.id=po.property_id AND p.archived_at IS NULL
- WHERE g.id=p_group AND NOT EXISTS (SELECT 1 FROM public.property_owners x WHERE x.org_id=g.org_id AND x.property_id=po.property_id
-   AND x.effective_from<=t.day AND (x.effective_to IS NULL OR x.effective_to>t.day) AND app.owner_group_ended_by(g.line_channel_id,g.group_hash,g.org_id,x.owner_contact_id))
- GROUP BY po.property_id
-$$;
 CREATE OR REPLACE FUNCTION app.owner_group_own() RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE uid uuid:=auth.uid(); v_org uuid:=nullif(current_setting('app.active_org_id',true),'')::uuid;
@@ -98,6 +88,8 @@ DROP FUNCTION app.owner_group_addable(uuid),
  app.owner_group_hand_add(uuid,uuid,uuid,boolean),
  app.owner_group_hand_log(uuid,uuid,text,uuid),
  app.owner_group_hand_seen(uuid,uuid),
- app.owner_group_hand_off(uuid,uuid);
+ app.owner_group_hand_maybe(uuid,text),
+ app.owner_group_hand_off(uuid,uuid),
+ app.owner_group_own_end(uuid,uuid);
 DROP TABLE app.owner_group_hand;
 COMMIT;
