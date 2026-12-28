@@ -79,7 +79,7 @@ for (const width of [390, 1280]) {
         expect(rows[2].at(-1)).toContain("起租日");
         expect(rows[2].at(-1)).toContain("到期日");
       } else { expect(rows[0]).not.toContain("原始列號"); }
-      await page.screenshot({ path: `../work/B006/diagnostics-${enabled}-${width}.png`, fullPage: true });
+      await page.screenshot({ caret: "initial", path: `../work/B006/diagnostics-${enabled}-${width}.png`, fullPage: true });
       expect(errors).toEqual([]);
     });
   }

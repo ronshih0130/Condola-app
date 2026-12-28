@@ -52,7 +52,7 @@ for (const width of [390, 1280]) {
     await expect(page.getByTestId("tryout-task-property")).toHaveAttribute("data-complete", "true");
     await expect(page.getByTestId("tryout-task-lease")).toHaveAttribute("data-complete", "false");
     mkdirSync("../work/B005", { recursive: true });
-    await page.screenshot({ path: `../work/B005/resume-${width}.png`, fullPage: true });
+    await page.screenshot({ caret: "initial", path: `../work/B005/resume-${width}.png`, fullPage: true });
     expect(errors).toEqual([]);
   });
 }

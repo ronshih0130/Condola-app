@@ -173,8 +173,9 @@ test("lock_line_owner: versioned length-delimited key with seed 41 is stable, di
       assert.equal(pinned.f, pinned.k, "key function matches the pinned v1 formula");
       keys.push(pinned.k);
     }
+    // Sorted here and not by the database: where its language rules skip the minus sign, the same numbers come in another order.
     const held = (await db.query(`SELECT ((classid::bigint<<32)|objid::bigint)::text k FROM pg_locks
-      WHERE locktype='advisory' AND objsubid=1 AND pid=$1 ORDER BY 1`, [(c1 as Client & { processID: number }).processID])).rows.map(r => r.k);
+      WHERE locktype='advisory' AND objsubid=1 AND pid=$1`, [(c1 as Client & { processID: number }).processID])).rows.map(r => r.k).sort();
     assert.deepEqual(held, [...keys].sort(), "one advisory lock per provider/hash, at the pinned v1 key");
     assert.equal(new Set(keys).size, pairs.length, "distinct per provider/hash");
     for (const key of keys) assert.equal((await c2.query("SELECT pg_try_advisory_xact_lock($1::bigint) got", [key])).rows[0].got, false);

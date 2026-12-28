@@ -113,10 +113,14 @@ async function reads(p: Person, wanted: { payment: string; kind: string; amount:
 const FLAGS = ["notification_center_v2", "brand_v2", "brand_v3", "tenant_payment_history", "handoff_notifications_v3", "notification_events_v2"];
 test.before(async () => {
   clone = await cloneTestDatabase(); db = new Client({ connectionString: process.env.DATABASE_URL }); await db.connect();
+  // Before the first row: statistics the database takes by itself in between change its plans, and with them the rows the last test counts.
+  for (const { t } of await q<{ t: string }>("SELECT c.oid::regclass::text t FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind='r' AND n.nspname IN ('app','public')")) await q(`ALTER TABLE ${t} SET (autovacuum_enabled=false)`);
   const demo = process.env.DEMO_MODE, key = process.env.ID_DOC_ENCRYPTION_KEY; delete process.env.BRAND_V2;
   try { process.env.DEMO_MODE = "true"; process.env.ID_DOC_ENCRYPTION_KEY = randomBytes(32).toString("hex"); await resetAndSeed(); } finally {
     if (demo === undefined) delete process.env.DEMO_MODE; else process.env.DEMO_MODE = demo; if (key === undefined) delete process.env.ID_DOC_ENCRYPTION_KEY; else process.env.ID_DOC_ENCRYPTION_KEY = key;
   }
+  // Taken while the company has almost no payments: with these, a careless question goes through all of the company's payments.
+  await q("ANALYZE");
   for (const key2 of FLAGS) {
     await q("INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text,$3::text))) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [key2, ORG_ID, ORG2_ID]);
     await q("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true),plan_tier='beta' WHERE id=ANY($1::uuid[])", [[ORG_ID, ORG2_ID], key2]);

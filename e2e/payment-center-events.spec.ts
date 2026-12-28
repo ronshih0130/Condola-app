@@ -41,7 +41,7 @@ for(const width of [390,1280]) test(`actual payer payment center at ${width}px`,
   expect((await page.content()).includes("B010-private-payment-marker")).toBe(false);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1)).toBe(true);
   phase="tenant mark";const first=recipients[0];const row=page.getByTestId("notification-item").filter({hasText:"付款紀錄已確認"});await row.getByTestId("notification-mark").click();await expect(row.getByTestId("notification-read-state")).toHaveText("已讀");await page.reload();
   const read=(await c.query(`SELECT rd.recipient_id::text FROM app.b028_center_reads rd JOIN app.b028_center_recipients r ON r.org_id=rd.org_id AND r.id=rd.recipient_id WHERE rd.org_id=$1 AND r.principal_user_id=$2 AND rd.recipient_id=ANY($3::uuid[])`,[ORG_ID,USERS.tenant,recipients.map(x=>x.id)])).rows;expect(read.length===1 && read[0].recipient_id===first.id).toBe(true);
-  await page.screenshot({path:info.outputPath(`actual-payer-${width}.png`),fullPage:true});
+  await page.screenshot({caret:"initial",path:info.outputPath(`actual-payer-${width}.png`),fullPage:true});
   phase="other tenant isolation";await signIn(page,ACCOUNTS.tenant2);await page.goto("/t/notifications");for(const recipient of recipients)expect((await page.content()).includes(recipient.id)).toBe(false);
   expect((await c.query(`SELECT 1 FROM app.b010_source_events WHERE payment_id IN ($1,$2)`,[confirmed,rejected])).rowCount).toBe(0);expect(errors).toEqual([]);
  }catch{primary=phase;}

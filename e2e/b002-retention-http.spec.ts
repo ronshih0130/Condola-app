@@ -4,8 +4,9 @@ import { expect, request as playwrightRequest, test, type APIRequestContext, typ
 import { Client } from "pg";
 import { ORG_ID, USERS } from "../src/server/ids";
 import { acceptUploadBytes, decryptBytes, ENCRYPTION_KEY_REF, signPhotoToken } from "../src/server/id-crypto";
-import { storeIdPhoto } from "../src/server/id-docs";
+import { acknowledgeIdUpload, storeIdPhoto } from "../src/server/id-docs";
 import { embedIdWatermarkMark } from "../src/lib/jpeg-size";
+import { ID_NOTICE_SHA256 } from "../src/lib/id-notice";
 import { SAMPLE_JPEG_BASE64 } from "../src/lib/idv";
 import type { Session } from "../src/server/types";
 import { disposableDbUrl } from "../src/server/test-disposable-db";
@@ -244,6 +245,8 @@ test("private photo lifecycle and OFF/dry-run scheduler are non-destructive", as
     const prepared = acceptUploadBytes(marked, "image/jpeg");
     if (!prepared) throw new Error("B002 sample image invalid");
     const tenantSession: Session = { userId: tenant, sessionId: randomUUID(), email: "synthetic@example.invalid", name: "Synthetic tenant", kind: "tenant", role: null, orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: pending.lease };
+    // Without the accepted notice the app takes no photo.
+    await acknowledgeIdUpload(tenantSession, { leaseId: pending.lease, consent: true, noticeSha: ID_NOTICE_SHA256 });
     await storeIdPhoto(tenantSession, { leaseId: pending.lease, slot: "front", mime: "image/jpeg", bytes: marked });
     const staged = await db(async client => {
       const result = await client.query<{ document_id: string; ciphertext: Buffer; sha256: string; plain_size: string }>(`SELECT document_id::text,ciphertext,sha256,plain_size::text FROM id_upload_slots WHERE user_id=$1 AND lease_id=$2 AND slot='front'`, [tenant, pending.lease]);
@@ -294,7 +297,7 @@ test("private photo lifecycle and OFF/dry-run scheduler are non-destructive", as
       await page.goto("/m/settings");
       await expect(page.getByTestId("idv-retain-days")).toContainText("90");
       await expect(page.locator('input[name="id_doc_retention_days"]')).toHaveCount(0);
-      await page.screenshot({ path: info.outputPath(`settings-${width}.png`), fullPage: true });
+      await page.screenshot({ caret: "initial", path: info.outputPath(`settings-${width}.png`), fullPage: true });
       expect(await page.evaluate(() => window.document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     }
     await signIn(page, ACCOUNTS.manager);

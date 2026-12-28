@@ -86,7 +86,7 @@ for (const width of [390,1280]) test(`manual bank reconciliation at ${width}px`,
         window.scrollTo(0,0);
         requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()));
       }));
-      await page.screenshot({path:info.outputPath(`bank-basis-${locale}-${width}.png`),fullPage:true});
+      await page.screenshot({caret:"initial",path:info.outputPath(`bank-basis-${locale}-${width}.png`),fullPage:true});
     }
     phase="reject";
     const suggestion=line.locator("form").filter({hasText:"配對建議"}); await suggestion.locator('select[name="reason"]').selectOption("wrong_payment"); await suggestion.getByRole("button",{name:"拒絕建議"}).click();

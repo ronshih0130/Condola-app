@@ -3,6 +3,7 @@ import { Client } from "pg";
 import { ORG_ID, USERS } from "../src/server/ids";
 import { disposableDbUrl } from "../src/server/test-disposable-db";
 import { ACCOUNTS, signIn } from "./session";
+import { failedLine } from "./failed-line";
 
 const origin = "http://127.0.0.1:43135";
 const databaseUrl = disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE).href;
@@ -74,7 +75,7 @@ async function restore(saved: Awaited<ReturnType<typeof capture>>) {
     } catch (error) { try { await c.query("ROLLBACK"); } catch { /* retain failure */ } throw error; }
   });
 }
-function safeFailure(phase: string, error: unknown) { return `${phase}${error instanceof SafeDbError && error.sqlstate ? ` (${error.sqlstate})` : ""}`; }
+function safeFailure(phase: string, error: unknown) { return `${phase}${error instanceof SafeDbError && error.sqlstate ? ` (${error.sqlstate})` : ""}${failedLine(error, __filename)}`; }
 const pdf = (name: string, text: string) => ({ name, mimeType: "application/pdf", buffer: Buffer.from(`%PDF-1.4\n${text}\n%%EOF\n`) });
 
 test("paper history follows the selected live or sandbox organization", async ({ page }, testInfo) => {
@@ -138,7 +139,7 @@ test("paper history follows the selected live or sandbox organization", async ({
     expect(sandboxPdf.headers()["cache-control"]).toBe("private, no-store");expect((await sandboxPdf.body()).includes(Buffer.from("SANDBOX-CURRENT"))).toBe(true);
     expect((await local(page.request, liveUrl)).status()).toBe(404);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
-    await page.screenshot({path:testInfo.outputPath("sandbox-paper-history.png"),fullPage:true});
+    await page.screenshot({caret:"initial",path:testInfo.outputPath("sandbox-paper-history.png"),fullPage:true});
 
     await page.goto("/api/env?set=live&next=/m");
     await db(client=>client.query(`UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object('paper_lease_versions',id=$2::uuid) WHERE id=ANY($1::uuid[])`,[[ORG_ID,sandboxId],ORG_ID]));
@@ -148,7 +149,7 @@ test("paper history follows the selected live or sandbox organization", async ({
     expect((await local(page.request, sandboxUrl)).status()).toBe(404);
     expect((await local(page.request, liveUrl)).status()).toBe(200);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
-    await page.screenshot({path:testInfo.outputPath("live-paper-history.png"),fullPage:true});
+    await page.screenshot({caret:"initial",path:testInfo.outputPath("live-paper-history.png"),fullPage:true});
     expect(errors).toEqual([]);
   } catch (error) { primary = safeFailure("paper history", error); }
   let restoration: string | undefined;
@@ -211,7 +212,7 @@ test("paper replacement and private tenant delivery", async ({ page }, testInfo)
     year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(metadata.uploaded_at);
   await expect(currentRow.locator("time")).toHaveAttribute("datetime", metadata.uploaded_at.toISOString());
   await expect(currentRow.locator("time")).toHaveText(`${display} (${metadata.timezone})`);
-  await page.screenshot({ path: testInfo.outputPath("manager-paper-history.png"), fullPage: true });
+  await page.screenshot({ caret: "initial", path: testInfo.outputPath("manager-paper-history.png"), fullPage: true });
   const url = `/t/lease/signed/${current.id}`;
   const count = () => db(async (client) => Number((await client.query(`SELECT count(*) FROM audit_log WHERE event_type='signed_pdf_downloaded' AND row_id=$1`, [current.id])).rows[0].count));
   const initial = await count();
@@ -244,7 +245,7 @@ test("paper replacement and private tenant delivery", async ({ page }, testInfo)
   await page.goto("/t/lease");
   await expect(page.getByText("目前版本")).toBeVisible();
   await expect(page.getByText("歷史版本")).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath("tenant-paper-history.png"), fullPage: true });
+  await page.screenshot({ caret: "initial", path: testInfo.outputPath("tenant-paper-history.png"), fullPage: true });
   const success = await local(page.request, url);
   expect(success.status()).toBe(200);
   expect(success.headers()["cache-control"]).toBe("private, no-store");
