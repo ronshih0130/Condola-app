@@ -168,6 +168,6 @@ test("PLT-60 members: the undo takes everything away, a group in use goes on, an
   // What came later goes first and comes back last.
   await heard(g, a.line); await said(g, a.line); await db.query(readFileSync(`scripts/rollback/${STATES}.sql`, "utf8")); await db.query(readFileSync(`scripts/rollback/${NAME}.sql`, "utf8"));
   for (const [file, name] of [["20270101000020_staff_line", "owner_group_heard"], ["20261231235985_owner_groups", "owner_group_may_read"], ["20261231235985_owner_groups", "owner_group_finish"], ["20261231235985_owner_groups", "owner_group_list"]] as const) assert.equal(await one("SELECT prosrc FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname=$1", [name]), from(file, name), name);
-  assert.deepEqual([await one("SELECT to_regclass('app.owner_group_people')::text"), await one("SELECT to_regclass('app.owner_group_stops')::text"), (await bodies()).length], [null, null, now.length - 15 - 6]); assert.deepEqual(await heard(g, a.line), { do: "unread" }, "the group goes on as before");
+  assert.deepEqual([await one("SELECT to_regclass('app.owner_group_people')::text"), await one("SELECT to_regclass('app.owner_group_stops')::text"), (await bodies()).length], [null, null, now.length - 15 - 7]); assert.deepEqual(await heard(g, a.line), { do: "unread" }, "the group goes on as before");
   await db.query(readFileSync(`supabase/migrations/${NAME}.sql`, "utf8")); await db.query(readFileSync(`supabase/migrations/${STATES}.sql`, "utf8")); assert.deepEqual(await bodies(), now);
 });

@@ -6,7 +6,7 @@ import { brandV3OwnerUnitsCopy } from "../../../i18n/lanes/brand-v3-owner-units"
 import type { OwnerUnitRow, OwnerUnits } from "../../../server/b092-owner-units";
 import { formatDate, moneyLabel } from "../../../server/format";
 import type { NextLease } from "../../../server/own39-next-lease";
-import type { PaymentDay } from "../../../server/owner-payment-days";
+import type { PaymentDay } from "../../../server/owner-home-days";
 import { displaySampleName } from "../../../server/sandbox-data";
 import type { CalendarMode } from "../../../server/types";
 

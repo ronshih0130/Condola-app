@@ -2,7 +2,7 @@ import { svc } from "../../db";
 import { linePushEntryOn, type LiffMode } from "../liff-url";
 import { PRIVACY_VERSION } from "../../legal-versions";
 import type { OwnerAbout, OwnerPlace } from "./places";
-import type { OwnerQuestion } from "./read";
+import type { OwnerBroken, OwnerQuestion } from "./read";
 
 /** The notice for a group of owners. New meaning = new version, and every group is told again before anything is read. */
 export const OWNER_GROUP_NOTICE_VERSION = "owner-group-notice-4";
@@ -59,14 +59,18 @@ export interface OwnerGroupStore {
 }
 export type OwnerGroupTap = { do: "silent" } | { do: "tell"; round: number } | { do: "card"; joined: number };
 /** One question. `month` = YYYY-MM as the message names it. */
-export type OwnerAsked = { question: OwnerQuestion; month: string | null; about: OwnerAbout };
+export type OwnerAsked = { question: OwnerQuestion; month: string | null; about: OwnerAbout; /** What is broken, for a repair. */ broken: OwnerBroken | null };
 /** How one room stands. `day` = when it was paid, reported or is due, `today` = that is today, `billed` = the month has a bill, `rest` in the smallest unit. */
 export type OwnerRoom = { name: string; state: "paid" | "reported" | "partial" | "open" | "no_bill" | "vacant" | "unclear"; day?: string; today?: true; billed?: true; rest?: string; currency?: string };
+/** One repair. `what` = its kind as it was entered, `day` = when it was solved or closed, and for an open one when it was reported. */
+export type OwnerRepair = { name: string; what: string; state: string; day: string };
 /** What app.owner_group_facts says. Months are YYYY-MM, days YYYY-MM-DD. */
 export type OwnerFacts = { kind: "button"; month?: string } | { kind: "months"; from: string; to: string } | { kind: "running"; month: string } | { kind: "nowhere" } | { kind: "which" } | { kind: "which_report"; month: string }
-  | { kind: "report"; month: string; state: "ready"; day: string; sum?: string; currency?: string } | { kind: "report"; month: string; state: "not_yet" } | { kind: "rooms"; month: string; rooms: OwnerRoom[] };
+  | { kind: "report"; month: string; state: "ready"; day: string; sum?: string; currency?: string } | { kind: "report"; month: string; state: "not_yet" } | { kind: "rooms"; month: string; rooms: OwnerRoom[] }
+  // n = all of them, of which five are here; loose = how many more were entered without a room and could be meant; room = one was named.
+  | { kind: "repairs"; n: number; repairs: OwnerRepair[]; loose?: number } | { kind: "no_repair"; room?: true; loose?: number };
 
-const askedAs = ({ question, month, about }: OwnerAsked) => [question, month && `${month}-01`, about.units, about.rooms, about.one, OWNER_GROUP_NOTICE_SUMS];
+const askedAs = ({ question, month, about, broken }: OwnerAsked) => [question, month && `${month}-01`, about.units, about.rooms, about.one, broken, OWNER_GROUP_NOTICE_SUMS];
 const value = <T>(sql: string, params: unknown[]): Promise<T> => svc(null, async c => (await c.query<{ value: T }>(sql, params)).rows[0].value);
 /** The database gateways (20261231235985, 20261231235990, 20270101000020, 20270101000030, 20270101000040). Each one checks both switches, the company, the channel and the group itself. */
 export const ownerGroupStore: OwnerGroupStore = {
@@ -84,9 +88,9 @@ export const ownerGroupStore: OwnerGroupStore = {
   removed: async (channel, group, at) => { await value("SELECT app.owner_group_removed($1,$2,$3) AS value", [channel, group, at]); },
   mayRead: groupId => value("SELECT app.owner_group_read($1) AS value", [groupId]),
   places: groupId => value("SELECT app.owner_group_places($1) AS value", [groupId]),
-  reply: (channel, group, person, at, asked) => value("SELECT app.owner_group_reply($1,$2,$3,$4,$5,$6,$7,$8,$9::uuid[],$10::uuid[],$11,$12) AS value",
+  reply: (channel, group, person, at, asked) => value("SELECT app.owner_group_reply($1,$2,$3,$4,$5,$6,$7,$8,$9::uuid[],$10::uuid[],$11,$12,$13) AS value",
     [channel, group, person, at, OWNER_GROUP_NOTICE_VERSION, inForce, ...askedAs(asked)]),
-  replyHolds: (answerId, channel, group, person, at, asked) => value("SELECT app.owner_group_reply_holds($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::uuid[],$11::uuid[],$12,$13) AS value",
+  replyHolds: (answerId, channel, group, person, at, asked) => value("SELECT app.owner_group_reply_holds($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::uuid[],$11::uuid[],$12,$13,$14) AS value",
     [answerId, channel, group, person, at, OWNER_GROUP_NOTICE_VERSION, inForce, ...askedAs(asked)]),
   called: (channel, group, person, at) => value("SELECT app.owner_group_called($1,$2,$3,$4,$5,$6) AS value", [channel, group, person, at, OWNER_GROUP_NOTICE_VERSION, inForce]),
   holds: (answerId, channel, group, person, at) => value("SELECT app.owner_group_answer_holds($1,$2,$3,$4,$5,$6,$7) AS value",

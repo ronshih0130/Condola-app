@@ -18,6 +18,7 @@ export function createGroupMembers(deps: { store?: Pick<OwnerGroupStore, "toAsk"
   return async ({ channelId, group, groupId, pepper, readBy = Infinity }) => {
     if (!/^C[0-9a-f]{32}$/.test(groupId)) return;
     const end = Math.min(performance.now() + ALL_MS, readBy), tried = new Set<string>();
+    let unknown = 0;
     let token: string | null | undefined;
     const inside = async (userId: string): Promise<boolean | null> => {
       const left = Math.floor(Math.min(CALL_MS, end - performance.now()));
@@ -45,7 +46,7 @@ export function createGroupMembers(deps: { store?: Pick<OwnerGroupStore, "toAsk"
               // The number has to be the person it is kept for.
               return userId && providerUserHash(one.providerId, userId, pepper) === one.hash ? inside(userId) : null;
             })().catch(() => null);
-            if (inHere !== null) said.set(one.identityId, inHere);
+            if (inHere !== null) said.set(one.identityId, inHere); else if (one.needed) unknown++;
           }
         };
         await Promise.all(Array.from({ length: AT_ONCE }, next));
@@ -53,5 +54,7 @@ export function createGroupMembers(deps: { store?: Pick<OwnerGroupStore, "toAsk"
         if (said.size) await store.asked(wanted[0].groupId, those(true), those(false), at);
       }
     } catch { deps.log("owner_group_not_asked"); }
+    // As long as this goes on no state is said in the group.
+    finally { if (unknown) deps.log("owner_group_member_unknown"); }
   };
 }

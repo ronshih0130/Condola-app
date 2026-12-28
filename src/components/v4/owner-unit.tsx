@@ -62,6 +62,8 @@ export function OwnerUnitView({ unit, contracts, ...look }: Look & { unit: Owner
     {next && (unit.vacant || !next.current) ? <Next next={next} state={unit.vacant ? null : state} {...look} /> : null}
     {unit.repairs.length ? <section data-testid="owner-unit-repairs"><h2 className="b4-h2">{c.openRepairs}</h2>
       <ul className="b4-list">{unit.repairs.map(r => <li key={r.id}><div>{r.title}</div><span className="b4-st mute">{mnt[MAINTENANCE_STATUS_WORD[r.status]]}</span></li>)}</ul></section> : null}
+    {unit.finished?.length ? <section data-testid="owner-unit-finished"><h2 className="b4-h2">{c.finishedRepairs}</h2>
+      <ul className="b4-list">{unit.finished.map(r => <li key={r.id}><div>{r.title}</div><span className="b4-st mute">{c.finishedOn(ownerDate(r.day, locale, look.calendar), mnt[MAINTENANCE_STATUS_WORD[r.status]])}</span></li>)}</ul></section> : null}
     {unit.months.length ? <section data-testid="owner-unit-payments"><h2 className="b4-h2">{c.recentPayments}</h2>
       <ul className="b4-list">{unit.months.map(m => {
         const text = monthWords(m, unit.currency, locale, look.calendar);

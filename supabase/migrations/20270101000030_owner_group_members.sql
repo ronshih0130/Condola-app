@@ -129,7 +129,8 @@ $$;
 
 -- Whom LINE should be asked about for this group now: at most 60 at a time, each at most once a day, and only once the notice stands there.
 -- needed = nothing may be said about a home before LINE has answered: somebody counted as being in the group, a tenant of a home that is shown, or a vendor of the company.
--- Otherwise an owner of the company who may be in it. Whoever stopped it isn't asked about, nor anybody whose number we don't have.
+-- Otherwise an owner of the company who may be in it. Whoever stopped it isn't asked about. Somebody whose number we don't have, or who has blocked our account, can't be asked about:
+-- they are like a tenant who never connected, and count from the first moment they write or join.
 CREATE FUNCTION app.owner_group_to_ask(p_channel uuid,p_group_hash text,p_version text) RETURNS TABLE(group_id uuid,identity_id uuid,needed boolean,recipient_id text,provider_user_hash text,line_provider_id text)
 LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
  WITH g AS (SELECT x.* FROM app.owner_groups x WHERE x.line_channel_id=p_channel AND x.group_hash=p_group_hash AND x.ended_at IS NULL AND x.told_version=p_version AND app.owner_group_silent(x.id) IS NULL),

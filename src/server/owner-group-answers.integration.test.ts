@@ -74,7 +74,7 @@ test("PLT-60 whoever calls may ask, connected or not, and reads the same; withou
   for (const line of [a.line, abroad.line, hex()]) assert.equal(await ask(g, line, "report", null, []), null); assert.equal(await kept(), before);
   const said = []; for (const line of [a.line, abroad.line, hex()]) { const got = await ask(g, line, "report", month(-2)); assert.ok(got); said.push([got.orgId, got.month]); await q("DELETE FROM app.owner_group_answers"); } assert.deepEqual(said, Array(3).fill([ORG_ID, month(-2)]));
   // The app's own calls: no policy says so yet, so nobody is read, whoever asks.
-  assert.equal(await ownerGroupStore.reply(channel, g.hash, a.line, new Date(), { question: "report", month: null, about: { units: null, rooms: null, one: false, whole: false } }), null); assert.equal((await ownerGroupStore.heard(channel, g.hash, a.line, new Date()))!.do, "unread");
+  assert.equal(await ownerGroupStore.reply(channel, g.hash, a.line, new Date(), { question: "report", month: null, about: { units: null, rooms: null, one: false, whole: false }, broken: null }), null); assert.equal((await ownerGroupStore.heard(channel, g.hash, a.line, new Date()))!.do, "unread");
 });
 test("PLT-60 what changed between question and answer stops the reply", async () => {
   const when = month(-2), changes: [string, (a: Person, g: Group) => Promise<unknown>][] = [

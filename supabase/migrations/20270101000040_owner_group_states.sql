@@ -1,8 +1,8 @@
--- PLT-60: a group of owners reads whether a monthly report is there and how the rent of a room stands. Whose homes these are says app.owner_group_homes alone.
--- app.owner_space_month is the one reader of a room's payment state for a month; the owner's page uses it too, so both say the same.
+-- PLT-60: a group of owners reads whether a monthly report is there, how the rent of a room stands and how far a repair is. Whose homes these are says app.owner_group_homes alone.
+-- app.owner_space_month is the one reader of a room's payment state for a month, app.owner_space_repairs the one of its repairs; the owner's page uses both too, so both say the same.
 -- Nothing is said while a connected tenant or vendor may be in the group, while LINE still has to be asked about somebody, or where these rules can't tell:
--- then the answer is the button to the signed-in page, as before. No tenant, phone, account, bill or note is ever given out.
--- Three switches: platform_settings.owner_group as before; owner_group_amounts for sums, without which this file gives none out; owner_payment_days for the owner's page.
+-- then the answer is the button to the signed-in page, as before. No tenant, vendor, phone, account, bill, note or title of a repair is ever given out.
+-- Three switches: platform_settings.owner_group as before; owner_group_amounts for sums, without which this file gives none out; owner_home_days for the owner's page.
 -- What was answered is kept for ten minutes' silence as two hashes, never as words. Two new columns, new functions, and nothing existing is changed.
 BEGIN;
 SET LOCAL lock_timeout='5s';
@@ -59,6 +59,17 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
    WHEN b.confirmed>=b.total THEN 'paid' WHEN w.day IS NOT NULL THEN 'reported' WHEN w.before THEN 'unclear' WHEN b.confirmed>0 THEN 'partial' ELSE 'open' END AS state) v
 $$;
 
+-- The repairs of these homes that matter now: every open one, and those finished since the first of last month, by the home's own day. The caller has checked the homes.
+-- unit_id NULL = the whole home, room_id NULL in a flat let by the room = the whole flat. what = the kind that stands on the repair: its own label, or the older category. done = the day it was solved or closed.
+CREATE FUNCTION app.owner_space_repairs(p_org uuid,p_homes uuid[]) RETURNS TABLE(id uuid,property_id uuid,unit_id uuid,room_id uuid,what text,status text,reported date,done date)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT t.id,t.property_id,t.unit_id,t.room_id,coalesce(t.repair_category,t.category::text),t.status::text,(t.created_at AT TIME ZONE p.timezone)::date,d.done
+ FROM public.properties p JOIN public.maintenance_tickets t ON t.org_id=p.org_id AND t.property_id=p.id
+ CROSS JOIN LATERAL (SELECT CASE t.status::text WHEN 'resolved' THEN (t.resolved_at AT TIME ZONE p.timezone)::date WHEN 'closed' THEN (coalesce(t.closed_at,t.resolved_at) AT TIME ZONE p.timezone)::date END AS done) d
+ WHERE p.org_id=p_org AND p.id=ANY(p_homes) AND p.archived_at IS NULL
+  AND (t.status::text NOT IN ('resolved','closed','cancelled') OR d.done>=(date_trunc('month',clock_timestamp() AT TIME ZONE p.timezone)-interval '1 month')::date)
+$$;
+
 -- Private. The homes of the version of a report that its page shows, as app.statement_document works them out, and the sum it leads with. No row = that page shows no report.
 -- sum only for the calculation whose page leads with one, and never below zero: that page explains it in words.
 CREATE FUNCTION app.owner_report_shown(p_statement uuid) RETURNS TABLE(homes uuid[],sum_minor bigint)
@@ -104,9 +115,38 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  FROM app.owner_groups g WHERE g.id=p_group
 $$;
 
+-- Private. The repairs somebody asks about. p_kind = what is broken, as the reader understood it; other = something our kinds don't have; NULL = nothing was named.
+-- A repair stands for a room only when it was entered for it. One for the whole home or flat could be about the room or not: it is counted as loose, never named.
+-- With a room, repairs entered as "other" are named beside those of the kind: they may be the one that is meant, and their label says what they are.
+CREATE FUNCTION app.owner_group_repairs(p_org uuid,p_homes uuid[],p_named boolean,p_units uuid[],p_rooms uuid[],p_one boolean,p_kind text) RETURNS jsonb
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE v_asked integer; v_rows jsonb; v_n integer; v_places integer; v_loose integer; v_room boolean:=p_units IS NOT NULL;
+BEGIN
+ WITH spaces AS (SELECT p.id AS home,p.name,u.id AS unit,r.id AS room,u.label||coalesce(' '||r.label,'') AS label,
+   NOT v_room OR EXISTS (SELECT 1 FROM ROWS FROM (unnest(p_units),unnest(p_rooms)) AS q(unit,room) WHERE q.unit=u.id AND q.room IS NOT DISTINCT FROM r.id) AS asked
+  FROM public.properties p JOIN public.units u ON u.org_id=p.org_id AND u.property_id=p.id AND u.archived_at IS NULL
+  LEFT JOIN public.rooms r ON u.rental_mode='by_room' AND r.org_id=u.org_id AND r.unit_id=u.id AND r.archived_at IS NULL
+  WHERE p.org_id=p_org AND p.id=ANY(p_homes) AND (u.rental_mode='whole_unit' OR r.id IS NOT NULL)),
+ found AS (SELECT t.id,t.what,t.status,t.reported,t.done,s.*,CASE t.what WHEN '漏水' THEN 'plumbing' WHEN '電力' THEN 'electrical' WHEN '冷氣' THEN 'hvac' WHEN '熱水器' THEN 'heater' WHEN '門鎖' THEN 'locks_keys' WHEN '其他' THEN 'other' ELSE t.what END AS kind
+  FROM app.owner_space_repairs(p_org,p_homes) t CROSS JOIN LATERAL (SELECT count(*) AS spaces,bool_or(x.asked) AS asked,min(x.name) AS name,min(x.label) AS label,min(x.unit::text||coalesce(x.room::text,'')) AS place FROM spaces x
+   WHERE x.home=t.property_id AND (t.unit_id IS NULL OR x.unit=t.unit_id) AND (t.room_id IS NULL OR x.room IS NULL OR x.room=t.room_id)) s WHERE s.asked),
+ meant AS (SELECT f.*,f.spaces=1 AND (f.kind=p_kind OR p_kind IS NULL OR v_room) AS clear FROM found f
+  WHERE CASE WHEN p_kind IS NULL THEN v_room OR f.done IS NULL WHEN p_kind='other' THEN v_room ELSE f.kind IN (p_kind,'other') OR (p_kind='heater' AND f.kind='appliance') END),
+ -- The open ones first, then the newest.
+ shown AS (SELECT m.*,row_number() OVER (ORDER BY m.done IS NOT NULL,coalesce(m.done,m.reported) DESC,m.id) AS place_no FROM meant m WHERE m.clear)
+ SELECT (SELECT count(*) FROM spaces WHERE asked),(SELECT count(*) FROM shown),(SELECT count(DISTINCT place) FROM shown),(SELECT count(*) FROM meant WHERE spaces>1),
+  (SELECT jsonb_agg(jsonb_build_object('name',CASE WHEN p_named THEN name||' ' ELSE '' END||label,'what',what,'state',status,'day',coalesce(done,reported)) ORDER BY place_no) FROM shown WHERE place_no<=5)
+  INTO v_asked,v_n,v_places,v_loose,v_rows;
+ IF v_room AND v_asked=0 THEN RETURN '{"kind":"nowhere"}'; END IF;
+ IF p_one IS TRUE AND v_asked>1 THEN RETURN '{"kind":"which"}'; END IF;
+ -- 「冷氣修好了嗎」 without a room: only when it can be one alone.
+ IF NOT v_room AND p_kind IS NOT NULL AND v_places>1 THEN RETURN '{"kind":"which"}'; END IF;
+ RETURN jsonb_strip_nulls(jsonb_build_object('loose',nullif(v_loose,0))||CASE WHEN v_n>0 OR (NOT v_room AND p_kind IS NULL) THEN jsonb_build_object('kind','repairs','n',v_n,'repairs',coalesce(v_rows,'[]'::jsonb)) ELSE jsonb_build_object('kind','no_repair','room',CASE WHEN v_room THEN true END) END);
+END $$;
+
 -- Private. What may be said now, in front of everybody who sits in the group. NULL = the helper knows no owner here. Facts only; the sentence is made by the app.
 -- p_units and p_rooms: the rooms that are meant, side by side; NULL = no home was named, empty = one was that isn't here. p_one: the asker named a room, not a whole home.
-CREATE FUNCTION app.owner_group_facts(p_group uuid,p_version text,p_question text,p_month date,p_units uuid[],p_rooms uuid[],p_one boolean,p_amounts boolean) RETURNS jsonb
+CREATE FUNCTION app.owner_group_facts(p_group uuid,p_version text,p_question text,p_month date,p_units uuid[],p_rooms uuid[],p_one boolean,p_kind text,p_amounts boolean) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE g app.owner_groups; v_today date; v_this date; v_last date; v_month date; v_all uuid[]; v_homes uuid[]; v_sums boolean; v_rows jsonb; v jsonb; n integer;
 BEGIN
@@ -114,11 +154,12 @@ BEGIN
  v_all:=ARRAY(SELECT h.property_id FROM app.owner_group_homes(g.id) h ORDER BY 1);
  IF v_all='{}' THEN RETURN NULL; END IF;
  SELECT (now() AT TIME ZONE o.timezone)::date INTO v_today FROM public.organizations o WHERE o.id=g.org_id;
- -- THE ONE PLACE for how far back: this month and the one before.
+ -- THE ONE PLACE for how far back: this month and the one before. For repairs it is app.owner_space_repairs, and a month that was named changes nothing.
  v_this:=date_trunc('month',v_today)::date; v_last:=(v_this-interval '1 month')::date;
  v_month:=coalesce(date_trunc('month',p_month)::date,CASE p_question WHEN 'report' THEN v_last ELSE v_this END);
- IF p_question NOT IN ('report','paid') THEN RETURN '{"kind":"button"}'; END IF;
- IF v_month NOT IN (v_last,v_this) THEN RETURN jsonb_build_object('kind','months','from',to_char(v_last,'YYYY-MM'),'to',to_char(v_this,'YYYY-MM')); END IF;
+ -- A quote, and who has to decide, stand on the signed-in page alone.
+ IF p_question NOT IN ('report','paid','repair') OR (p_question='repair' AND p_kind='quote') THEN RETURN '{"kind":"button"}'; END IF;
+ IF p_question<>'repair' AND v_month NOT IN (v_last,v_this) THEN RETURN jsonb_build_object('kind','months','from',to_char(v_last,'YYYY-MM'),'to',to_char(v_this,'YYYY-MM')); END IF;
  IF p_question='report' AND v_month=v_this THEN RETURN jsonb_build_object('kind','running','month',to_char(v_month,'YYYY-MM')); END IF;
  v:=jsonb_build_object('kind','button','month',to_char(v_month,'YYYY-MM'));
  -- Who else reads it. Nobody is guessed about: whoever LINE still has to be asked about holds it back.
@@ -127,6 +168,7 @@ BEGIN
  -- What was named has to be one of the group's own homes, whoever says so.
  v_homes:=CASE WHEN p_units IS NULL THEN v_all ELSE ARRAY(SELECT DISTINCT u.property_id FROM public.units u WHERE u.org_id=g.org_id AND u.id=ANY(p_units) AND u.property_id=ANY(v_all) ORDER BY 1) END;
  IF v_homes='{}' THEN RETURN '{"kind":"nowhere"}'; END IF;
+ IF p_question='repair' THEN RETURN app.owner_group_repairs(g.org_id,v_homes,cardinality(v_all)>1,p_units,p_rooms,p_one,p_kind); END IF;
  v_sums:=p_amounts IS TRUE AND app.owner_group_amounts_on(g.org_id);
  IF p_question='report' THEN
   SELECT coalesce(jsonb_agg(DISTINCT x.said),'[]'::jsonb),count(*) INTO v_rows,n FROM (SELECT app.owner_group_report(g.org_id,l.contact_id,v_month,v_today,v_all,v_sums) AS said FROM app.owner_group_linked(g.id) l
@@ -148,16 +190,16 @@ END $$;
 
 -- The answer to one question, counted. Everything is checked again from the start: time has passed since the message was read. NULL = say nothing.
 -- The same question about the same rooms isn't answered twice within ten minutes, unless the answer has changed. One that is just on its way counts for a minute.
-CREATE FUNCTION app.owner_group_reply(p_channel uuid,p_group_hash text,p_identity_hash text,p_at timestamptz,p_version text,p_policies text[],p_question text,p_month date,p_units uuid[],p_rooms uuid[],p_one boolean,p_amounts boolean) RETURNS jsonb
+CREATE FUNCTION app.owner_group_reply(p_channel uuid,p_group_hash text,p_identity_hash text,p_at timestamptz,p_version text,p_policies text[],p_question text,p_month date,p_units uuid[],p_rooms uuid[],p_one boolean,p_kind text,p_amounts boolean) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
 DECLARE h jsonb:=app.owner_group_heard(p_channel,p_group_hash,p_identity_hash,p_at,p_version,p_policies); g app.owner_groups; v_facts jsonb; v_about text; v_said text; v_id uuid;
 BEGIN
  IF h->>'do' IS DISTINCT FROM 'read' OR p_question IS NULL OR p_question NOT IN ('report','paid','repair') THEN RETURN NULL; END IF;
  -- app.owner_group_heard holds the group's row, so two questions are answered one after the other.
  SELECT x.* INTO g FROM app.owner_groups x WHERE x.id=(h->>'groupId')::uuid;
- v_facts:=app.owner_group_facts(g.id,p_version,p_question,p_month,p_units,p_rooms,p_one,p_amounts);
+ v_facts:=app.owner_group_facts(g.id,p_version,p_question,p_month,p_units,p_rooms,p_one,p_kind,p_amounts);
  IF v_facts IS NULL THEN RETURN NULL; END IF;
- v_about:=md5(jsonb_build_array(p_question,p_month,p_units,p_rooms,p_one)::text); v_said:=md5(v_facts::text);
+ v_about:=md5(jsonb_build_array(p_question,p_month,p_units,p_rooms,p_one,p_kind)::text); v_said:=md5(v_facts::text);
  IF EXISTS (SELECT 1 FROM app.owner_group_answers a WHERE a.group_id=g.id AND a.question=p_question AND a.about=v_about AND a.said=v_said
    AND (a.accepted_at>clock_timestamp()-interval '10 minutes' OR (a.accepted_at IS NULL AND a.created_at>clock_timestamp()-interval '1 minute'))) THEN RETURN NULL; END IF;
  INSERT INTO app.owner_group_days AS d (group_id,day,answer_count) SELECT g.id,(now() AT TIME ZONE o.timezone)::date,1 FROM public.organizations o WHERE o.id=g.org_id
@@ -168,18 +210,18 @@ BEGIN
 END $$;
 
 -- Asked right before the reply goes to LINE: would the same be said now? False = nothing is sent.
-CREATE FUNCTION app.owner_group_reply_holds(p_answer uuid,p_channel uuid,p_group_hash text,p_identity_hash text,p_at timestamptz,p_version text,p_policies text[],p_question text,p_month date,p_units uuid[],p_rooms uuid[],p_one boolean,p_amounts boolean) RETURNS boolean
+CREATE FUNCTION app.owner_group_reply_holds(p_answer uuid,p_channel uuid,p_group_hash text,p_identity_hash text,p_at timestamptz,p_version text,p_policies text[],p_question text,p_month date,p_units uuid[],p_rooms uuid[],p_one boolean,p_kind text,p_amounts boolean) RETURNS boolean
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
 DECLARE h jsonb:=app.owner_group_heard(p_channel,p_group_hash,p_identity_hash,p_at,p_version,p_policies);
 BEGIN
  IF h->>'do' IS DISTINCT FROM 'read' THEN RETURN false; END IF;
  RETURN EXISTS (SELECT 1 FROM app.owner_group_answers a WHERE a.id=p_answer AND a.accepted_at IS NULL AND a.group_id=(h->>'groupId')::uuid
-  AND a.said=md5(app.owner_group_facts(a.group_id,p_version,p_question,p_month,p_units,p_rooms,p_one,p_amounts)::text));
+  AND a.said=md5(app.owner_group_facts(a.group_id,p_version,p_question,p_month,p_units,p_rooms,p_one,p_kind,p_amounts)::text));
 END $$;
 
-REVOKE ALL ON FUNCTION app.owner_group_amounts_on(uuid), app.owner_space_month(uuid,uuid[],date[]), app.owner_report_shown(uuid), app.owner_group_report(uuid,uuid,date,date,uuid[],boolean), app.owner_group_places(uuid),
- app.owner_group_facts(uuid,text,text,date,uuid[],uuid[],boolean,boolean), app.owner_group_reply(uuid,text,text,timestamptz,text,text[],text,date,uuid[],uuid[],boolean,boolean),
- app.owner_group_reply_holds(uuid,uuid,text,text,timestamptz,text,text[],text,date,uuid[],uuid[],boolean,boolean) FROM PUBLIC,anon,authenticated,service_role;
-GRANT EXECUTE ON FUNCTION app.owner_space_month(uuid,uuid[],date[]), app.owner_group_places(uuid), app.owner_group_reply(uuid,text,text,timestamptz,text,text[],text,date,uuid[],uuid[],boolean,boolean),
- app.owner_group_reply_holds(uuid,uuid,text,text,timestamptz,text,text[],text,date,uuid[],uuid[],boolean,boolean) TO service_role;
+REVOKE ALL ON FUNCTION app.owner_group_amounts_on(uuid), app.owner_space_month(uuid,uuid[],date[]), app.owner_space_repairs(uuid,uuid[]), app.owner_report_shown(uuid), app.owner_group_report(uuid,uuid,date,date,uuid[],boolean), app.owner_group_places(uuid),
+ app.owner_group_repairs(uuid,uuid[],boolean,uuid[],uuid[],boolean,text), app.owner_group_facts(uuid,text,text,date,uuid[],uuid[],boolean,text,boolean), app.owner_group_reply(uuid,text,text,timestamptz,text,text[],text,date,uuid[],uuid[],boolean,text,boolean),
+ app.owner_group_reply_holds(uuid,uuid,text,text,timestamptz,text,text[],text,date,uuid[],uuid[],boolean,text,boolean) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION app.owner_space_month(uuid,uuid[],date[]), app.owner_space_repairs(uuid,uuid[]), app.owner_group_places(uuid), app.owner_group_reply(uuid,text,text,timestamptz,text,text[],text,date,uuid[],uuid[],boolean,text,boolean),
+ app.owner_group_reply_holds(uuid,uuid,text,text,timestamptz,text,text[],text,date,uuid[],uuid[],boolean,text,boolean) TO service_role;
 COMMIT;

@@ -1070,14 +1070,14 @@ flags:
     org_override: "organizations.feature_flags.owner_group_amounts must be boolean true; missing or malformed is OFF"
     activation: "PLT-60: sums in the answers of a LINE group of owners: what a report's page leads with, and the open rest of a bill that is partly paid. Everybody in the group reads them. Off, the database hands none out. It also needs a notice that says so (OWNER_GROUP_NOTICE_SUMS), so a new notice version, which Ron approves first"
 
-  owner_payment_days:
+  owner_home_days:
     owner: Ron
     expires_at: "2027-06-30T23:59:59-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
-    global_kill: "platform_settings.owner_payment_days enabled must be boolean true and allowed_org_ids must name the company; missing or malformed is OFF. No row is seeded"
-    org_override: "organizations.feature_flags.owner_payment_days must be boolean true; missing or malformed is OFF"
-    activation: "PLT-60: 我的物件 shows the day a rent was paid, was reported or is due, from app.owner_space_month, the reader that answers in a LINE group of owners. Read only. Off, the page has the words it had. It goes on no later than the group does, so that the page never knows less than the group; what owners see is Ron's to decide"
+    global_kill: "platform_settings.owner_home_days enabled must be boolean true and allowed_org_ids must name the company; missing or malformed is OFF. No row is seeded"
+    org_override: "organizations.feature_flags.owner_home_days must be boolean true; missing or malformed is OFF"
+    activation: "PLT-60: 我的物件 shows the day a rent was paid, was reported or is due, and the repairs finished since the first of last month, from app.owner_space_month and app.owner_space_repairs, the readers that answer in a LINE group of owners. Read only. Off, the page has the words it had. It goes on no later than the group does, so that the page never knows less than the group; what owners see is Ron's to decide"
 
   line_group_leave:
     owner: Ron

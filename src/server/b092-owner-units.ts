@@ -3,7 +3,7 @@ import { brandV3ReadForOrg } from "./brand-v3";
 import { svc } from "./db";
 import { readOwnerSnapshot } from "./read-retry";
 import { nextLeases, spaceKey, type NextLease } from "./own39-next-lease";
-import { paymentDays, paymentKey, type PaymentDay } from "./owner-payment-days";
+import { paymentDays, paymentKey, type PaymentDay } from "./owner-home-days";
 import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
 export { sqlDenied } from "./read-retry";
@@ -21,7 +21,7 @@ export type OwnerUnitRow = {
   remainingMinor: string | null; vacantDays: number | null;
   /** OWN-39: added after the gateway's own rows; absent without a next lease. */
   next?: NextLease;
-  /** PLT-60: this month with its day; absent while owner_payment_days is off. */
+  /** PLT-60: this month with its day; absent while owner_home_days is off. */
   payment?: PaymentDay;
 };
 export type OwnerUnits = { state: "off" | "forbidden" | "unavailable" } | { state: "ready"; rows: OwnerUnitRow[] };

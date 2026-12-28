@@ -93,6 +93,12 @@ export function OwnerUnitView({ unit, locale, calendar, contracts }: { unit: Own
         <span>{r.title}</span><span className="owner-unit-status">{mnt[MAINTENANCE_STATUS_WORD[r.status]]}</span>
       </li>)}</ul>
     </section>}
+    {unit.finished?.length ? <section className="owner-unit-card card" data-testid="owner-unit-finished">
+      <h3>{c.finishedRepairs}</h3>
+      <ul className="owner-unit-lines">{unit.finished.map(r => <li key={r.id}>
+        <span>{r.title}</span><span className="owner-unit-status">{c.finishedOn(formatDate(r.day, locale, calendar, dictionary(locale)), mnt[MAINTENANCE_STATUS_WORD[r.status]])}</span>
+      </li>)}</ul>
+    </section> : null}
   </section>;
 }
 

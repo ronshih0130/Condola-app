@@ -72,6 +72,9 @@ const PAYER = new RegExp([
   `(?<=[匯轉付繳款帳租][了款]?[\\s\\p{P}]+|[0-9${END}]\\s*)${FULL_NAME}(?=$|[\\s\\p{P}])`,
 ].join("|"), "gu");
 
+/** Somebody who asks about other people names them in the middle of a sentence: 「請問林大文繳了嗎」, 「這個月林大文的 302 有匯嗎」. Only where the caller has names of places. */
+const ASKED = new RegExp(`${FULL_NAME}(?=\\s*(?:的\\s*)?(?:${PLACE}|已|剛|有|還|都|繳|匯|付|轉|房租|租金|這個月|上個月|[0-9]))`, "gu");
+
 /** 一萬二 = 12,000, 三千五 = 3,500, 1萬2 = 12,000, 1.2萬 = 12,000, 12,345. Null when it isn't one plain amount. */
 export function amountOf(text: string): number | null {
   const bare = text.replace(/[\s,]/g, "");
@@ -104,7 +107,7 @@ const IDS = /U[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/gi;
 function withMarks(text: string, names: readonly RegExp[]): { text: string; named: number[] } {
   const blank = (whole: string) => GONE.repeat(whole.length);
   let people = text, view = text;
-  for (const pattern of [IDS, LATIN_NAME, ...PEOPLE_AND_PLACES.map(([one]) => one), PAYER]) people = people.replace(pattern, blank);
+  for (const pattern of [IDS, LATIN_NAME, ...PEOPLE_AND_PLACES.map(([one]) => one)]) people = people.replace(pattern, blank);
   let found: { from: number; to: number; index: number }[] = [];
   names.forEach((name, index) => { view = view.replace(name, (whole: string, ...rest) => {
     const from = rest.find(one => typeof one === "number") as number;
@@ -116,6 +119,7 @@ function withMarks(text: string, names: readonly RegExp[]): { text: string; name
     const from = match.index, to = from + match[0].length, inside = found.filter(one => one.from < to && one.to > from);
     if ([...match[0]].some((sign, n) => /[0-9a-z]/i.test(sign) && !inside.some(one => one.from <= from + n && from + n < one.to))) found = found.filter(one => !inside.includes(one));
   }
+  people = people.replace(PAYER, blank).replace(ASKED, blank);
   const named: number[] = [];
   let out = "", at = 0;
   // One sign for each hidden part, however long it was.

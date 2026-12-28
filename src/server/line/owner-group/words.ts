@@ -3,7 +3,7 @@ import { cardMessage, textMessage } from "../helper/messages";
 import type { LineReplyMessage } from "../transport";
 import { moneyLabel } from "../../format";
 import type { OwnerQuestion } from "./read";
-import type { OwnerFacts, OwnerRoom } from "./store";
+import type { OwnerFacts, OwnerRepair, OwnerRoom } from "./store";
 
 /** No answer to 「還有誰沒繳？」 names more rooms than this. */
 export const ROOMS_NAMED = 5;
@@ -50,6 +50,12 @@ function summary(rooms: readonly OwnerRoom[], month: string): { text: string; mo
   return { text: `${head}${items.join("，")}。${more ? copy.allMore : ""}`, more };
 }
 
+/** Null = a kind or a state these words don't know, and then nobody guesses. A day of another year says so: a repair can be open for long. */
+function repairLine({ name, what, state, day }: OwnerRepair, today: string): string | null {
+  const kind = (copy.repairKinds as Record<string, string>)[what], word = (copy.repairStates as Record<string, string>)[state];
+  return kind && word ? fill(state === "resolved" || state === "closed" ? copy.repairDone : copy.repairOpen, { room: name, what: kind, state: word, day: `${day.slice(0, 4) === today.slice(0, 4) ? "" : `${day.slice(0, 4)}/`}${dayName(day)}` }) : null;
+}
+
 /** One sentence, the same for whoever asks. A button stands only where the sentence can't answer: it opens the owner's sign-in and shows nothing to others.
  * `link` null = no page can be opened, and then nothing that needs one is said. */
 export function ownerAnswer(question: OwnerQuestion, month: string | null, roomsNamed: boolean, facts: OwnerFacts, link: ((next: string) => string) | null, today: string): LineReplyMessage | null {
@@ -57,6 +63,7 @@ export function ownerAnswer(question: OwnerQuestion, month: string | null, rooms
   const card = (text: string) => { if (!link) return null; const report = question === "report";
     return cardMessage([text], [{ type: "uri", label: report ? copy.report : copy.homes, uri: link(!report ? "/o" : month ? `/o/statements?month=${month}` : "/o/statements") }]); };
   const button = () => card(question === "paid" ? copy.paid : question === "repair" ? copy.repair : month ? fill(copy.reportMonth, { month: at(month).replace(/ 月$/, "") }) : copy.reportAny);
+  const loose = (n?: number) => n ? [fill(copy.repairsLoose, { n: String(n) })] : [];
   switch (facts.kind) {
     case "months": return card(fill(copy.months, { from: at(facts.from), to: at(facts.to) }));
     case "running": return say(fill(copy.reportRunning, { month: at(facts.month) }));
@@ -73,6 +80,13 @@ export function ownerAnswer(question: OwnerQuestion, month: string | null, rooms
       const { text, more } = summary(rooms, name);
       return !text ? button() : more ? card(text) : say(text);
     }
+    case "repairs": {
+      const lines = facts.repairs.map(repair => repairLine(repair, today)), rest = facts.n - lines.length;
+      if (lines.includes(null)) return button();
+      const text = [...lines.length ? lines : [copy.repairsNone], ...rest > 0 ? [fill(copy.repairsMore, { n: String(rest) })] : [], ...loose(facts.loose)].join("\n");
+      return rest > 0 ? card(text) : say(text);
+    }
+    case "no_repair": { const text = [facts.room ? copy.repairNotHere : copy.repairNotFound, ...loose(facts.loose)].join("\n"); return facts.room ? card(text) : say(text); }
     default: return button();
   }
 }

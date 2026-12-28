@@ -95,11 +95,12 @@ const states = (homes: string[], months: string[] | null = null) => q<State>("SE
 const state = async (home: string, months: string[] | null = null) => { const rows = await states([home], months); assert.equal(rows.length, 1); return [rows[0].state, rows[0].day, rows[0].rest]; };
 
 type Room = { name: string; state: string; day?: string; rest?: string; currency?: string };
-type Facts = { kind: string; month?: string; rooms?: Room[]; state?: string; day?: string; sum?: string; currency?: string };
-type Ask = { question?: string; month?: string | null; units?: string[] | null; rooms?: (string | null)[] | null; one?: boolean; sums?: boolean; line?: string | null; policies?: string[] };
-const args = (g: Group, { question = "paid", month: when = null, units = null, rooms = units && units.map(() => null), one: single = false, sums = false, line = null, policies = [POLICY] }: Ask) => [channel, g.hash, line, new Date(), NOTICE, policies, question, when, units, rooms, single, sums];
-const reply = (g: Group, ask: Ask = {}) => as<{ id: string; orgId: string; facts: Facts } | null>("service_role", "SELECT app.owner_group_reply($1,$2,$3,$4,$5,$6,$7,$8,$9::uuid[],$10::uuid[],$11,$12) v", args(g, ask));
-const holds = (g: Group, id: string, ask: Ask = {}) => as<boolean>("service_role", "SELECT app.owner_group_reply_holds($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::uuid[],$11::uuid[],$12,$13) v", [id, ...args(g, ask)]);
+type Repair = { name: string; what: string; state: string; day: string };
+type Facts = { kind: string; n?: number; loose?: number; repairs?: Repair[]; room?: boolean; month?: string; rooms?: Room[]; state?: string; day?: string; sum?: string; currency?: string };
+type Ask = { question?: string; month?: string | null; units?: string[] | null; rooms?: (string | null)[] | null; one?: boolean; kind?: string | null; sums?: boolean; line?: string | null; policies?: string[] };
+const args = (g: Group, { question = "paid", month: when = null, units = null, rooms = units && units.map(() => null), one: single = false, kind = null, sums = false, line = null, policies = [POLICY] }: Ask) => [channel, g.hash, line, new Date(), NOTICE, policies, question, when, units, rooms, single, kind, sums];
+const reply = (g: Group, ask: Ask = {}) => as<{ id: string; orgId: string; facts: Facts } | null>("service_role", "SELECT app.owner_group_reply($1,$2,$3,$4,$5,$6,$7,$8,$9::uuid[],$10::uuid[],$11,$12,$13) v", args(g, ask));
+const holds = (g: Group, id: string, ask: Ask = {}) => as<boolean>("service_role", "SELECT app.owner_group_reply_holds($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::uuid[],$11::uuid[],$12,$13,$14) v", [id, ...args(g, ask)]);
 /** The facts alone, as if nothing had been asked before. */
 const facts = async (g: Group, ask: Ask = {}) => { await q("DELETE FROM app.owner_group_answers"); await q("DELETE FROM app.owner_group_days"); return (await reply(g, ask))?.facts ?? null; };
 /** A group with these owners in it, just seen there. */
@@ -125,6 +126,9 @@ test("PLT-60 a room in a month: where the words would be wrong it says so, and d
   const b = await fresh(); await bill(b.rents, month(-1), { to: month(1, "05") }); assert.equal((await state(b.at))[0], "unclear", "one bill for several months"); assert.equal((await state(b.at, [month(-1)]))[0], "open");
   const c = await fresh(), old = await lease(c.at, c.of, null, { status: "ended", start: "2000-01-01" }); await bill(c.rents); assert.equal((await state(c.at))[0], "open"); await bill(old); assert.equal((await state(c.at))[0], "unclear", "two leases with a bill in the month");
   const d = await home(), empty = await unit(d, "303"); await lease(d, empty, null, { start: month(1) }); assert.equal((await state(d))[0], "unclear", "somebody is about to move in");
+  const e = await fresh(), before = await lease(e.at, e.of, null, { status: "ended", start: "2000-01-01" }), due = await bill(e.rents); assert.equal((await state(e.at))[0], "open"); await paid(before, null, 1200000, today, "submitted"); assert.equal((await state(e.at))[0], "unclear", "a report that waits on the lease before may be about this month"); await paid(e.rents, due, 1200000, today); assert.equal((await state(e.at))[0], "paid", "what is confirmed is certain");
+  const f = await fresh(); await paid(await lease(f.at, f.of, null, { status: "ended", start: "2000-01-01" }), null, 5000, today, "submitted"); assert.equal((await state(f.at))[0], "unclear", "nor is there no bill then");
+  const h = await fresh(); await bill(h.rents, month(-1, "15"), { to: month(0, "14") }); assert.equal((await state(h.at))[0], "unclear", "a bill from the 15th to the 14th is about this month too, so it isn't without one");
 });
 test("PLT-60 rooms of one flat stand for themselves, archived ones are left out, and only the homes that were asked for", async () => {
   const at = await home(), other = await home(), flat = await unit(at, "3F", "by_room"), a = await room(flat, "A"), b = await room(flat, "B"), gone = await room(flat, "X"); await unit(other, "1F"); await q("UPDATE rooms SET archived_at=now() WHERE id=$1", [gone]);
@@ -158,17 +162,19 @@ test("PLT-60 no state while a tenant may read it, while LINE has to be asked, or
 test("PLT-60 this month and the one before, and no report of a month that isn't over", async () => {
   const a = await owner(); await lease(a.home, await unit(a.home, "302")); const g = await groupOf(a), [now, last] = [month(0).slice(0, 7), month(-1).slice(0, 7)];
   for (const far of [-2, -12, 1]) for (const question of ["paid", "report"]) assert.deepEqual(await facts(g, { question, month: month(far) }), { kind: "months", from: last, to: now }); assert.deepEqual(await facts(g, { question: "report", month: month(0) }), { kind: "running", month: now });
-  assert.equal((await facts(g, { month: month(-1) }))!.month, last); assert.equal((await facts(g, { question: "report" }))!.month, last, "without a month the last full one"); assert.deepEqual(await facts(g, { question: "repair" }), { kind: "button" });
+  assert.equal((await facts(g, { month: month(-1) }))!.month, last); assert.equal((await facts(g, { question: "report" }))!.month, last, "without a month the last full one"); assert.deepEqual(await facts(g, { question: "repair", kind: "quote" }), { kind: "button" });
   for (const question of ["called", "rents", ""]) assert.equal(await facts(g, { question }), null, question); assert.equal(await facts(g, { policies: [] }), null, "no policy says so");
 });
 async function report(contact: string, homes: string[], { status = "issued", closing = null as string | null, at = month(-1), currency = "TWD" } = {}) {
+  // The real details are made by closing a month. Here only what the reader looks at is there, so their own check is off for this one row.
   await q("BEGIN");
   try {
+    await q("ALTER TABLE app.owner_statement_details DISABLE TRIGGER USER");
     const id = await one("INSERT INTO owner_statements(org_id,owner_contact_id,currency,period_start,period_end,status,issued_at) SELECT $1,$2,$3,$4::date,($4::date+interval '1 month')::date-1,$5::statement_status,CASE WHEN $5='issued' THEN now() END RETURNING id::text", [ORG_ID, contact, currency, at, status]);
     for (const property of homes) await q("INSERT INTO owner_statement_lines(org_id,statement_id,property_id,line_type,description,amount_minor) VALUES($1,$2,$3,'adjustment','Synthetic',0)", [ORG_ID, id, property]);
     if (closing !== null) await q(`INSERT INTO app.owner_statement_details(org_id,statement_id,version_id,detail) SELECT $1,s.id,NULL,jsonb_build_object('owner_contact_id',s.owner_contact_id,'properties',$3::jsonb,'lines','[]'::jsonb,'receipts','[]'::jsonb,'transfers','[]'::jsonb,'deposits','[]'::jsonb,'deposit','0',
       'snapshot',jsonb_build_object('statement_id',s.id,'currency',s.currency,'period_start',s.period_start,'period_end',s.period_end,'closing_minor',$4::text,'calculation_policy','calc-s3-v1')) FROM owner_statements s WHERE s.id=$2`, [ORG_ID, id, JSON.stringify(homes), closing]);
-    await q("COMMIT"); return id;
+    await q("ALTER TABLE app.owner_statement_details ENABLE TRIGGER USER"); await q("COMMIT"); return id;
   } catch (error) { await q("ROLLBACK"); throw error; }
 }
 test("PLT-60 a report: ready with its day, not yet, or the button; its sum is one owner's and never below zero", async () => {
@@ -184,6 +190,29 @@ test("PLT-60 a report: ready with its day, not yet, or the button; its sum is on
     assert.deepEqual(await facts(g, { ...ask, sums: true }), { kind: "which_report", month: when }, "two sums are two answers"); assert.deepEqual(await facts(g, ask), ready, "without sums it is the same sentence for both"); assert.equal((await facts(g, { ...ask, sums: true, units: [of] }))!.sum, "3245000");
   } finally { await amounts(false); }
   const d = await owner(), hidden = await home(), h = await groupOf(d); await lease(d.home, await unit(d.home, "1")); await report(d.contact, [d.home, hidden]); assert.deepEqual(await facts(h, ask), button, "it is also about a home that isn't theirs");
+  const e = await owner(), k = await groupOf(e); await lease(e.home, await unit(e.home, "1")); assert.equal((await facts(k, ask))!.state, "not_yet"); await q("UPDATE property_owners SET effective_from=$2::date WHERE owner_contact_id=$1", [e.contact, month(0)]); assert.deepEqual(await facts(k, ask), button, "no report is to come for a month before the home was theirs");
+});
+let number = 800_000;
+const repair = (property: string, of: string | null, into: string | null = null, { what = null as string | null, category = "other", status = "open", reported = `${month(0)} 12:00+08`, done = null as string | null, title = "Synthetic title" } = {}) => one(`INSERT INTO maintenance_tickets(org_id,ticket_number,property_id,unit_id,room_id,category,repair_category,status,title,created_at,resolved_at,closed_at)
+  VALUES($1,$2,$3,$4,$5,$6,$7,$8::ticket_status,$9,$10::timestamptz,$11::timestamptz,CASE WHEN $8='closed' THEN $11::timestamptz END) RETURNING id::text`, [ORG_ID, number++, property, of, into, category, what, status, title, reported, done]);
+test("PLT-60 repairs: the open ones and those finished since the first of last month, by kind, never a title", async () => {
+  const a = await owner(), of = await unit(a.home, "302"), next = await unit(a.home, "305"), g = await groupOf(a), ask = (more: Ask = {}) => facts(g, { question: "repair", ...more }), named = { units: [of] };
+  assert.deepEqual(await ask(), { kind: "repairs", n: 0, repairs: [] }); assert.deepEqual(await ask({ kind: "hvac" }), { kind: "no_repair" }); assert.deepEqual(await ask({ ...named, kind: "hvac" }), { kind: "no_repair", room: true }); assert.deepEqual(await ask(named), { kind: "no_repair", room: true });
+  const air = await repair(a.home, of, null, { what: "冷氣", category: "hvac", status: "in_progress" }), line = { name: "302", what: "冷氣", state: "in_progress", day: month(0) };
+  for (const more of [{}, { kind: "hvac" }, named, { ...named, kind: "hvac" }, { ...named, kind: "other" }, { ...named, one: true }, { month: month(-7) }]) assert.deepEqual(await ask(more), { kind: "repairs", n: 1, repairs: [line] }, JSON.stringify(more));
+  assert.deepEqual(await ask({ kind: "plumbing" }), { kind: "no_repair" }); assert.deepEqual(await ask({ kind: "other" }), { kind: "no_repair" }); assert.deepEqual(await ask({ ...named, kind: "plumbing" }), { kind: "no_repair", room: true }); assert.deepEqual(await ask({ ...named, kind: "quote" }), { kind: "button" });
+  const other = await repair(a.home, of, null, { status: "assigned" }), both = await ask({ ...named, kind: "plumbing" }); assert.deepEqual(both!.repairs!.map(row => row.what), ["other"], "it may be the one that is meant"); assert.equal((await ask({ ...named, kind: "hvac" }))!.n, 2); assert.equal((await ask({ kind: "hvac" }))!.n, 1);
+  await repair(a.home, next, null, { category: "hvac", status: "resolved", done: `${month(-1)} 00:30+08` }); assert.deepEqual(await ask({ kind: "hvac" }), { kind: "which" }, "two rooms"); assert.deepEqual((await ask({ units: [next] }))!.repairs, [{ name: "305", what: "hvac", state: "resolved", day: month(-1) }], "by the home's own day");
+  assert.equal((await ask())!.n, 2, "all: only what is open"); await q("UPDATE maintenance_tickets SET resolved_at=resolved_at-interval '1 hour' WHERE unit_id=$1", [next]); assert.deepEqual(await ask({ units: [next] }), { kind: "no_repair", room: true }, "too long ago");
+  await q("UPDATE maintenance_tickets SET status='cancelled' WHERE id=$1", [other]); await q("UPDATE maintenance_tickets SET status='closed',resolved_at=now(),closed_at=now() WHERE id=$1", [air]); assert.deepEqual((await ask({ kind: "hvac" }))!.repairs, [{ ...line, state: "closed", day: today }]); assert.deepEqual(await ask(), { kind: "repairs", n: 0, repairs: [] });
+  for (let n = 0; n < 7; n++) await repair(a.home, of, null, { category: "pest" }); const many = (await ask(named))!; assert.deepEqual([many.n, many.repairs!.length, many.repairs!.every(row => row.state === "open")], [8, 5, true], "open first"); assert.doesNotMatch(JSON.stringify(many), /Synthetic/);
+});
+test("PLT-60 repairs: one entered for the whole home or flat is counted and never said to be a room's", async () => {
+  const a = await owner(), b = await owner(), flat = await unit(a.home, "3F", "by_room"), [A, B] = [await room(flat, "A"), await room(flat, "B")], g = await groupOf(a), ask = (more: Ask = {}) => facts(g, { question: "repair", ...more }), mine = { units: [flat], rooms: [A] };
+  await repair(a.home, null, null, { category: "hvac" }); await repair(a.home, flat, null, { what: "漏水", category: "plumbing" }); await repair(a.home, flat, B, { category: "hvac" }); await repair(b.home, await unit(b.home, "1"), null, { category: "hvac" });
+  assert.deepEqual(await ask(mine), { kind: "no_repair", room: true, loose: 2 }); assert.deepEqual(await ask({ ...mine, kind: "hvac" }), { kind: "no_repair", room: true, loose: 1 }); assert.deepEqual(await ask({ kind: "hvac" }), { kind: "repairs", n: 1, loose: 1, repairs: [{ name: "3F B", what: "hvac", state: "open", day: month(0) }] });
+  assert.equal((await ask())!.loose, 2); assert.deepEqual(await ask({ units: [flat, flat], rooms: [A, B], one: true }), { kind: "which" }); assert.deepEqual(await ask({ units: [await unit(b.home, "2")] }), { kind: "nowhere" });
+  await q("UPDATE rooms SET archived_at=now() WHERE id=$1", [B]); assert.deepEqual(await ask({ kind: "hvac" }), { kind: "no_repair" }, "with one room left the home's own repair is about it, and the archived room's is gone");
 });
 test("PLT-60 the same question isn't answered twice in ten minutes, another room and another state are; what changed stops the reply", async () => {
   const a = await owner(), of = await unit(a.home, "302"), other = await unit(a.home, "305"), rents = await lease(a.home, of), invoice = await bill(rents); await lease(a.home, other); const g = await groupOf(a), ask = { units: [of] };
@@ -194,7 +223,7 @@ test("PLT-60 the same question isn't answered twice in ten minutes, another room
   await q("UPDATE app.owner_group_days SET answer_count=30 WHERE group_id=$1", [g.id]); assert.equal(await reply(g), null, "the day is full"); assert.deepEqual(Object.keys((await q("SELECT * FROM app.owner_group_answers"))[0]).sort(), ["about", "accepted_at", "created_at", "group_id", "id", "month", "question", "said"]);
 });
 test("PLT-60 only the server has these doors, and the undo takes them away and leaves the rest", async () => {
-  const a = await owner(), g = await groupOf(a), SERVER = ["owner_group_places", "owner_group_reply", "owner_group_reply_holds", "owner_space_month"], INSIDE = ["owner_group_amounts_on", "owner_group_facts", "owner_group_report", "owner_report_shown"];
+  const a = await owner(), g = await groupOf(a), SERVER = ["owner_group_places", "owner_group_reply", "owner_group_reply_holds", "owner_space_month", "owner_space_repairs"], INSIDE = ["owner_group_amounts_on", "owner_group_facts", "owner_group_repairs", "owner_group_report", "owner_report_shown"];
   const doors = () => q("SELECT proname::text name,has_function_privilege('anon',oid,'EXECUTE') a,has_function_privilege('authenticated',oid,'EXECUTE') u,has_function_privilege('service_role',oid,'EXECUTE') s FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname=ANY($1) ORDER BY 1", [[...SERVER, ...INSIDE]]);
   const now = await doors(); assert.deepEqual(now, [...SERVER, ...INSIDE].sort().map(name => ({ name, a: false, u: false, s: SERVER.includes(name) }))); for (const who of [{ user: a.user }, "anon"] as const) await assert.rejects(as(who, `SELECT app.owner_group_places('${g.id}') v`), { code: "42501" });
   await db.query(readFileSync(`scripts/rollback/${NAME}.sql`, "utf8")); assert.deepEqual(await doors(), []); assert.equal((await heard(g, a.line))!.do, "read", "the group goes on");
