@@ -95,7 +95,7 @@ export function ownerAnswer(question: OwnerQuestion, month: string | null, rooms
       const span = spanName(facts.month, facts.until, today), paid = !facts.paid ? [] : [fill(facts.spaces === 1 ? copy.spanRoom : copy.spanAll, { room: facts.name ?? "", span, n: String(facts.paid), rooms: String(facts.spaces) })];
       // A report that waits stands for every open month alike, so it is said once.
       const lines = new Set(facts.rooms.map(room => roomLine(room, room.month!, today))), left = facts.n - facts.rooms.length;
-      const blank = facts.blank ? [fill(copy.spanBlank, { n: String(facts.blank) })] : [], empty = (facts.empty ?? []).map(room => fill(copy.roomNone, { room, month: span }));
+      const blank = facts.blank ? [fill(copy.spanBlank, { n: String(facts.blank) })] : [], empty = facts.empty?.length ? [fill(copy.roomNone, { room: facts.empty.join("、"), month: span })] : [];
       return say([...paid, ...lines, ...blank, ...empty, ...left > 0 ? [fill(copy.spanMore, { n: String(left) })] : []].join("\n"));
     }
     case "repairs": {

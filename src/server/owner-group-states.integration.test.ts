@@ -50,7 +50,7 @@ async function owner(org = ORG_ID): Promise<Person> {
 }
 /** Somebody who rents this home and is connected as a tenant. */
 async function tenantOf(property: string, contact?: string) {
-  const unit = await one("INSERT INTO units(org_id,property_id,label) VALUES($1,$2,'1F') RETURNING id::text", [ORG_ID, property]);
+  const unit = await one("INSERT INTO units(org_id,property_id,label) VALUES($1,$2,left(gen_random_uuid()::text,8)) RETURNING id::text", [ORG_ID, property]);
   const lease = await one("INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,status,esign_status) VALUES($1,$2,$3,$3,$4::date-30,$4::date+300,'TWD',0,'active','imported') RETURNING id::text", [ORG_ID, property, unit, today]);
   let person: { contact: string; user: string } & Partial<Link>;
   if (contact) person = { contact, user: await one("SELECT user_id::text FROM contacts WHERE id=$1", [contact]) };

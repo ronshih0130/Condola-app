@@ -44,12 +44,12 @@ export const ownerGroupCopy = {
 export const ownerGroupOwnCopy = {
   "zh-TW": {
     title: "LINE 屋主群組", unnamed: "名稱未顯示的群組", on: "小幫手會在此群組回覆你的物件：{homes}。群組成員都可以詢問，也都看得到回覆。", shared: "停止後，與其他屋主共有的物件也不再回覆。",
-    stopped: "已停止。小幫手不再於此群組回覆你的物件。", resumed: "已恢復。小幫手會在此群組回覆你的物件。", stop: "停止回覆我的物件", resume: "恢復回覆", reload: "重新整理",
+    stopped: "已停止。小幫手不再於此群組回覆你的物件。", resumed: "已恢復。請重新整理頁面，查看小幫手會回覆的物件。", stop: "停止回覆我的物件", resume: "恢復回覆", reload: "重新整理",
     failed: "沒有存成功，請再試一次。", changed: "資料剛才已更新，請重新整理頁面，查看目前的狀態。", unsure: "無法確認是否已儲存。請重新整理頁面，查看目前的狀態。",
   },
   en: {
     title: "LINE owner groups", unnamed: "Group without a name", on: "The helper answers questions about your homes in this group: {homes}. Everyone in the group can ask and sees the answers.", shared: "If you stop it, homes you share with other owners are no longer answered either.",
-    stopped: "Stopped. The helper no longer answers questions about your homes in this group.", resumed: "Resumed. The helper answers questions about your homes in this group.", stop: "Stop answering about my homes", resume: "Start answering again", reload: "Reload",
+    stopped: "Stopped. The helper no longer answers questions about your homes in this group.", resumed: "Resumed. Please reload the page to see which homes the helper answers about.", stop: "Stop answering about my homes", resume: "Start answering again", reload: "Reload",
     failed: "This wasn't saved. Please try again.", changed: "This was just updated. Please reload the page to see the current status.", unsure: "We can't tell whether this was saved. Please reload the page to see the current status.",
   },
 } as const;

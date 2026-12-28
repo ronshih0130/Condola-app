@@ -31,6 +31,9 @@ CREATE TABLE app.owner_group_stops (
  line_channel_id uuid NOT NULL REFERENCES public.line_channels(id) ON DELETE CASCADE,
  group_hash text NOT NULL CHECK (group_hash ~ '^[0-9a-f]{64}$'),
  stopped_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ -- true = somebody in the group asked for the end whom we couldn't recognise, and it may have been this owner. It holds like an end until the manager has asked them, or they say otherwise themselves.
+ -- Only owners the company added itself get one (20270101000050).
+ asked boolean NOT NULL DEFAULT false,
  PRIMARY KEY (contact_id,line_channel_id,group_hash),
  FOREIGN KEY (org_id,contact_id) REFERENCES public.contacts(org_id,id) ON DELETE CASCADE
 );
@@ -230,7 +233,7 @@ DECLARE g app.owner_groups;
 BEGIN
  SELECT x.* INTO g FROM app.owner_groups x JOIN public.contacts c ON c.org_id=x.org_id AND c.id=p_contact WHERE x.id=p_group;
  IF g.id IS NULL THEN RETURN false; END IF;
- IF p_stop THEN INSERT INTO app.owner_group_stops(org_id,contact_id,user_id,line_channel_id,group_hash) VALUES(g.org_id,p_contact,p_user,g.line_channel_id,g.group_hash) ON CONFLICT DO NOTHING;
+ IF p_stop THEN INSERT INTO app.owner_group_stops AS s (org_id,contact_id,user_id,line_channel_id,group_hash) VALUES(g.org_id,p_contact,p_user,g.line_channel_id,g.group_hash) ON CONFLICT (contact_id,line_channel_id,group_hash) DO UPDATE SET asked=false,user_id=excluded.user_id,stopped_at=clock_timestamp() WHERE s.asked;
  ELSE DELETE FROM app.owner_group_stops s WHERE s.org_id=g.org_id AND (s.contact_id=p_contact OR s.user_id=p_user) AND s.line_channel_id=g.line_channel_id AND s.group_hash=g.group_hash; END IF;
  IF NOT FOUND THEN RETURN false; END IF;
  INSERT INTO public.audit_log(org_id,actor_user_id,actor_role,table_name,row_id,action,event_type,new_row)

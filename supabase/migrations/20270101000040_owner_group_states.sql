@@ -232,7 +232,7 @@ BEGIN
  SELECT (SELECT count(DISTINCT (c.unit_id,c.room_id)) FROM cells c),(SELECT count(*) FROM cells c WHERE c.state<>'none' AND (v_to=v_month OR c.state<>'vacant')),
   CASE WHEN v_to>v_month THEN jsonb_build_object('kind','span','month',to_char(v_month,'YYYY-MM'),'until',to_char(v_to,'YYYY-MM'),'paid',(SELECT count(*) FROM cells c WHERE c.state='paid'),'n',(SELECT count(*) FROM other),'blank',(SELECT count(*) FROM cells c JOIN seen s ON s.unit_id=c.unit_id AND s.room_id IS NOT DISTINCT FROM c.room_id WHERE c.state IN ('vacant','none')),
     'spaces',(SELECT count(*) FROM seen),'name',(SELECT min(s.name) FROM seen s),
-    'empty',(SELECT coalesce(jsonb_agg(x.name ORDER BY x.name),'[]'::jsonb) FROM (SELECT DISTINCT c.said->>'name' AS name FROM cells c WHERE p_units IS NOT NULL AND NOT EXISTS (SELECT 1 FROM seen s WHERE s.unit_id=c.unit_id AND s.room_id IS NOT DISTINCT FROM c.room_id) ORDER BY 1 LIMIT 5) x),
+    'empty',(SELECT coalesce(jsonb_agg(x.name ORDER BY x.name),'[]'::jsonb) FROM (SELECT DISTINCT c.said->>'name' AS name FROM cells c WHERE p_units IS NOT NULL AND NOT EXISTS (SELECT 1 FROM seen s WHERE s.unit_id=c.unit_id AND s.room_id IS NOT DISTINCT FROM c.room_id) ORDER BY 1) x),
     'rooms',(SELECT coalesce(jsonb_agg(x.said ORDER BY x.no),'[]'::jsonb) FROM other x WHERE x.no<=5))
    ELSE jsonb_build_object('kind','rooms','month',to_char(v_month,'YYYY-MM'),'rooms',(SELECT coalesce(jsonb_agg(c.said ORDER BY c.place),'[]'::jsonb) FROM cells c)) END INTO v_spaces,n,v_rows;
  IF v_spaces=0 THEN RETURN CASE WHEN p_units IS NULL THEN v ELSE '{"kind":"nowhere"}'::jsonb END; END IF;

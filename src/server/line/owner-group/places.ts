@@ -35,11 +35,14 @@ function roomName(label: string) {
 /** A home's name may stand right before a number: 「範例小屋302」. */
 const homeName = (label: string) => { const name = loose(plain(label)); return name && { ...name, source: name.source + (/[0-9a-z]$/i.test(name.source) ? "(?![0-9a-z])" : "") }; };
 // Not a piece of a longer number, a date or an amount. 「302、305」 and 「302,305」 are two rooms.
-// 「114年11月」 is a year, also where a room is called 114. 「十三樓」 isn't 三樓, 「302 弄 5 號」 is an address and 「302弄好了嗎」 is a question.
-const BEFORE = "(?<![0-9a-z]|[0-9][.,:/-]|[$]\\s*|民國\\s*)(?:(?<![一二三四五六七八九十])|(?![一二三四五六七八九十]))", AFTER = "(?![0-9a-z]|[.:/-][0-9]|\\s*之\\s*[0-9一二三四五六七八九十]|,000|[萬千百]|\\s*[元塊棟巷街段]|\\s*年(?![底初中終前後費租])|\\s*[弄路]\\s*[0-9一二三四五六七八九十])";
+// 「十三樓」 isn't 三樓, 「302 弄 5 號」 is an address and 「302弄好了嗎」 is a question.
+const BEFORE = "(?<![0-9a-z]|[0-9][.,:/-]|[$]\\s*|民國\\s*)(?:(?<![一二三四五六七八九十])|(?![一二三四五六七八九十]))", AFTER = "(?![0-9a-z]|[.:/-][0-9]|\\s*之\\s*[0-9一二三四五六七八九十]|,000|[萬千百]|\\s*[元塊棟巷街段]|\\s*[弄路]\\s*[0-9一二三四五六七八九十])";
 
 // 「和平路 12 號 302」 and 「A 棟 302」 are somebody else's: our own homes are marks by the time a room is looked for. 「三樓的 302」 may be ours, and so may 「5 號 302 有繳嗎」.
 const NUM = "[0-9一二三四五六七八九十]", FOREIGN = `(?<!(?:[棟巷弄街路段廈區寓園苑村院]|[路街巷弄段]\\s*(?:${NUM}|-)+\\s*號(?:之${NUM}+)?(?:\\s*${NUM}+\\s*樓)?|(?<!${NUM}\\s*)樓)\\s*的?\\s*)`;
+
+/** 「114年11月」 is a year, also where a room is called 114. 「302年底」 is a room and a day. */
+const YEAR_KEY = /^(?:1[0-3][0-9]|(?:19|20)[0-9]{2})$/;
 
 /** Every name of these places, those of whole homes first and then the longest first, so that 「範例小屋 302」 is tried before 「302」. */
 export function placeNames(places: readonly OwnerPlace[]): PlaceName[] {
@@ -61,8 +64,8 @@ export function placeNames(places: readonly OwnerPlace[]): PlaceName[] {
     const flat = loose(bare(label)), last = loose(bare(place.roomLabel!));
     if (flat && last) add({ key: `${flat.key}-${last.key}`, source: `${flat.source}${ROOM}?${SEP}的?${SEP}${last.source}${ROOM}?` }, place);
   }
-  return [...names].sort(([a, one], [b, two]) => Number(two.home) - Number(one.home) || b.length - a.length || a.localeCompare(b)).map(([, one]) => ({
-    pattern: new RegExp(`${/^(?:\(\?:)?[0-9A-Za-z]/.test(one.source) ? BEFORE : new RegExp(`^${NUM}`).test(one.source) ? `(?<!${NUM})` : ""}${one.home ? "" : FOREIGN}${one.source}${one.home ? "" : AFTER}`, "giu"), home: one.home, places: [...one.places] }));
+  return [...names].sort(([a, one], [b, two]) => Number(two.home) - Number(one.home) || b.length - a.length || a.localeCompare(b)).map(([key, one]) => ({
+    pattern: new RegExp(`${/^(?:\(\?:)?[0-9A-Za-z]/.test(one.source) ? BEFORE : new RegExp(`^${NUM}`).test(one.source) ? `(?<!${NUM})` : ""}${one.home ? "" : FOREIGN}${one.source}${one.home ? "" : AFTER}${YEAR_KEY.test(key) ? "(?!\\s*年)" : ""}`, "giu"), home: one.home, places: [...one.places] }));
 }
 
 /** The rooms that the names in one question stand for. `around` = every name in the message: a home beside a room says which one is meant. `elsewhere` = it also names a place that isn't one of ours. */
