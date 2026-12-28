@@ -4,7 +4,7 @@
 -- then the answer is the button to the signed-in page, as before. No tenant, vendor, phone, account, bill, note or title of a repair is ever given out.
 -- Any month may be asked for since the owner has owned the home (Ron, 2026-12-27). Sums are those the owner's own pages show, and no other.
 -- Three switches: platform_settings.owner_group as before; owner_group_amounts for sums, without which this file gives none out; owner_home_days for the owner's page.
--- What was answered is kept for ten minutes' silence as two hashes, never as words. Two new columns, new functions, and app.owner_group_waiting and app.staff_line_channel ask for one switch more.
+-- What was answered is kept for ten minutes' silence as two hashes, never as words. Two new columns, new functions, and app.owner_group_waiting and app.owner_group_tap ask for one switch more.
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
@@ -200,7 +200,9 @@ BEGIN
  v:=jsonb_build_object('kind','button','month',to_char(v_month,'YYYY-MM'));
  -- Who else reads it. Nobody is guessed about: whoever LINE still has to be asked about holds it back.
  IF app.owner_group_others(g.id) OR EXISTS (SELECT 1 FROM app.owner_group_homes(g.id) h WHERE h.fresh IS NOT TRUE)
-  OR EXISTS (SELECT 1 FROM app.owner_group_to_ask(g.line_channel_id,g.group_hash,p_version) a WHERE a.needed) THEN RETURN v; END IF;
+  OR EXISTS (SELECT 1 FROM app.owner_group_to_ask(g.line_channel_id,g.group_hash,p_version) a WHERE a.needed) THEN
+  -- A home that isn't here, asked about without a month we are sure of: the button names none either.
+  RETURN CASE WHEN p_units='{}' AND p_month IS NULL THEN '{"kind":"button"}'::jsonb ELSE v END; END IF;
  -- What was named has to be one of the group's own homes, whoever says so.
  v_homes:=CASE WHEN p_units IS NULL THEN v_all ELSE ARRAY(SELECT DISTINCT u.property_id FROM public.units u WHERE u.org_id=g.org_id AND u.id=ANY(p_units) AND u.property_id=ANY(v_all) ORDER BY 1) END;
  IF v_homes='{}' THEN RETURN '{"kind":"nowhere"}'; END IF;
@@ -211,8 +213,8 @@ BEGIN
   SELECT coalesce(jsonb_agg(DISTINCT x.said),'[]'::jsonb),count(*) INTO v_rows,n FROM (SELECT app.owner_group_report(g.org_id,l.contact_id,v_month,v_today,v_all,v_sums) AS said FROM app.owner_group_linked(g.id) l
     WHERE EXISTS (SELECT 1 FROM public.property_owners po WHERE po.org_id=g.org_id AND po.owner_contact_id=l.contact_id AND po.property_id=ANY(v_homes) AND po.effective_from<=v_today AND (po.effective_to IS NULL OR po.effective_to>v_today))) x;
   IF n=0 OR v_rows @> '[{"state":"button"}]' THEN RETURN v; END IF;
-  -- Several owners whose reports stand differently: the asker says which home. Where that can't tell them apart, because the home has several owners or several homes were named, the reports' page does.
-  IF jsonb_array_length(v_rows)>1 AND (cardinality(v_homes)=1 OR (p_units IS NOT NULL AND p_one IS NOT TRUE)) THEN RETURN v; END IF;
+  -- Several owners whose reports stand differently: the asker says which home. Where that can't tell them apart, because the home has several owners, several homes were named or two have the same name, the reports' page does.
+  IF jsonb_array_length(v_rows)>1 AND (cardinality(v_homes)=1 OR (p_units IS NOT NULL AND (p_one IS NOT TRUE OR (SELECT count(DISTINCT p.name) FROM public.properties p WHERE p.org_id=g.org_id AND p.id=ANY(v_homes))<cardinality(v_homes)))) THEN RETURN v; END IF;
   IF jsonb_array_length(v_rows)>1 THEN RETURN jsonb_build_object('kind','which_report','month',to_char(v_month,'YYYY-MM')); END IF;
   IF v_rows @> '[{"state":"none"}]' THEN RETURN v_none; END IF;
   -- The sum is one owner's.
@@ -273,7 +275,7 @@ BEGIN
 END $$;
 
 -- The notice says that answers may name amounts, so no group starts while that switch is off for the company: neither on the page nor by a tap in LINE. A group that runs already goes on without sums.
--- Both as before but for that.
+-- Both as before but for that. A tap still counts every company with the groups' switch on: the group may be meant for the one without amounts.
 CREATE OR REPLACE FUNCTION app.owner_group_waiting(p_org uuid,p_token_hash text) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
@@ -282,12 +284,28 @@ BEGIN
   (SELECT jsonb_build_object('name',i.shown_name,'started',false) FROM app.owner_group_invites i WHERE i.token_hash=p_token_hash AND i.expires_at>clock_timestamp()
    AND app.owner_group_on(p_org) AND app.owner_group_amounts_on(p_org) AND app.owner_group_startable(i.line_channel_id) AND app.b137_channel_active(p_org,i.line_channel_id)));
 END $$;
-CREATE OR REPLACE FUNCTION app.staff_line_channel(p_org uuid) RETURNS uuid
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- SELECT c.id FROM public.line_channels c WHERE c.mode='platform_default' AND c.login_channel_id IS NOT NULL AND app.staff_line_on() AND app.owner_group_on(p_org) AND app.owner_group_amounts_on(p_org)
-  AND app.owner_group_startable(c.id) AND app.b137_channel_active(p_org,c.id)
-  AND EXISTS (SELECT 1 FROM public.organizations o WHERE o.id=p_org AND o.feature_flags @> '{"brand_v2":true,"brand_v3":true,"brand_v4":true}')
-$$;
+CREATE OR REPLACE FUNCTION app.owner_group_tap(p_channel uuid,p_group_hash text,p_identity_hash text,p_at timestamptz) RETURNS jsonb
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
+DECLARE i app.owner_group_invites; v_orgs uuid[]:='{}'; v_users uuid[]; v_id uuid;
+BEGIN
+ PERFORM app.owner_group_lock(p_group_hash);
+ SELECT x.* INTO i FROM app.owner_group_invites x WHERE x.line_channel_id=p_channel AND x.group_hash=p_group_hash AND x.expires_at>clock_timestamp() AND x.joined_at<=p_at FOR UPDATE;
+ IF i.token_hash IS NULL OR i.tap_token IS DISTINCT FROM i.token_hash OR app.staff_line_on() IS NOT TRUE OR app.owner_group_startable(p_channel) IS NOT TRUE THEN RETURN NULL; END IF;
+ SELECT array_agg(DISTINCT s.user_id) INTO v_users FROM app.staff_line_accounts s
+  WHERE s.identity_hash=p_identity_hash AND app.staff_line_may(s.org_id,s.user_id) AND app.staff_line_channel(s.org_id)=p_channel;
+ -- All companies of the person count, also one where they haven't connected: the group may be meant for that one.
+ IF cardinality(v_users)=1 THEN v_orgs:=app.staff_line_orgs(v_users[1]); END IF;
+ IF cardinality(v_orgs)=1 AND i.shown_name IS NOT NULL AND app.owner_group_amounts_on(v_orgs[1]) THEN
+  DELETE FROM app.owner_group_invites x WHERE x.token_hash=i.token_hash;
+  INSERT INTO app.owner_groups(org_id,line_channel_id,group_hash,token_hash,joined_at,shown_name) VALUES(v_orgs[1],i.line_channel_id,i.group_hash,i.token_hash,i.joined_at,i.shown_name) RETURNING id INTO v_id;
+  INSERT INTO public.audit_log(org_id,actor_user_id,actor_role,table_name,row_id,action,event_type,new_row)
+   VALUES(v_orgs[1],v_users[1],'app','owner_groups',v_id::text,'insert','owner_group_started','{"by":"line"}');
+  RETURN '{"do":"tell","round":0}';
+ END IF;
+ IF i.shown_at>clock_timestamp()-interval '10 minutes' THEN RETURN '{"do":"silent"}'; END IF;
+ UPDATE app.owner_group_invites x SET shown_at=clock_timestamp() WHERE x.token_hash=i.token_hash;
+ RETURN jsonb_build_object('do','card','joined',round(extract(epoch FROM i.joined_at)*1000));
+END $$;
 
 REVOKE ALL ON FUNCTION app.owner_group_amounts_on(uuid), app.owner_space_long(uuid), app.owner_space_bills(uuid,uuid,date), app.owner_space_month(uuid,uuid[],date[]), app.owner_space_repairs(uuid,uuid[],uuid[]), app.owner_report_shown(uuid), app.owner_group_report(uuid,uuid,date,date,uuid[],boolean), app.owner_group_places(uuid),
  app.owner_group_repairs(uuid,uuid[],boolean,uuid[],uuid[],boolean,text,uuid[],date,date), app.owner_group_facts(uuid,text,text,date,date,boolean,uuid[],uuid[],boolean,text,boolean), app.owner_group_reply(uuid,text,text,timestamptz,text,text[],text,date,date,boolean,uuid[],uuid[],boolean,text,boolean),
