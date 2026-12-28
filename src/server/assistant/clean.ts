@@ -95,7 +95,7 @@ const COUNT = "[0-9零〇一二兩三四五六七八九十百半幾]", TIMES = [
 ], times = (text: string) => TIMES.map(one => text.match(one)?.length ?? 0), fewer = (left: number[], had: number[]) => left.some((one, n) => one < had[n]);
 /** An account or a link may begin a month too: 「@小明2025/8」. */
 const GLUED = /(?:@|https?:\/\/|www\.)\S*[0-9]/;
-const MONTH_WORDS = `[0-9一二三四五六七八九十]月|(?<![0-9一二三四五六七八九十百千萬])${ONE_MONTH}\\s+月|元月|[去今前明]年|[上下這本當前後]+一?個?月|[0-9一二兩三四五六七八九十半幾]+\\s*個\\s*月|[上下前後]半年|第?[一二三四1-4]\\s*季`;
+const MONTH_WORDS = `[0-9一二三四五六七八九十]月[底初]?|月[底初]|(?<![0-9一二三四五六七八九十百千萬])${ONE_MONTH}\\s+月|元月|[去今前明]年|[上下這本當前後]+一?個?月|[0-9一二兩三四五六七八九十半幾]+\\s*個\\s*月|[上下前後]半年|第?[一二三四1-4]\\s*季`;
 /** 「這個月陳小姐」, 「8月大樓管理費」: the rules for people take up to four signs before a title or a building, and the month with them. A space between the two keeps it. Before a title every sign of a time counts, before a building only a plain month: 「藍天大樓」 is a name. Not behind a family name: 「王八月英小姐」 is one name. */
 const TIME_BEFORE = new RegExp(`(?<!${SURNAME})[年月季期天日號節假週底初](?:的)?(?=\\p{Script=Han}{1,3}(?:先生|小姐|太太|女士))|(?<!${SURNAME})(?:${MONTH_WORDS}|[0-9]\\s*[年日號])(?:的)?(?=\\p{Script=Han}{0,3}(?:社區|公寓|大廈|華廈|大樓)|\\p{Script=Han}{0,8}(?:有限公司|物業公司|物業管理公司))`, "gu");
 function apart(text: string, names: readonly RegExp[]): string {
@@ -137,11 +137,15 @@ const PAYER = new RegExp([
 
 /** Somebody who asks about other people names them in the middle of a sentence: 「請問林大文繳了嗎」, 「這個月林大文的 302 有匯嗎」. Only where the caller has names of places. */
 const ASKED = new RegExp(`${FULL_NAME}(?=[\\s\\p{P}]*(?:的\\s*)?(?:${PLACE}|已|剛|有|還|都|繳|匯|付|轉|住|在|那|房租|租金|這個月|上個月|[0-9]))`, "gu");
+/** The same right before a time, whatever the time is called: 「林大文八月」, 「林大文去年」, 「林大文Q1」. Not where the name itself would be the time, 「連上個月」. */
+const BEFORE_TIME = new RegExp(`(?!${SURNAME}\\p{Script=Han}?(?:[0-9一二兩三四五六七八九十百半幾上下這那本當同去今前每整元個年月季期]|最近|過[去年]|中秋|[寒暑]假|民國))${FULL_NAME}(?=\\s*(?:[^\\s\\p{P}A-Za-z]{0,6}[年月季期節假]|[一二兩三四五六七八九十]|[A-Za-z]|[^\\s\\p{P}]{0,2}${GONE}))`, "gu");
 /** A place none of the names stands for: a floor, a house number, a building, a room, or one of these behind a name. 「三樓的 302」 is about the 302, and 「5 號」 alone is a day. */
 const PLACE_NO = "[0-9一二三四五六七八九十]", UNKNOWN_PLACE = new RegExp([
   `(?<![0-9A-Za-z]|${PLACE_NO})${PLACE_NO}+\\s*(?:樓|[Ff](?![A-Za-z]))(?!\\s*的?\\s*${PLACE})`,
   `(?:${PLACE}|[0-9號樓])\\s*之\\s*${PLACE_NO}`, `(?:${PLACE_NO}|[A-Za-z])\\s*棟`, `${PLACE_NO}\\s*(?:巷|弄\\s*${PLACE_NO}|號房|室)`,
 ].join("|"), "u");
+/** A room behind somebody else's road, district or building: 「板橋區的302」. The rules for our own names leave it out, so beside one of ours it is a second place, and the first may only be a year: 「114 8月板橋區的302」. */
+const STRANGER = /[棟巷弄街路段廈區寓園苑村院]\s*的?\s*[0-9]{2,4}(?![0-9]|\s*[年月日號點元塊度,.:/-])/;
 
 /** 一萬二 = 12,000, 三千五 = 3,500, 1萬2 = 12,000, 1.2萬 = 12,000, 12,345. Null when it isn't one plain amount. */
 export function amountOf(text: string): number | null {
@@ -194,7 +198,7 @@ function withMarks(text: string, names: readonly RegExp[], homes: number): { tex
   }
   // With our marks in their places, so that a name is known by the room behind it, whatever the room is called.
   const over = (whole: string) => { let out = whole; for (const { from, to } of found) out = out.slice(0, from) + PLACE.repeat(to - from) + out.slice(to); return out; }, seen = over(text);
-  people = over(people).replace(PAYER, blank).replace(ASKED, blank);
+  people = over(people).replace(PAYER, blank).replace(ASKED, blank).replace(BEFORE_TIME, blank);
   const named: number[] = [];
   let out = "", at = 0;
   // One sign for each hidden part, however long it was.
@@ -207,7 +211,7 @@ function withMarks(text: string, names: readonly RegExp[], homes: number): { tex
   }
   rest(text.length);
   const yearly = roomYear(text, found.filter(one => one.index >= homes));
-  return { text: out, named, yearly, times: times(seen), elsewhere: cut || UNKNOWN_PLACE.test(seen) || seen.search(ON_ROAD) >= 0 };
+  return { text: out, named, yearly, times: times(seen), elsewhere: cut || found.length > 0 && STRANGER.test(seen) || UNKNOWN_PLACE.test(seen) || seen.search(ON_ROAD) >= 0 };
 }
 
 /**
