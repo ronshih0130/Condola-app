@@ -23,13 +23,6 @@ BEGIN
  IF app.owner_group_may_read(g.org_id,p_channel,p_identity_hash,p_policies) IS NOT TRUE THEN RETURN '{"do":"unread"}'; END IF;
  RETURN jsonb_build_object('do','read','groupId',g.id);
 END $$;
-CREATE OR REPLACE FUNCTION app.owner_group_may_read(p_org uuid,p_channel uuid,p_identity_hash text,p_policies text[]) RETURNS boolean
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- SELECT EXISTS (SELECT 1 FROM app.b033_line_identities i JOIN public.contacts c ON c.org_id=p_org AND c.user_id=i.user_id
-  JOIN public.line_account_links k ON k.org_id=c.org_id AND k.contact_id=c.id AND k.login_identity_id=i.id AND k.status::text='linked' AND k.unlinked_at IS NULL AND k.identity_verified_at IS NOT NULL AND k.persona='owner'
-  WHERE i.line_channel_id=p_channel AND i.provider_user_hash=p_identity_hash AND i.status='linked' AND i.unlinked_at IS NULL AND app.owner_group_owner_now(p_org,c.id)
-   AND (SELECT s.privacy_version=ANY(p_policies) FROM public.consents s WHERE s.user_id=i.user_id ORDER BY s.recorded_at DESC,s.id DESC LIMIT 1))
-$$;
 CREATE OR REPLACE FUNCTION app.owner_group_finish(p_group uuid,p_why text) RETURNS void
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE g app.owner_groups; uid uuid:=auth.uid();

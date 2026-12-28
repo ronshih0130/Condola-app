@@ -8,7 +8,10 @@ import { Client } from "pg";
 import { decisionSession, syntheticOwner } from "./b062-owner-payments.test.fixture";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
-import { OWNER_GROUP_NOTICE_VERSION as NOTICE } from "./line/owner-group/store";
+import { ownerGroupCopy as copy } from "@/i18n/lanes/line-owner-group";
+import type { HelperEvent } from "./line/helper/events";
+import { createOwnerGroup } from "./line/owner-group/respond";
+import { OWNER_GROUP_NOTICE_VERSION as NOTICE, ownerGroupStore, type OwnerAsked } from "./line/owner-group/store";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 
@@ -168,6 +171,51 @@ test("PLT-60 no state while a tenant may read it, while LINE has to be asked, or
   assert.deepEqual(await facts(g, { units: [randomUUID()] }), button, "and then nothing says whether a home is here"); await moved(g, [tenant.line], true); assert.equal((await facts(g))!.kind, "rooms");
   await q("UPDATE app.owner_group_people SET seen_at=seen_at-interval '25 hours' WHERE group_id=$1 AND identity_id=$2", [g.id, a.identity]); assert.deepEqual(await facts(g), button, "an owner we haven't seen for a day"); await heard(g, a.line); assert.equal((await facts(g))!.kind, "rooms");
   await moved(g, [a.line], true); assert.equal(await facts(g), null, "no owner left"); assert.equal(await facts(await group()), null);
+});
+/** From LINE's event to the words of the reply, with the real responder, store and database. Only what the AI would have understood is handed in, and the policy that lets people be read; no policy in force does so yet. */
+function group60(g: Group, members: () => Promise<void> = async () => {}) {
+  const sums = (asked: OwnerAsked) => ({ month: asked.month && `${asked.month}-01`, until: null, open: false, units: asked.about.units, rooms: asked.about.rooms, one: asked.about.one, kind: asked.broken, question: asked.question, sums: true });
+  let units: string[] | null = null;
+  const owners = createOwnerGroup({ log: () => {}, members, look: async () => null, keep: async run => run(), read: async ({ mayRead }) => await mayRead() ? { question: "paid", month: null, about: { units, rooms: units && units.map(() => null), one: false, whole: false }, broken: null } : null,
+    store: { ...ownerGroupStore, heard: (_channel, _group, line, at) => heard(g, line, at) as never, reply: (_channel, _group, line, _at, asked) => reply(g, { ...sums(asked), line }) as never, replyHolds: (id, _channel, _group, line, _at, asked) => holds(g, id, { ...sums(asked), line }),
+      called: (_channel, _group, line, at) => as("service_role", "SELECT app.owner_group_called($1,$2,$3,$4,$5,$6) v", [channel, g.hash, line, at, NOTICE, [POLICY]]), holds: (id, _channel, _group, line, at) => as("service_role", "SELECT app.owner_group_answer_holds($1,$2,$3,$4,$5,$6,$7) v", [id, channel, g.hash, line, at, NOTICE, [POLICY]]) } });
+  const say = (event: Partial<HelperEvent> & { kind: string }, person: string | null, people: string[] = [], at = new Date()) => owners({ at, groupId: `C${"0".repeat(32)}`, userId: null, ...event } as HelperEvent, { channelId: channel, group: g.hash, person, pepper: "local", people }, true);
+  return { say,
+    /** Everything the group reads after somebody asked about these rooms by @, as it would stand right before LINE is called. */
+    hear: async (person: string | null, about: string[] | null = null) => {
+      await q("DELETE FROM app.owner_group_answers"); await q("DELETE FROM app.owner_group_days"); units = about; const got = await say({ kind: "message", messageId: "1", text: "302繳了嗎", raw: "302繳了嗎", mentioned: true, others: false, called: true } as Partial<HelperEvent> & { kind: string }, person);
+      return !got?.messages.length || got.still && !await got.still() ? null : JSON.stringify(got.messages);
+    } };
+}
+/** One of the sentences that say nothing about any home, or silence. */
+const nothing = (said: string | null, why: string) => { assert.ok(said === null || [copy.paid, copy.nowhere, copy.called, copy.none.replace("{month}", "")].some(words => said.includes(words)), `${why}: ${said}`); assert.doesNotMatch(said ?? "", /已確認|尚未確認|已回報|還差|帳單|待出租|Synthetic|12,000/, why); };
+const open302 = async (person: Person, label = "302") => { const of = await unit(person.home, label); await bill(await lease(person.home, of), month(0), { due: 3 }); return of; };
+
+test("PLT-60 through to the answer: with a vendor, a tenant or an owner who rents here in the group, nobody reads a state, whoever asks and whatever they name", async () => {
+  const a = await owner(), b = await owner(), of = await open302(a), theirs = await open302(b), g = await groupOf(a), line = group60(g), quiet = async (why: string, ...people: Link[]) => { for (const who of [a.line, hex(), null, ...people.map(one => one.line)]) for (const units of [null, [of], [theirs]]) nothing(await line.hear(who, units), why); };
+  const open = async (why: string) => { assert.match((await line.hear(hex(), [of]))!, /302：.*尚未確認繳款/, why); nothing(await line.hear(a.line, [theirs]), "the home of an owner who isn't here"); }; await open("only the owner is here");
+  // A connected vendor who has never written: silence until LINE has been asked, and as long as they are in it.
+  const made = await syntheticOwner(db), vendor = await connect(made.contact, made.session.userId, "vendor"); await q("UPDATE contacts SET is_owner=false,is_vendor=true WHERE id=$1", [made.contact]);
+  try { await quiet("nobody has asked LINE about the vendor"); await asked(g, [vendor.identity], []); await quiet("the vendor is in it", vendor); await moved(g, [vendor.line], true, new Date(Date.now() + 2000)); await open("the vendor has left"); }
+  finally { /* Every other group would have to ask LINE about them too. */ await q("UPDATE line_account_links SET status='unlinked',unlinked_at=now() WHERE contact_id=$1", [made.contact]); }
+  // A tenant who wrote here, and whom LINE says it can't find.
+  const tenant = await tenantOf(a.home); await heard(g, tenant.line); await asked(g, [], [tenant.identity], new Date(Date.now() + 3000)); await quiet("LINE's no takes no writer out", tenant); await moved(g, [tenant.line], true, new Date(Date.now() + 4000)); await open("the tenant has left");
+  // An owner of the company who rents a home that is shown.
+  await tenantOf(a.home, b.contact); await quiet("nobody has asked LINE about this renter"); await asked(g, [b.identity], [], new Date(Date.now() + 5000)); await quiet("an owner who rents here is in it", b); await moved(g, [b.line], true, new Date(Date.now() + 9000)); await open("they have left");
+});
+test("PLT-60 through to the answer: who has left, stopped or came to an earlier start brings no home, however LINE's news arrive", async () => {
+  const a = await owner(), b = await owner(), c = await owner(), of = await open302(a), theirs = await open302(b), third = await open302(c), g = await groupOf(a, b), when = Date.now();
+  // LINE is asked last, and its answer is older than the leaving it overlapped with.
+  const line = group60(g, async () => { await asked(g, [b.identity], [], new Date(when + 1000)); }), hears = async (unit: string) => (await line.hear(hex(), [unit]))!; assert.match(await hears(theirs), /尚未確認繳款/);
+  const told = (await line.say({ kind: "joined", people: [] } as never, null, [hex()], new Date(when)))!; assert.ok(told.after, "LINE is asked only after the other events"); assert.deepEqual((await line.say({ kind: "parted", people: [] } as never, null, [b.line], new Date(when + 1000)))!.messages, []); await told.accepted!(); await told.after!(performance.now() + 10_000); await q("UPDATE app.owner_groups SET told_at=now()-interval '1 minute' WHERE id=$1", [g.id]);
+  nothing(await line.hear(hex(), [theirs]), "they have left"); assert.match(await hears(of), /尚未確認繳款/); assert.doesNotMatch((await line.hear(a.line))!, new RegExp(await one("SELECT name FROM properties WHERE id=$1", [b.home])));
+  // A late "joined" from before the account came.
+  await line.say({ kind: "joined", people: [] } as never, null, [c.line], ago(60 * 31)); await q("UPDATE app.owner_groups SET told_version=$2,told_at=now()-interval '1 minute' WHERE id=$1", [g.id, NOTICE]); nothing(await line.hear(hex(), [third]), "an earlier start");
+  // The end is the person's, also when the company enters them a second time with another home.
+  const words = await line.say({ kind: "message", messageId: "2", text: copy.stopSentence, raw: copy.stopSentence, mentioned: false, others: false, called: false } as never, a.line); assert.match(JSON.stringify(words!.messages), new RegExp(copy.stopped)); nothing(await line.hear(a.line, [of]), "stopped");
+  await q("UPDATE line_account_links SET status='unlinked',unlinked_at=now() WHERE contact_id=$1", [a.contact]); await q("UPDATE contacts SET user_id=NULL WHERE id=$1", [a.contact]); const again = await one("INSERT INTO contacts(org_id,display_name,is_owner,user_id) VALUES($1,'Synthetic second',true,$2) RETURNING id::text", [ORG_ID, a.user]), second = await home(); await owns(again, second);
+  await q("INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,login_identity_id,identity_verified_at,persona,is_friend) VALUES($1,$2,$3,'linked',now(),$4,now(),'owner',true)", [ORG_ID, again, channel, a.identity]); const room = await open302({ ...a, home: second });
+  await moved(g, [b.line], false, new Date(when + 5000)); await q("UPDATE app.owner_groups SET told_at=now()-interval '1 minute',told_version=$2 WHERE id=$1", [g.id, NOTICE]); assert.match(await hears(theirs), /尚未確認繳款/, "whoever is back is answered about"); for (const units of [[of], [room]]) nothing(await line.hear(a.line, units), "entered a second time");
 });
 test("PLT-60 any month since the home is theirs, no report of one that isn't over, and nothing about one to come", async () => {
   const a = await owner(), of = await unit(a.home, "302"), rents = await lease(a.home, of), g = await groupOf(a), ym = (n: number) => month(n).slice(0, 7), ask = (n: number, more: Ask = {}) => facts(g, { month: month(n), ...more });

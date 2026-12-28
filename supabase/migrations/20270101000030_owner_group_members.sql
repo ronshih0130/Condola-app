@@ -4,7 +4,7 @@
 -- An owner stops it with one sentence in the group or one press on their page. It holds for this LINE group, also when it is started again; only they take it back.
 -- This file says whose homes; no function here gives a home's state to anybody. Off with platform_settings.owner_group.
 -- LINE's numbers are never stored in the clear here. Two new tables (RLS on, no policy, no direct grants), one new column, new functions, and new bodies for
--- app.owner_group_heard, app.owner_group_may_read, app.owner_group_finish and app.owner_group_list.
+-- app.owner_group_heard, app.owner_group_finish and app.owner_group_list.
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
@@ -176,11 +176,6 @@ BEGIN
     WHERE k.login_identity_id=x.identity_id AND app.owner_group_outsider(k.id)) THEN greatest(x.left_at,excluded.left_at) ELSE x.left_at END;
 END $$;
 
--- As before, but whoever calls the helper by @ may be read, connected or not, once the policy in force says so. The caller of app.owner_group_heard looks only at
--- a message that LINE itself marked as a call. An empty list = nobody.
-CREATE OR REPLACE FUNCTION app.owner_group_may_read(p_org uuid,p_channel uuid,p_identity_hash text,p_policies text[]) RETURNS boolean
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$ SELECT coalesce(cardinality(p_policies),0)>0 $$;
-
 -- Private. Is this person's message compared with the one sentence that ends answers?
 CREATE FUNCTION app.owner_group_can_stop(p_group uuid,p_identity_hash text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
@@ -190,6 +185,8 @@ $$;
 
 -- As before, and whoever is connected to the company and writes after the notice is noted as being in the group. stop = this person is an owner here: their message is
 -- compared with the one sentence that ends the answers about their homes, whatever else may or may not be done with it.
+-- Whoever calls the helper by @ may be read, connected or not, once the policy in force says so; an empty list = nobody. The caller looks only at a message that LINE marked as a call.
+-- The first four notices say that only connected owners are read, and an app that still shows one of them also reads messages without a call. So after a way back to it the older rule holds.
 CREATE OR REPLACE FUNCTION app.owner_group_heard(p_channel uuid,p_group_hash text,p_identity_hash text,p_at timestamptz,p_version text,p_policies text[]) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
 DECLARE g app.owner_groups; i app.owner_group_invites; v_code boolean; v_stop jsonb;
@@ -209,7 +206,8 @@ BEGIN
  -- LINE's clock and ours are two clocks. Nothing written before the notice is read, however late LINE delivers it.
  IF p_at<g.told_at+interval '2 seconds' THEN RETURN '{"do":"silent"}'::jsonb||v_stop; END IF;
  PERFORM app.owner_group_note(g.id,p_identity_hash,false,p_at);
- IF app.owner_group_may_read(g.org_id,p_channel,p_identity_hash,p_policies) IS NOT TRUE THEN RETURN '{"do":"unread"}'::jsonb||v_stop; END IF;
+ IF (CASE WHEN p_version IN ('owner-group-notice-1','owner-group-notice-2','owner-group-notice-3','owner-group-notice-4') THEN app.owner_group_may_read(g.org_id,p_channel,p_identity_hash,p_policies)
+  ELSE coalesce(cardinality(p_policies),0)>0 END) IS NOT TRUE THEN RETURN '{"do":"unread"}'::jsonb||v_stop; END IF;
  RETURN jsonb_build_object('do','read','groupId',g.id)||v_stop;
 END $$;
 
