@@ -970,6 +970,10 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-set-groups button.b4-lk { padding:0; border:0; background:none; font-family:inherit; font-size:inherit; cursor:pointer; }
 .b4.b4.b4.b4 .b4-set-groups .b4-acts button.b4-lk { justify-self:center; }
 .b4.b4.b4.b4 .b4-set-groups .b4-list li > div { min-width:0; overflow-wrap:anywhere; }
+/* PLT-60: with owners added by hand a group is many lines long. Its own button stays beside its name, never beside one owner, and each owner's buttons stand under their line. */
+.b4.b4.b4.b4 .b4-set-groups .b4-list > li:has(.b4-by) { align-items:start; }
+.b4.b4.b4.b4 .b4-set-groups .b4-by { display:grid; margin-top:8px; }
+.b4.b4.b4.b4 .b4-set-groups .b4-by-acts { display:flex; flex-wrap:wrap; gap:0 20px; }
 .b4.b4.b4.b4 .b4-set-steps { display:grid; gap:8px; margin:0; padding-left:1.4em; list-style:decimal; }
 
 /* 團隊: people in one list, the rest of their actions in a panel */
