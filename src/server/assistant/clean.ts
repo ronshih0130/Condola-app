@@ -8,7 +8,7 @@ export type Kept = {
   value: number | null;
 };
 export type Cleaned =
-  | { status: "ok"; words: string; numbers: readonly Kept[]; held: boolean; /** Only with `names`: which of them stands behind [P1], [P2] and so on. */ named?: readonly number[]; /** Only with `names`: a floor, a house number or a room is named that none of them stands for. */ elsewhere?: boolean; /** Only with `names`: a date was hidden, or a number that may be its year, so the words no longer say when. */ undated?: boolean }
+  | { status: "ok"; words: string; numbers: readonly Kept[]; held: boolean; /** Only with `names`: which of them stands behind [P1], [P2] and so on. */ named?: readonly number[]; /** Only with `names`: a floor, a house number or a room is named that none of them stands for. */ elsewhere?: boolean; /** Only with `names`: a date was hidden, or a number that may be its year, so the words no longer say when. */ undated?: boolean; /** Only with `names`: a hidden number could be a year or a date, whatever stands beside it. An answer about a month isn't safe then. */ unsure?: boolean }
   /** Nothing to read: only signs or hidden parts. */
   | { status: "empty" }
   /** A sentence about being let in was all there was. It isn't sent. */
@@ -59,14 +59,14 @@ type Kind = typeof STAYS[number] | "year" | "born" | "amount" | "account" | "cod
  * A sum or the end of an account isn't one. Three digits are one where a rent can be about that year and a place of ours is named too, or a month stands beside them: 「101 3月」 is a room we don't know.
  * When in doubt it is one: then nobody is answered, instead of about another month. */
 const ONE_MONTH = "(?:1[0-2]|0?[1-9]|十[一二]?|[一二三四五六七八九])";
-const YEARLY = "[\\s,./的那~-]*(?:[整全]?年|[上下]半年|第?[一二三四1-4]季|[Qq][1-4](?![0-9])|[到至]\\s*[0-9]{3,4}\\s*年|[到至](?:現在|今)|至今|[以之][前後]|以來|起(?!來))";
+const YEARLY = "[\\s,./的那~-]*(?:(?:一整|[整全一])?年|每個?月|元月|[上下前後]半年|第?[一二三四1-4]季|[Qq][1-4](?![0-9])|[到至]\\s*[0-9]{3,4}\\s*年|[到至](?:現在|今)|至今|[以之][前後]|以來|起(?!來))";
 const MONTHLY = `[\\s,./的那~-]*${ONE_MONTH}(?:\\s*(?:月\\s*)?[、,到至~和跟-]\\s*${ONE_MONTH})*\\s*月|[./-](?:1[0-2]|0?[1-9])(?![0-9])`;
 const NEXT_YEARLY = new RegExp(`^(?:${YEARLY})`), NEXT_MONTHLY = new RegExp(`^(?:${MONTHLY})`), ANY_YEAR = /^(?:(?:19|20)[0-9]{2}|9[0-9]|1[0-3][0-9])$/, RENT_YEAR = /^(?:20[1-3][0-9]|109|11[0-9]|12[0-8])$/;
 /** `value` = a number with its unit, 「一百一十三」 as well as 「一萬二」; -1 = nobody can read it, like 「一百一三」. `beside` = a place of ours is named too, so a number is rather no room. */
 function hiddenYear(whole: string, digits: string | null, value: number | null, beside: boolean, before: string, after: string): boolean {
   if (value !== null) return (value < 0 || ANY_YEAR.test(String(value))) && !/[元塊$]/.test(whole) && (NEXT_YEARLY.test(after) || NEXT_MONTHLY.test(after));
   // 「8/20-9/5」 are days and months, and none of them is left.
-  if (whole.includes("/")) return true;
+  if (whole.includes("/") || /[0-9]\.[0-9]+\s*-\s*[0-9]+\.[0-9]/.test(whole)) return true;
   if (!digits) return /(?<![0-9])(?:(?:19|20)[0-9]{2}(?![0-9])|(?:9[0-9]|1[0-3][0-9]|2[0-9])[Qq][1-4]|[1-4][Qq](?:20)?2[0-9](?![0-9]))/.test(whole);
   if (/^(?:(?:19|20)[0-9]{2}|1[0-3][0-9])(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])?$/.test(digits)) return true;
   if (ANY_YEAR.test(digits) && (/民國\s*$/.test(before) || NEXT_YEARLY.test(after))) return true;
@@ -75,15 +75,24 @@ function hiddenYear(whole: string, digits: string | null, value: number | null, 
   if (beside && /^2[0-9](?:0[1-9]|1[0-2])$/.test(digits)) return true;
   return RENT_YEAR.test(digits) && (digits.length === 4 || beside || NEXT_MONTHLY.test(after) || /月\s*$/.test(before));
 }
-/** 「24-08」, 「24/8」 and 「24Q1」: the first can't be a month. 「8月20-9月5日」 goes with them, because its second month would be hidden and only half of the question left. */
-const SHORT_YEAR = /(?<![0-9/.-])(?:2[0-9](?:\/(?:1[0-2]|0?[1-9])|-(?:1[0-2]|0[1-9]|[1-9](?=\s*月)))(?![0-9/.-])|2[0-9]\s*[Qq][1-4](?![0-9])|[1-4]\s*[Qq]\s*2[0-9](?![0-9]))/;
-/** A room's name that is rather the year beside another room: 「112 8月302繳了嗎」, 「113整年302都繳了嗎」. No year when the two stand in one row, 「302和112 11月」, or each has its own month, 「112 11月跟114 12月」. */
+/** The same question without looking at the words beside it, except for money: could it be a year or a date at all? The list of words above can't be complete. */
+function maybeWhen(whole: string, digits: string | null, value: number | null, before: string, after: string): boolean {
+  if (/[元塊$]/.test(whole) || /(?:碼|帳號|[匯轉付繳]了?|[$])[是為:\s]*$/.test(before) || /^\s*(?:元(?!月)|塊)/.test(after)) return false;
+  if (value !== null) return value < 0 || ANY_YEAR.test(String(value));
+  return !digits || ANY_YEAR.test(digits) || /^(?:(?:(?:19|20)[0-9]{2}|1[0-3][0-9])(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])?|2[0-9](?:0[1-9]|1[0-2]))$/.test(digits);
+}
+/** 「24-08」, 「24/8」, 「24.8」 and 「24Q1」: the first can't be a month. 「8月20-9月5日」 goes with them, because its second month would be hidden and only half of the question left. */
+const SHORT_YEAR = /(?<![0-9/.-])(?:2[0-9](?:\/(?:1[0-2]|0?[1-9])|\.(?:1[0-2]|0?[1-9])(?!\s*[度萬千百元塊坪%])|-(?:1[0-2]|0[1-9]|[1-9](?=\s*月)))(?![0-9/.-])|2[0-9]\s*[Qq][1-4](?![0-9])|[1-4]\s*[Qq]\s*2[0-9](?![0-9]))/;
+/** A room's name that is rather the year beside another room: 「112 8月302繳了嗎」, 「113整年302都繳了嗎」. No year when they stand in one row, 「302和112 11月」 and 「110、111、112」, when each has its own month, 「112 11月跟114 12月」, or when nothing says a time at all, 「302繳了嗎?112呢」. */
 function roomYear(text: string, rooms: readonly { from: number; to: number; index: number }[]): boolean {
+  const spots = [...rooms].sort((a, b) => a.from - b.from), ROW = /^\s*(?:和|跟|與|及|或|還有|、|,|\/)*\s*$/;
+  const row = (from: number, to: number) => { const inside = spots.filter(one => one.from >= from && one.to <= to); return inside.slice(1).every((one, n) => { const gap = text.slice(inside[n].to, one.from); return ROW.test(gap) && gap.trim() !== ""; }); };
+  const time = new RegExp(`${YEARLY}|${MONTHLY}|[0-9]\\s*[./-]\\s*[0-9]|月`).test(text), of = (one: { to: number }) => /^\s*的\s*$/.test(text.slice(one.to, spots.find(next => next.from >= one.to)?.from ?? one.to));
   const timed = (at: number) => NEXT_YEARLY.test(text.slice(at)) || NEXT_MONTHLY.test(text.slice(at)), AND = "(?:和|跟|與|及|還有|、|,)\\s*$";
-  return rooms.some(one => RENT_YEAR.test(text.slice(one.from, one.to).trim()) && rooms.some(other => {
+  return rooms.some(one => RENT_YEAR.test(text.slice(one.from, one.to).trim()) && (time || of(one)) && rooms.some(other => {
     if (other.index === one.index) return false;
     const [first, second] = one.from < other.from ? [one, other] : [other, one], between = text.slice(first.to, second.from);
-    return !new RegExp(`^\\s*${AND}`).test(between) && !(timed(first.to) && timed(second.to) && new RegExp(AND).test(between));
+    return !row(first.from, second.to) && !(timed(first.to) && timed(second.to) && new RegExp(AND).test(between));
   }));
 }
 /** What may never be left: five digits near each other, in any writing. */
@@ -205,6 +214,7 @@ export function clean(text: string, names?: readonly RegExp[], homes = 0): Clean
   const numbers: Kept[] = [], tells: string[] = [];
   // 「21-5」 alone may be a room we don't know. Beside one of ours it is May 2021.
   let undated = yearly || SHORT_YEAR.test(marked) || named.length > 0 && /(?<![0-9/.-])2[0-9]-[1-9](?![0-9/.-])/.test(marked);
+  let unsure = false;
   words = words.replace(NUMBER, (whole, ...rest) => {
     const kind = rest.at(-1) as Partial<Record<Kind, string>>;
     if (STAYS.some(one => kind[one])) return whole;
@@ -216,7 +226,8 @@ export function clean(text: string, names?: readonly RegExp[], homes = 0): Clean
     const digits = plainly ? [...whole].map(sign => sign in DIGIT ? String(DIGIT[sign]) : /[0-9]/.test(sign) ? sign : "").join("") : null;
     numbers.push({ digits, value: kind.amount ? amountOf(whole) : (kind.code || kind.year) && digits ? Number(digits) : null });
     const at = rest.find(one => typeof one === "number") as number;
-    if (hiddenYear(whole, digits, kind.amount ? amountOf(whole) ?? -1 : null, named.length > 0, words.slice(0, at), words.slice(at + whole.length))) undated = true;
+    const value = kind.amount ? amountOf(whole) ?? -1 : null, before = words.slice(0, at), after = words.slice(at + whole.length);
+    undated ||= hiddenYear(whole, digits, value, named.length > 0, before, after); unsure ||= maybeWhen(whole, digits, value, before, after);
     tells.push(kind.amount ? "amount" : digits ? `${digits.length} digits` : "code");
     return `${OPEN}${"x".repeat(numbers.length)}${CLOSE}`;
   });
@@ -226,7 +237,7 @@ export function clean(text: string, names?: readonly RegExp[], homes = 0): Clean
   if (!/[\p{L}0-9\ue001\ue003]/u.test(words.replaceAll(HIDDEN, ""))) return { status: held ? "held" : "empty" };
   words = words.replace(/\ue003(\ue000+)\ue004/g, (_, count: string) => `[P${count.length}]`);
   words = words.replace(/\ue001(x+)\ue002/g, (_, count: string) => `[#${count.length} ${tells[count.length - 1]}]`).replaceAll(GONE, HIDDEN);
-  return [...words].length > AI_TEXT_MAX ? { status: "refused" } : { status: "ok", words, numbers, held, ...names && { named, elsewhere, undated } };
+  return [...words].length > AI_TEXT_MAX ? { status: "refused" } : { status: "ok", words, numbers, held, ...names && { named, elsewhere, undated, unsure } };
 }
 /** Our marks in cleaned words. */
 export const MARK = /\[#\d+ (?:amount|code|\d+ digits)\]/g;
