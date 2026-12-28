@@ -10,6 +10,9 @@ import { can } from "../../../server/perms";
 import { isUuid } from "../../../server/repair-rules";
 import type { Session } from "../../../server/types";
 import { NotificationDeniedV3, NotificationEmptyV3, NotificationErrorV3, NotificationListV3, NotificationLoadingV3, NotificationStyles } from "./notifications";
+import { ownerGroupOwn } from "../../../server/owner-group-own";
+import { saveOwnerGroupOwn } from "../../../server/owner-group-own-action";
+import { OwnerGroupsOwn } from "./owner-groups";
 import { NotificationPreferencesPanel } from "./preferences";
 import { NotificationDeniedV4, NotificationEmptyV4, NotificationErrorV4, NotificationListV4, NotificationLoadingV4 } from "../../v4/notifications";
 import { NotificationSettingsV4 } from "../../v4/notification-settings";
@@ -41,13 +44,17 @@ export async function NotificationsV3Route({ session, party, query, empty }: {
   if (busy) return <><NotificationStyles /><NotificationErrorV3 locale={session.locale} party={party} retryHref={retryHref} /></>;
   const persona = party === "t" ? "tenant" : "owner";
   const lineHref = party === "m" ? undefined : await notificationLineHref(session.orgId, persona);
+  // Without a group nothing is drawn, and a failed read leaves the rest of the page as it is.
+  const groups = party === "o" ? await ownerGroupOwn(session).catch(() => []) : [];
+  const own = groups.length ? <OwnerGroupsOwn key={`${session.orgId}:${session.userId}`} locale={session.locale} v4={v4} initial={groups} org={session.orgId} account={session.userId} save={saveOwnerGroupOwn} /> : null;
   if (v4) {
-    const settings = party === "m" ? null : <NotificationSettingsV4 key={`${session.orgId}:${session.userId}:${party}`} locale={session.locale} orgId={session.orgId} persona={persona} lineHref={lineHref} close={brandV3ShellCopy(session.locale).close} />;
+    const settings = party === "m" ? null : <><NotificationSettingsV4 key={`${session.orgId}:${session.userId}:${party}`} locale={session.locale} orgId={session.orgId} persona={persona} lineHref={lineHref} close={brandV3ShellCopy(session.locale).close} />{own}</>;
     return <Suspense fallback={<NotificationLoadingV4 locale={session.locale} party={party} />}>
       <NotificationsV4Content {...{ session, party, retryHref, settings }} cursor={query.cursor} /></Suspense>;
   }
   return <><NotificationStyles />
     {party !== "m" && <NotificationPreferencesPanel key={`${session.orgId}:${session.userId}:${party}`} locale={session.locale} orgId={session.orgId} persona={persona} lineHref={lineHref} />}
+    {own}
     <Suspense fallback={<NotificationLoadingV3 locale={session.locale} party={party} />}>
       <NotificationsV3Content session={session} party={party} cursor={query.cursor} retryHref={retryHref}
         empty={empty ?? <NotificationEmptyV3 locale={session.locale} party={party === "m" ? "o" : party} />} />

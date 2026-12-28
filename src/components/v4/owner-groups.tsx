@@ -52,7 +52,9 @@ function List({ c, locale, page, busy, linkLine, stop, trouble }: { linkLine?: b
   return <><Link className="b4-back b4-phone" href="/m/more"><Back />{brandV3NavigationCopy(locale).more}</Link>
     <h1 className="b4-h1">{c.title}</h1>{trouble}<p>{c.about}</p>
     {page.groups.length ? <ul className="b4-list" data-testid="owner-groups">{page.groups.map(group => <li key={group.id}><div><b><bdi>{group.name}</bdi></b>
-      <span className={`b4-st b4-line ${group.silent ? "warn" : "ok"}`}>{group.silent ? c.paused : c.inUse}</span>{group.silent ? <span className="b4-m b4-line">{group.silent === "channel" ? c.channel : c.off}</span> : null}<span className="b4-m b4-line">{c.since.replace("{date}", dayOf(group.startedAt))}</span></div>
+      <span className={`b4-st b4-line ${group.silent ? "warn" : "ok"}`}>{group.silent ? c.paused : c.inUse}</span>{group.silent ? <span className="b4-m b4-line">{group.silent === "channel" ? c.channel : c.off}</span> : null}
+      <span className="b4-m b4-line">{group.owners.length ? c.owners.replace("{owners}", () => group.owners.map(owner => c.owner.replace("{name}", () => owner.name).replace("{n}", String(owner.homes))).join(locale === "en" ? ", " : "、")) : c.noOwner}</span>
+      {group.others ? <span className="b4-m b4-line">{c.others}</span> : null}{group.joinedAt ? <span className="b4-m b4-line">{c.joined.replace("{date}", dayOf(group.joinedAt))}</span> : null}<span className="b4-m b4-line">{c.since.replace("{date}", dayOf(group.startedAt))}</span></div>
       <button type="button" className="b4-lk" disabled={busy} aria-label={`${c.stop} ${group.name}`} onClick={() => stop(group)}>{c.stop}</button></li>)}</ul> : <p className="b4-m">{c.none}</p>}
     {page.on ? <><h2 className="b4-h2">{c.howTitle}</h2><ol className="b4-set-steps">{c.how.map(line => <li key={line}>{line}</li>)}</ol><p className="b4-m">{c.howNote}</p>
       {linkLine ? <p className="b4-m" data-testid="owner-groups-line">{staffLineCopy[locale].hint} <Link className="b4-lk" href="/m/account?panel=line">{staffLineCopy[locale].connect}</Link></p> : null}</> : null}</>;

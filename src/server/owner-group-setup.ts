@@ -29,8 +29,9 @@ export async function ownerGroupMenu(session: Session): Promise<boolean> {
     && await tx(session.userId, client => ownerGroupsOpen(client, session.orgId), session, { readOnly: true }).catch(() => false);
 }
 
-/** `name` = what LINE calls the group. `silent` = why the helper says nothing there: "off" or "channel"; null = it answers. */
-export type OwnerGroup = { id: string; name: string; startedAt: string; silent: string | null };
+/** `name` = what LINE calls the group. `silent` = why the helper says nothing there: "off" or "channel"; null = it answers. `owners` = whom the helper knows in the group, with how
+ * many homes it answers about for them. `others` = a tenant or vendor is in it, so no home is answered about. `joinedAt` = when somebody last joined, whoever it was. */
+export type OwnerGroup = { id: string; name: string; startedAt: string; silent: string | null; owners: { name: string; homes: number }[]; others: boolean; joinedAt: string | null };
 /** The group behind the button in LINE. `name` null = LINE didn't say it yet, so there is no start. */
 export type OwnerGroupStart = { name: string | null; started: boolean };
 export type OwnerGroupPage = { /** ownerGroupsOpen. Off with groups left: the page still opens, so that they can be stopped. */ on: boolean; company: string; groups: OwnerGroup[];

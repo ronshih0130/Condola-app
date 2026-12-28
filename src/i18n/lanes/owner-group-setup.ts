@@ -2,10 +2,10 @@
 export const ownerGroupSetupCopy = {
   "zh-TW": {
     title: "屋主群組", close: "關閉", cancel: "取消",
-    about: "屋主在 LINE 群組詢問月報、繳款或報修時，小幫手會回覆按鈕，讓屋主登入查看。小幫手不會在群組說出金額、租客或房間。",
+    about: "群組成員在 LINE @租多啦小幫手，詢問月報、繳款或報修時，小幫手會回覆已加入屋主的物件，全群組都看得到。群組中請勿加入租客或廠商。",
     none: "尚未啟用任何屋主群組。", howTitle: "新增屋主群組", how: ["在 LINE 將「租多啦小幫手」加為好友。", "在屋主群組邀請「租多啦小幫手」。", "按小幫手傳的「啟用屋主群組」。"],
     howNote: "超過 24 小時未啟用時，小幫手會離開群組，需要重新邀請。群組裡已有其他 LINE 官方帳號時，無法加入小幫手。",
-    since: "{date} 啟用", inUse: "使用中", paused: "已暫停回答", off: "小幫手目前暫停服務，設定會保留。如需協助，請聯絡租多啦。", channel: "小幫手的 LINE 帳號目前無法使用，設定會保留。如需協助，請聯絡租多啦。",
+    since: "{date} 啟用", owners: "已加入的屋主：{owners}", owner: "{name}（{n} 個物件）", noOwner: "尚未辨認出群組內的屋主。屋主連結 LINE 後，在群組傳訊息即可加入。", others: "群組中有租客或廠商，因此小幫手只會提供登入查看的按鈕。", joined: "最近有人加入：{date}", inUse: "使用中", paused: "已暫停回答", off: "小幫手目前暫停服務，設定會保留。如需協助，請聯絡租多啦。", channel: "小幫手的 LINE 帳號目前無法使用，設定會保留。如需協助，請聯絡租多啦。",
     ask: "啟用屋主群組", company: "公司", group: "LINE 群組", check: "請先確認這是屋主群組，不是租客群組。", yes: "啟用", next: "啟用後，有人在群組傳訊息時，小幫手會先說明如何使用，之後才開始回答屋主。",
     // What LINE calls a group is asked with the next message there, so waiting alone doesn't bring it.
     noName: "目前無法顯示 LINE 群組的名稱，因此無法啟用。請先在群組傳一則訊息，再重新整理此頁。", reload: "重新整理",
@@ -16,10 +16,10 @@ export const ownerGroupSetupCopy = {
   },
   en: {
     title: "Owner groups", close: "Close", cancel: "Cancel",
-    about: "When owners ask about statements, payments or repairs in a LINE group, the helper replies with a button to sign in and look. The helper never mentions amounts, tenants or rooms in the group.",
+    about: "When somebody in a LINE group calls 「租多啦小幫手」 with @ and asks about statements, payments or repairs, the helper answers about the homes of the owners it knows there. Everyone in the group sees the answer. Please don't add tenants or vendors to the group.",
     none: "No owner group is on yet.", howTitle: "Add an owner group", how: ["In LINE, add 「租多啦小幫手」 as a friend.", "Invite 「租多啦小幫手」 to the owner group.", "Tap 「啟用屋主群組」 in the helper's message."],
     howNote: "If it isn't turned on within 24 hours, the helper leaves the group and has to be invited again. The helper can't join a group that already has another LINE official account.",
-    since: "On since {date}", inUse: "In use", paused: "Paused", off: "The helper is out of service at the moment. The setup is kept. For help, please contact Condola support.", channel: "The helper's LINE account isn't available at the moment. The setup is kept. For help, please contact Condola support.",
+    since: "On since {date}", owners: "Owners the helper knows: {owners}", owner: "{name} (homes: {n})", noOwner: "The helper hasn't recognised an owner in this group yet. Once an owner has linked LINE, a message from them in the group is enough.", others: "A tenant or vendor is in this group, so the helper only gives the button to sign in.", joined: "Somebody last joined on {date}", inUse: "In use", paused: "Paused", off: "The helper is out of service at the moment. The setup is kept. For help, please contact Condola support.", channel: "The helper's LINE account isn't available at the moment. The setup is kept. For help, please contact Condola support.",
     ask: "Turn on the owner group", company: "Company", group: "LINE group", check: "Please check that this is a group of owners, not of tenants.", yes: "Turn on", next: "When somebody writes in the group after that, the helper first explains how it works. Then it starts answering owners.",
     noName: "The name of the LINE group can't be shown at the moment, so it can't be turned on. Please send a message in the group first, then reload this page.", reload: "Reload",
     done: "The owner group is on.", doneNext: "The next time somebody writes in the group, the helper first explains how it works. Then it starts answering owners.", list: "View owner groups",

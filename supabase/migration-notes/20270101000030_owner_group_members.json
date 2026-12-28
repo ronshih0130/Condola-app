@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "PLT-60: two new tables (row security on, no policy, no direct grants), one new column on app.owner_groups, new functions, and new bodies for app.owner_group_heard, app.owner_group_may_read, app.owner_group_finish and app.owner_group_list. They say whose homes a group of owners is about and let an owner end it; no function gives a home's state to anybody. No row is seeded and no data changes; off with platform_settings.owner_group."
+}

@@ -65,7 +65,7 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
     const person = event.userId ? providerUserHash(channel.providerId, event.userId, channel.identityPepper) : null;
     const at: Where = { channelId: channel.channelId, pepper: channel.identityPepper, group, person, readBy, onAccepted };
     const people = event.kind === "joined" || event.kind === "parted" ? event.people.map(one => providerUserHash(channel.providerId, one, channel.identityPepper)) : [];
-    const owned = await owners(event, { channelId: channel.channelId, group, person, pepper: channel.identityPepper, readBy }, fresh);
+    const owned = await owners(event, { channelId: channel.channelId, group, person, people, pepper: channel.identityPepper, readBy }, fresh);
     // LINE tells it once: the draft from the old words goes, and an outsider pauses the group. Neither needs the words.
     if (owned?.unread && event.kind === "edit") await forget(event.messageId, true, at);
     if (owned?.unread && event.kind === "message" && person) await seen(channel, group, person, event.at);
@@ -97,8 +97,8 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
 
   const read = (raw: WebhookEvent, channel: HelperChannel) => {
     const env = deps.env ?? process.env, open = helperWindow(env, deps.now?.() ?? new Date()) !== null;
-    // After the test these are still handled on staging: deleting, and that somebody joined a group of owners, which LINE tells only once. No reply.
-    if (!open && !(env.CONDOLA_ENV === "staging" && ["unsend", "leave", "memberJoined"].includes(raw.type))) return null;
+    // After the test these are still handled on staging: deleting, and that somebody joined or left a group of owners, which LINE tells only once. No reply.
+    if (!open && !(env.CONDOLA_ENV === "staging" && ["unsend", "leave", "memberJoined", "memberLeft"].includes(raw.type))) return null;
     const event = readHelperEvent(raw, channel.destination);
     return event && { event, open };
   };

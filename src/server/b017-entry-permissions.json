@@ -188,6 +188,8 @@
   "src/server/b062-owner-payments.ts#ownerPendingPayments": null,
   "src/server/b062-owner-payments.ts#decideOwnerPayment": null,
   "src/server/owner-group-setup.ts#ownerGroupPage": null,
+  "src/server/owner-group-own.ts#ownerGroupOwn": null,
+  "src/server/owner-group-own-action.ts#saveOwnerGroupOwn": null,
   "src/server/owner-group-setup-actions.ts#startOwnerGroup": null,
   "src/server/owner-group-setup-actions.ts#stopOwnerGroup": null,
   "src/server/b062-owner-payment-actions.ts#ownerPendingPaymentsAction": null,

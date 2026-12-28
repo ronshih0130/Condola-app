@@ -12,7 +12,7 @@ const pictures = process.env.OWNER_GROUP_PICTURES, c = ownerGroupSetupCopy["zh-T
 const source = `
   import React, { useState } from "react"; import { createRoot } from "react-dom/client"; import { OwnerGroupsV4 } from "./src/components/v4/owner-groups";
   window.calls = []; window.answers = { start:"ok", stop:"ok" };
-  window.one = over => ({ id:"g1", name:"範例大樓屋主群", startedAt:"2026-12-27T02:00:00Z", silent:null, ...over });
+  window.one = over => ({ id:"g1", name:"範例大樓屋主群", startedAt:"2026-12-27T02:00:00Z", silent:null, owners:[{ name:"王範例", homes:2 }], others:false, joinedAt:null, ...over });
   const run = async (what, input) => { window.calls.push([what, input]); if (window.slow) await new Promise(done => { window.answer = done; }); const said = window.answers[what]; if (said === "lost") throw new Error("lost"); return said; };
   function App() { const [view, set] = useState({ on:true, company:"範例管理公司", groups:[], token:null, locale:"zh-TW" }); window.show = more => set(old => ({ ...old, ...more })); window.go = address => { window.address = address; };
     return <OwnerGroupsV4 key={view.token} locale={view.locale} org="org" token={view.token} linkLine={view.linkLine} page={{ on:view.on, company:view.company, groups:view.groups, ...("start" in view ? { start:view.start } : {}) }} startGroup={input => run("start", input)} stopGroup={input => run("stop", input)} />; }
