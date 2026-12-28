@@ -7,7 +7,7 @@ import { tenantPayeeDisplay, type PayeeAccount } from "./payee-rules";
 import { tenantPaymentHistory } from "./tenant-payment-history";
 import { tenantPayRead } from "./b090-tenant-pay-reader";
 import { lateBillNote, tenantReportRedo, withPaidAhead } from "./b090-tenant-home-rules";
-import { tenantReportEditEnabledForOrg } from "./b117-report-change";
+import { tenantPaySwitches } from "./b117-report-change";
 import { OWN_PENDING_LIMIT, payHistoryLines, tenantPayState, type OwnPendingReport, type PayHistoryLine, type StoppedBill, type TenantPayState } from "./b090-tenant-pay-rules";
 import { endedLeaseHome } from "../lib/tenant-pay-home";
 import type { Session } from "./types";
@@ -41,6 +41,8 @@ export type TenantPayView =
     ownPending?: OwnPendingReport[];
     /** B-117 gate (brand_v3 + tenant_report_edit, fail closed): OFF shows no 修改／撤回 and no edit or withdraw screen. */
     editEnabled?: boolean;
+    /** The account is the owner's and the owner confirms payments here. Otherwise the company does, whoever the account belongs to. */
+    ownerConfirms?: true;
     noticeMonth?: number;
     /** TEN-59-AC1: the ended lease's own page; its links and forms lead back there. Absent on 繳款. */
     home?: string;
@@ -48,7 +50,7 @@ export type TenantPayView =
     stopped?: StoppedBill[];
   };
 
-type Deps = { depositRest?: typeof tenantDepositRest; electricity?: typeof tenantBilledElectricity; read?: typeof tenantPayRead; history?: typeof tenantPaymentHistory; payee?: typeof tenantPayee; editEnabled?: (orgId: string) => Promise<boolean> };
+type Deps = { depositRest?: typeof tenantDepositRest; electricity?: typeof tenantBilledElectricity; read?: typeof tenantPayRead; history?: typeof tenantPaymentHistory; payee?: typeof tenantPayee; switches?: typeof tenantPaySwitches };
 
 function accountOf(account: PayeeAccount, number: string): TenantPayAccount {
   const text = (v: unknown) => typeof v === "string" && v.trim() ? v.trim() : null;
@@ -67,10 +69,9 @@ function accountOf(account: PayeeAccount, number: string): TenantPayAccount {
 export async function tenantPayView(session: Session, leaseId: string, deps: Deps = {}, ended = false, invoice?: string): Promise<TenantPayView> {
   const home = ended ? { home: endedLeaseHome(leaseId) } : {};
   const read = deps.read ?? tenantPayRead, readHistory = deps.history ?? tenantPaymentHistory, readPayee = deps.payee ?? tenantPayee;
-  const readEditEnabled = deps.editEnabled ?? ((orgId: string) => tenantReportEditEnabledForOrg(orgId));
   try {
     // B-117: the full gate decides only the 修改／撤回 actions (PR-061 a); the history shows every report truthfully.
-    const editEnabled = await readEditEnabled(session.orgId);
+    const { edit: editEnabled, ownerConfirms } = await (deps.switches ?? tenantPaySwitches)(session.orgId);
     const facts = await (ended ? read(session, leaseId, true) : invoice ? read(session, leaseId, false, invoice) : read(session, leaseId));
     if (facts.state === "off") return { state: "off" };
     if (facts.state !== "ready") return { state: "error", ...home };
@@ -114,7 +115,7 @@ export async function tenantPayView(session: Session, leaseId: string, deps: Dep
       // MGT-204-AC7a: once somebody else reported all of it, a month whose own reports were withdrawn doesn't ask for it either.
       history: payHistoryLines(facts.pay.months, facts.facts.othersReport ? facts.pay.billMonths.filter(bill => bill.state === "paid") : facts.pay.billMonths), ...(facts.pay.ownOnly && { ownOnly: true }), ...(facts.facts.othersReport && { othersReport: true as const }), olderMonths: facts.pay.olderMonths, ownPending: facts.pay.ownPending ?? [],
       ...(facts.pay.stopped?.length && { stopped: facts.pay.stopped }),
-      editEnabled, ...(noticeMonth ? {noticeMonth}:{}), ...home,
+      editEnabled, ...(ownerConfirms && account?.kind === "account" && account.payee === "owner" && { ownerConfirms: true as const }), ...(noticeMonth ? {noticeMonth}:{}), ...home,
     };
   } catch (error) {
     logServerError("b090_tenant_pay", error);

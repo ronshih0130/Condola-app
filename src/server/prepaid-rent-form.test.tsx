@@ -144,7 +144,7 @@ test("AC11: the tenant's first page and 「繳款」 say the same about a month 
     const read = async () => ({ state: "ready" as const, bill, facts, redo: false, pay: { today, lastLast5: null, months: [], olderMonths: false, ownPending: [], billMonths: [] } });
     const history = async (): Promise<TenantPaymentHistory> => ({ state: "ready", lease: { id: "l", status: "active", currency: "TWD", canReport: true, legacyPayeeVisible: false },
       bill: { ...bill, pending: false, lines: [] }, monthlyDue: [], reports: [], nextCursor: null, turn: { waiting: null, reReport: false } });
-    const deps = { read, history, repairs: async () => [], editEnabled: async () => false };
+    const deps = { read, history, repairs: async () => [], switches: async () => ({ edit: false, ownerConfirms: false }) };
     const home = await tenantHomeView(session, "l", { ...deps, today: () => today }), pay = await tenantPayView(session, "l", deps);
     assert.ok(home.state === "ready" && pay.state === "ready"); assert.deepEqual(pay.pay.headline, home.headline);
     for (const html of [renderToStaticMarkup(<TenantHomeV3 {...common} view={home} name="T" />), renderToStaticMarkup(<TenantPayV3 {...common} view={pay} place="B" brand="C" />)]) assert.ok(html.includes(words), html);

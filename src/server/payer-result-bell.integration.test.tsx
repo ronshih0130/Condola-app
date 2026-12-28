@@ -119,6 +119,8 @@ test.before(async () => {
   try { process.env.DEMO_MODE = "true"; process.env.ID_DOC_ENCRYPTION_KEY = randomBytes(32).toString("hex"); await resetAndSeed(); } finally {
     if (demo === undefined) delete process.env.DEMO_MODE; else process.env.DEMO_MODE = demo; if (key === undefined) delete process.env.ID_DOC_ENCRYPTION_KEY; else process.env.ID_DOC_ENCRYPTION_KEY = key;
   }
+  // Taken while the company has almost no payments: with these, a careless question goes through all of the company's payments.
+  await q("ANALYZE");
   for (const key2 of FLAGS) {
     await q("INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text,$3::text))) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [key2, ORG_ID, ORG2_ID]);
     await q("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true),plan_tier='beta' WHERE id=ANY($1::uuid[])", [[ORG_ID, ORG2_ID], key2]);
