@@ -3,12 +3,12 @@ import { linePushEntryOn, type LiffMode } from "../liff-url";
 import type { OwnerQuestion } from "./read";
 
 /** The notice for a group of owners. New meaning = new version, and every group is told again before anything is read. */
-export const OWNER_GROUP_NOTICE_VERSION = "owner-group-notice-2";
+export const OWNER_GROUP_NOTICE_VERSION = "owner-group-notice-3";
 /** The privacy policies that name groups and the AI. None does yet, so nobody's message is read. */
 export const OWNER_GROUP_POLICIES: readonly string[] = [];
 
-/** What may be done with this event. look = the button waits without the group's name, tell = the notice is due, read = this person's words may be read. */
-export type OwnerGroupStep = { do: "silent" } | { do: "look" } | { do: "tell"; round: number } | { do: "read"; groupId: string };
+/** What may be done with this event. look = the button waits without the group's name, tell = the notice is due, read = this person's words may be read, unread = they may not, but whoever calls the helper by @ gets the one fixed reply. */
+export type OwnerGroupStep = { do: "silent" } | { do: "unread" } | { do: "look" } | { do: "tell"; round: number } | { do: "read"; groupId: string };
 /** Everywhere null = this is not a group of owners; hashes only, never LINE's own numbers. */
 export interface OwnerGroupStore {
   /** The account was added. True = show the button with this token. `at` = LINE's time. */
@@ -24,6 +24,8 @@ export interface OwnerGroupStore {
   mayRead(groupId: string): Promise<boolean>;
   /** Checks everything again and counts the answer. Null = say nothing. `month` = YYYY-MM as the message names it. */
   answer(channelId: string, group: string, person: string | null, at: Date, question: OwnerQuestion, month: string | null): Promise<OwnerGroupSaid | null>;
+  /** LINE marked a call by @, and there is no answer for it. Counts the fixed reply; null = say nothing. */
+  called(channelId: string, group: string, person: string | null, at: Date): Promise<string | null>;
   /** The same check once more, right before LINE is called. */
   holds(answerId: string, channelId: string, group: string, person: string | null, at: Date): Promise<boolean>;
   /** LINE accepted the answer. */
@@ -46,6 +48,7 @@ export const ownerGroupStore: OwnerGroupStore = {
   mayRead: groupId => value("SELECT app.owner_group_read($1) AS value", [groupId]),
   answer: (channel, group, person, at, question, month) => value("SELECT app.owner_group_answer($1,$2,$3,$4,$5,$6,$7,$8) AS value",
     [channel, group, person, at, OWNER_GROUP_NOTICE_VERSION, OWNER_GROUP_POLICIES, question, month && `${month}-01`]),
+  called: (channel, group, person, at) => value("SELECT app.owner_group_called($1,$2,$3,$4,$5,$6) AS value", [channel, group, person, at, OWNER_GROUP_NOTICE_VERSION, OWNER_GROUP_POLICIES]),
   holds: (answerId, channel, group, person, at) => value("SELECT app.owner_group_answer_holds($1,$2,$3,$4,$5,$6,$7) AS value",
     [answerId, channel, group, person, at, OWNER_GROUP_NOTICE_VERSION, OWNER_GROUP_POLICIES]),
   answered: async answerId => { await value("SELECT app.owner_group_answered($1) AS value", [answerId]); },

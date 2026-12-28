@@ -187,6 +187,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/vendor-jobs/visit-propose/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/version/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/join/[token]/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/line-group/[token]/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/m/leases/[id]/signed/[pdfId]/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/m/leases/[id]/signed/route.ts:1 | HTTP handler executed above |
 | src/app/m/reports/export/route.ts:1 | Enumerated only; outside representative selection |

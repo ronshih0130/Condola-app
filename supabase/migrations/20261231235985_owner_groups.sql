@@ -1,7 +1,8 @@
 -- PLT-60: a LINE group of owners, started with one press. The account joins and shows a button; an admin or manager opens our page with it, signs in
 -- and starts the group for their company. This file has the waiting button, the group, its notice and whose words may be read there. It answers nothing.
 -- Off until platform_settings.owner_group and the company's flag owner_group are both on, and line_group_leave too; no row is seeded.
--- LINE's group and user numbers and the button's token are never stored, only keyed or domain-separated hashes. No text of a message, nobody's name.
+-- LINE's group and user numbers and the button's token are never stored, only keyed or domain-separated hashes. No text of a message. The group's name is
+-- kept while it waits or is in use; LINE may name a group after the people in it.
 -- Two new tables (RLS on, no policy, no direct grants), new functions, one new trigger, and a new body for app.line_group_set_up.
 BEGIN;
 SET LOCAL lock_timeout='5s';
@@ -100,7 +101,8 @@ BEGIN
   VALUES(g.org_id,uid,CASE WHEN uid IS NULL THEN 'app' ELSE 'authenticated' END,'owner_groups',g.id::text,'update','owner_group_ended',jsonb_build_object('why',p_why));
 END $$;
 
--- Private. One LINE group, one tie, whichever kind: everything that ties or unties a group takes this lock first.
+-- Private. One LINE group, one tie, whichever kind: everything that ties a group, and what LINE says about joining and leaving, takes this lock
+-- first. Staff who stop a group only hold its row.
 CREATE FUNCTION app.owner_group_lock(p_group_hash text) RETURNS void
 LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  SELECT pg_advisory_xact_lock(hashtextextended('condola:line-group-tie:' || p_group_hash,0))
@@ -158,7 +160,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 $$;
 
 -- Somebody wrote or sent something (p_identity_hash NULL = LINE didn't say who). NULL = not an owners' group. Otherwise what the caller may do:
--- look = the button waits without the group's name, tell = the notice is due, read = this person's words may be read, silent = nothing.
+-- look = the button waits without the group's name, tell = the notice is due, read = this person's words may be read, unread = the notice stands, but
+-- this person's words aren't read, silent = nothing at all.
 CREATE FUNCTION app.owner_group_heard(p_channel uuid,p_group_hash text,p_identity_hash text,p_at timestamptz,p_version text,p_policies text[]) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
 DECLARE g app.owner_groups;
@@ -171,7 +174,8 @@ BEGIN
  -- The message that brings the notice isn't read either.
  IF g.told_version IS DISTINCT FROM p_version THEN RETURN jsonb_build_object('do','tell','round',g.told_round); END IF;
  -- LINE's clock and ours are two clocks. Nothing written before the notice is read, however late LINE delivers it.
- IF p_at<g.told_at+interval '2 seconds' OR app.owner_group_may_read(g.org_id,p_channel,p_identity_hash,p_policies) IS NOT TRUE THEN RETURN '{"do":"silent"}'; END IF;
+ IF p_at<g.told_at+interval '2 seconds' THEN RETURN '{"do":"silent"}'; END IF;
+ IF app.owner_group_may_read(g.org_id,p_channel,p_identity_hash,p_policies) IS NOT TRUE THEN RETURN '{"do":"unread"}'; END IF;
  RETURN jsonb_build_object('do','read','groupId',g.id);
 END $$;
 

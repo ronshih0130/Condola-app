@@ -26,8 +26,8 @@ export function ownerAnswer(question: OwnerQuestion, month: string | null, link:
 
 /**
  * PLT-60, a LINE group of owners. When the account joins it shows the button that starts the group; then it says the notice and answers three
- * questions with a sentence and a button. Everything else is silence, and so is an AI that is down, slow, over its limit or unsure. Nobody's
- * words are stored or logged. `keep` tries again what LINE tells only once.
+ * questions with a sentence and a button. Whoever calls it by @ and gets no answer reads one fixed sentence. Everything else is silence, also when the AI is
+ * down, slow, over its limit or unsure. Nobody's words are stored or logged. `keep` tries again what LINE tells only once.
  */
 export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLook; log: (code: string) => void; read: OwnerReader; today?: () => string;
   startLink?: (token: string) => string | null; keep: <T>(run: () => Promise<T>, code: string) => Promise<T | null> }): OwnerGroupResponder {
@@ -43,7 +43,7 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     if (!uri) { deps.log("owner_group_no_link"); return null; }
     if (await deps.keep(() => store.invite(channelId, group, startTokenHash(token), when), "owner_group_invite_not_saved") !== true) return null;
     await name(channelId, group, groupId);
-    return { messages: [cardMessage([copy.start, copy.startBefore], [{ type: "uri", label: copy.startButton, uri }])] };
+    return { messages: [cardMessage([copy.start], [{ type: "uri", label: copy.startButton, uri }])] };
   }
   /** One message of an owner whose words may be read. */
   async function reply(text: string, groupId: string, { channelId, group, person, readBy }: At, when: Date): Promise<HelperAnswer> {
@@ -57,6 +57,12 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     const link = (next: string) => buildLiffUrl({ liffId: entry.liffId, mode: entry.mode, portal: "owner", orgId: got.orgId, next });
     return { messages: [ownerAnswer(wish.question, got.month, link, today)], still: () => store.holds(got.id, channelId, group, person, when),
       accepted: async () => { await deps.keep(() => store.answered(got.id), "owner_group_answered_not_saved"); } };
+  }
+  /** The one fixed reply to a call by @. LINE's mark brings it, never the words, and it is the same for everybody. */
+  async function called({ channelId, group, person }: At, when: Date): Promise<HelperAnswer> {
+    const id = await store.called(channelId, group, person, when);
+    return id ? { messages: [textMessage(copy.called)], still: () => store.holds(id, channelId, group, person, when),
+      accepted: async () => { await deps.keep(() => store.answered(id), "owner_group_answered_not_saved"); } } : SILENT;
   }
   /** For every message of every group: twice at once, without the long waits, so a failure here doesn't hold up the tenants' helper behind it. */
   const quick = async <T>(run: () => Promise<T>, code: string): Promise<T | null> => {
@@ -78,6 +84,8 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     const step = await quick(() => store.heard(channelId, group, at.person, event.at), "owner_group_heard_not_saved");
     // Nobody has started it yet: a tenants' code posted here still counts.
     if (step?.do === "look") { await name(channelId, group, event.groupId); return null; }
-    return step?.do === "read" && event.kind === "message" ? reply(event.text, step.groupId, at, event.at) : act(step);
+    if (event.kind !== "message") return act(step);
+    const answer = step?.do === "read" ? await reply(event.text, step.groupId, at, event.at) : act(step);
+    return event.called && (step?.do === "unread" || (step?.do === "read" && !answer?.messages.length)) ? called(at, event.at) : answer;
   };
 }

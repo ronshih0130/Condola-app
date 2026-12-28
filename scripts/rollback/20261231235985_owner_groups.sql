@@ -1,4 +1,4 @@
--- Put the previous app version back first: the new one calls these functions. The owners' groups and the buttons that wait are deleted; the log stays.
+-- 20261231235990 goes back before this one. Put the previous app version back first: the new one calls these functions. The owners' groups and the buttons that wait are deleted; the log stays.
 -- Leaving is switched off first: without these tables every such group looks unknown, and the account would leave it at its next message. Then remove platform_settings.owner_group.
 BEGIN;
 SET LOCAL lock_timeout='5s';

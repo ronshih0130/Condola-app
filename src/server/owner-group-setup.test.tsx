@@ -9,7 +9,7 @@ import type { Session } from "./types";
 test("PLT-60 the page's sentences: both languages complete, and nothing that must not stand there", () => {
   const { "zh-TW": zh, en } = ownerGroupSetupCopy, slots = (value: string | readonly string[]) => [...new Set([value].flat().join("").match(/\{\w+\}/g) ?? [])].sort();
   assert.deepEqual(Object.keys(zh), Object.keys(en)); for (const key of Object.keys(zh) as (keyof typeof zh)[]) assert.deepEqual(slots(zh[key]), slots(en[key]), key);
-  assert.doesNotMatch(JSON.stringify([ownerGroupSetupCopy, ownerGroupCopy]), /119|您|輪到|還沒/); assert.doesNotMatch(zh.bad + en.bad, /公司|company|過期|expired|不存在/, "the bad link gives no reason"); assert.match(ownerGroupCopy.startButton, /屋主群組/);
+  assert.doesNotMatch(JSON.stringify([ownerGroupSetupCopy, ownerGroupCopy]), /119|您|輪到|還沒/); assert.doesNotMatch(zh.bad + zh.badNext + en.bad + en.badNext, /過期|24|expired|不存在|其他公司|another company/, "the bad link gives no reason"); assert.match(ownerGroupCopy.startButton, /屋主群組/);
 });
 test("PLT-60 the menu: only where the layout says so", () => {
   const session = { kind: "staff", role: "manager", locale: "zh-TW", userId: "u", orgId: "o", environment: "live", permissions: null } as unknown as Session, links = (ownerGroups?: boolean) => JSON.stringify(areasFor(session, ownerGroups === undefined ? {} : { ownerGroups }));

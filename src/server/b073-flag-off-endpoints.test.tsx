@@ -3782,19 +3782,23 @@ test("PLT-60 a start reaches the database as a hash, a lost answer is asked agai
 });
 
 test("PLT-60 the button in the group leads everybody the same way: to the page, or to the sign-in and then the page", async () => {
-  const link = requireHere("./line/group-link") as typeof import("./line/group-link"), token = link.newStartToken(); let session: object | null = null;
-  const { GET } = compile(read("src/app/line-group/[token]/route.ts"), { "@/server/line/group-link": link, "@/server/session": { readSession: async () => session } }) as typeof import("../app/line-group/[token]/route");
+  const link = requireHere("./line/group-link") as typeof import("./line/group-link"), token = link.newStartToken(); let session: object | null = null, terms = false;
+  const { GET } = compile(read("src/app/line-group/[token]/route.ts"), { "@/server/line/group-link": link, "@/server/session": { readSession: async () => session }, "@/server/consent-gate": { resolveEntryLocation: async (next: string) => terms ? `/consent?next=${encodeURIComponent(next)}` : next } }) as typeof import("../app/line-group/[token]/route");
   const go = async (value: string) => { const answer = await GET(new Request(`https://local.invalid/line-group/${value}?openExternalBrowser=1`), { params:Promise.resolve({ token:value }) }); assert.deepEqual([answer.status, answer.headers.get("referrer-policy"), answer.headers.get("cache-control")], [303, "no-referrer", "private, no-store"]); return answer.headers.get("location"); };
   assert.equal(await go(token), `/login?next=${encodeURIComponent(`/m/owner-groups?start=${token}`)}`); assert.equal(await go("//evil.example"), "/login?next=%2Fm%2Fowner-groups");
   session = { kind:"tenant" }; assert.equal(await go(token), `/m/owner-groups?start=${token}`); assert.equal(await go("x"), "/m/owner-groups");
+  terms = true; assert.equal(await go(token), `/consent?next=${encodeURIComponent(`/m/owner-groups?start=${token}`)}`, "new terms first, and the token isn't lost");
 });
 
-test("PLT-60 the page passes on what the link carries, once, and is 404 for everybody else", async () => {
-  let shown: unknown = { on:true }, asked: unknown[] = [], props: { token?: unknown } = {}, role = "manager";
+test("PLT-60 the page passes on what the link carries, once, and is 404 for everybody else without a link", async () => {
+  let shown: unknown = { on:true }, asked: unknown[] = [], props: { token?: unknown } = {}, role = "manager", v4 = true;
   const page = compile(read("src/app/m/owner-groups/page.tsx"), name => name.endsWith("/owner-groups") ? { OwnerGroupsV4: (given: object) => { props = given; return null; } } : name.endsWith("-actions") ? {}
     : name.endsWith("/owner-group-setup") ? { mayOwnerGroups: (s: { role: string }) => s.role === "manager", ownerGroupPage: async (_s: unknown, token: unknown) => { asked.push(token); return shown; } } : name === "@/server/consent-gate" ? { requireCurrentConsent: async () => {} } : name === "@/server/session" ? { getSession: async () => ({ kind:"staff", role, orgId:ORG, environment:"live", locale:"zh-TW" }) }
-    : name === "@/server/flag-gate" ? { FLAG_GATE } : name === "next/navigation" ? { notFound: () => { throw new Error("404"); } } : requireHere(name)).default as (props: object) => Promise<React.ReactElement>;
+    : name === "@/server/brand-v4" ? { pageBrandV4: async () => v4 } : name === "@/server/flag-gate" ? { FLAG_GATE } : name === "next/navigation" ? { notFound: () => { throw new Error("404"); } } : requireHere(name)).default as (props: object) => Promise<React.ReactElement>;
   const open = async (query: object) => { asked = []; renderToStaticMarkup(await page({ searchParams:Promise.resolve(query) })); return [...asked, props.token]; };
   assert.deepEqual([await open({}), await open({ start:"abc" }), await open({ start:"" }), await open({ start:["a", "b"] })], [[null, null], ["abc", "abc"], ["", ""], ["", ""]]);
-  shown = null; await assert.rejects(open({}), /404/); shown = { on:true }; role = "accountant"; asked = []; await assert.rejects(page({ searchParams:Promise.resolve({ start:"abc" }) }), /404/); assert.deepEqual(asked, []);
+  // A link gets the same words from whoever may not start anything here; without one, or on 3.0, there is no such address.
+  shown = null; await assert.rejects(open({}), /404/); assert.deepEqual([await open({ start:"abc" }), (props as { page?: unknown }).page], [["abc", "abc"], null]);
+  shown = { on:true }; role = "accountant"; await assert.rejects(open({}), /404/); assert.deepEqual([await open({ start:"abc" }), (props as { page?: unknown }).page], [["abc"], null], "nothing is read for them");
+  v4 = false; await assert.rejects(open({ start:"abc" }), /404/); assert.deepEqual(asked, []);
 });

@@ -315,12 +315,6 @@ const CLASSIFIED: Record<string, Entry> = {
   // tenant filed, so it names the main tenant. The reporter is stored data, not the caller; a paused member entered it as staff
   // too, so no predicate. It authorises no one and no API role may execute it.
   "app.mgt204_repair_tenant(p_org uuid, p_lease uuid, p_reporter uuid)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "705fa0a9af633ca946e75f0608bf6d08" },
-  // PLT-60 (20261231235985): is somebody who was seen in a LINE group staff of the company? Only so that their presence doesn't silence
-  // the helper there, as another tenant's or a vendor's does. The person asked about is stored data, not the caller, and being staff opens
-  // nothing: an owners' group answers its owners, a tenants' group the tenants of its lease. A paused member is staff too, so no predicate. No API role may execute
-  // them. The third 'active' literal of the first one is the state of a LINE account's owner, not a membership.
-  "app.helper_is_staff(p_org uuid, p_identity_hash text)": { cls: "not_a_caller_grant", active: 3, guarded: 0, fp: "c60413477695716e70c25740bc88571d" },
-  "app.owner_group_is_staff(p_org uuid, p_user uuid)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "869c0310e83f21eb8a85dad51985af39" },
 };
 // Reachable plpgsql functions that run dynamic SQL. Each was read: the statement is a fixed
 // LOCK TABLE over regclass arguments and can call no function. Pinned, so a change re-opens it.

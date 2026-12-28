@@ -1,6 +1,7 @@
 -- PLT-60: the helper answers three questions in a group of owners with one sentence and the button to a signed-in page: the report, what was paid, repairs.
 -- Never a state, an amount, a tenant or a home, and the same for whoever asks.
--- It saves what was asked (one of three names and a month), without a word of anybody and without who asked; 90 days, app.owner_group_purge.
+-- Whoever calls the helper with LINE's own @ mark and gets no answer reads one fixed sentence, at most once an hour in a group.
+-- It saves what was asked (one of three names and a month, or 'called'), without a word of anybody and without who asked; 90 days, app.owner_group_purge.
 -- Off with platform_settings.owner_group. Two new tables (RLS on, no policy, no direct grants), new functions, new bodies for app.owner_group_purge
 -- and app.helper_ai_reserve, one more purpose for app.helper_ai_calls.
 BEGIN;
@@ -10,7 +11,7 @@ SET LOCAL statement_timeout='60s';
 CREATE TABLE app.owner_group_answers (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
  group_id uuid NOT NULL REFERENCES app.owner_groups(id) ON DELETE CASCADE,
- question text NOT NULL CHECK (question IN ('report','paid','repair')),
+ question text NOT NULL CHECK (question IN ('report','paid','repair','called')),
  -- The first day of the month that was meant. NULL = no month in the answer.
  month date CHECK (month=date_trunc('month',month)::date),
  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -69,12 +70,30 @@ BEGIN
  RETURN jsonb_build_object('id',v_id,'orgId',g.org_id,'month',to_char(v_month,'YYYY-MM'));
 END $$;
 
+-- Somebody called the helper with LINE's @ mark and there is no answer for them. The one fixed reply, the same for everybody: once an hour in a group, and one
+-- of the day's 30. NULL = say nothing. Neither the words nor who called is given to this function's row.
+CREATE FUNCTION app.owner_group_called(p_channel uuid,p_group_hash text,p_identity_hash text,p_at timestamptz,p_version text,p_policies text[]) RETURNS uuid
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
+DECLARE h jsonb:=app.owner_group_heard(p_channel,p_group_hash,p_identity_hash,p_at,p_version,p_policies); g app.owner_groups; v_id uuid;
+BEGIN
+ IF h IS NULL OR h->>'do' NOT IN ('read','unread') THEN RETURN NULL; END IF;
+ g:=app.owner_group_of(p_channel,p_group_hash);
+ IF EXISTS (SELECT 1 FROM app.owner_group_answers a WHERE a.group_id=g.id AND a.question='called'
+   AND (a.accepted_at>clock_timestamp()-interval '1 hour' OR (a.accepted_at IS NULL AND a.created_at>clock_timestamp()-interval '1 minute'))) THEN RETURN NULL; END IF;
+ INSERT INTO app.owner_group_days AS d (group_id,day,answer_count) SELECT g.id,(now() AT TIME ZONE o.timezone)::date,1 FROM public.organizations o WHERE o.id=g.org_id
+  ON CONFLICT (group_id,day) DO UPDATE SET answer_count=d.answer_count+1 WHERE d.answer_count<30;
+ IF NOT FOUND THEN RETURN NULL; END IF;
+ INSERT INTO app.owner_group_answers(group_id,question) VALUES(g.id,'called') RETURNING id INTO v_id;
+ RETURN v_id;
+END $$;
+
 -- Asked right before the reply goes to LINE: is everything still so? False = nothing is sent.
 CREATE FUNCTION app.owner_group_answer_holds(p_answer uuid,p_channel uuid,p_group_hash text,p_identity_hash text,p_at timestamptz,p_version text,p_policies text[]) RETURNS boolean
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
 DECLARE h jsonb:=app.owner_group_heard(p_channel,p_group_hash,p_identity_hash,p_at,p_version,p_policies);
 BEGIN
- RETURN coalesce(h->>'do'='read' AND EXISTS (SELECT 1 FROM app.owner_group_answers a WHERE a.id=p_answer AND a.group_id=(h->>'groupId')::uuid AND a.accepted_at IS NULL),false);
+ RETURN EXISTS (SELECT 1 FROM app.owner_group_answers a JOIN app.owner_groups g ON g.id=a.group_id WHERE a.id=p_answer AND a.accepted_at IS NULL
+  AND g.line_channel_id=p_channel AND g.group_hash=p_group_hash AND g.ended_at IS NULL AND (h->>'do'='read' OR (a.question='called' AND h->>'do'='unread')));
 END $$;
 
 CREATE FUNCTION app.owner_group_answered(p_answer uuid) RETURNS void
@@ -108,9 +127,10 @@ BEGIN
  -- One at a time, so two calls together cannot pass the cap.
  PERFORM pg_advisory_xact_lock(hashtextextended('condola:helper-ai-spend',0));
  IF (SELECT coalesce(sum(coalesce(c.cost_nano,c.reserved_nano)),0) FROM app.helper_ai_calls c)+p_nano>1000000000 THEN RETURN NULL; END IF;
- -- Groups of owners have US$0.10 of it to themselves: they never get more, and nobody else gets theirs.
+ -- Groups of owners have US$0.10 of it to themselves: they never get more, and nobody else gets theirs while they are switched on.
  IF (SELECT coalesce(sum(coalesce(c.cost_nano,c.reserved_nano)),0) FROM app.helper_ai_calls c WHERE (c.purpose='owner_group')=(p_purpose='owner_group'))+p_nano
-  >(CASE WHEN p_purpose='owner_group' THEN 100000000 ELSE 900000000 END) THEN RETURN NULL; END IF;
+  >(CASE WHEN p_purpose='owner_group' THEN 100000000
+   WHEN EXISTS (SELECT 1 FROM public.platform_settings WHERE key='owner_group' AND value->'enabled'='true'::jsonb) THEN 900000000 ELSE 1000000000 END) THEN RETURN NULL; END IF;
  IF p_purpose='owner_group' AND NOT EXISTS (SELECT 1 FROM app.owner_groups g WHERE g.ended_at IS NULL AND app.owner_group_on(g.org_id)) THEN RETURN NULL; END IF;
  -- The made-up list may use at most US$0.30 of it, so it cannot take the group's money.
  IF p_purpose='check' AND (SELECT coalesce(sum(coalesce(c.cost_nano,c.reserved_nano)),0) FROM app.helper_ai_calls c WHERE c.purpose='check')+p_nano>300000000 THEN RETURN NULL; END IF;
@@ -124,8 +144,8 @@ BEGIN
  RETURN v_id;
 END $$;
 
-REVOKE ALL ON FUNCTION app.owner_group_read(uuid), app.owner_group_answer(uuid,text,text,timestamptz,text,text[],text,date),
+REVOKE ALL ON FUNCTION app.owner_group_read(uuid), app.owner_group_answer(uuid,text,text,timestamptz,text,text[],text,date), app.owner_group_called(uuid,text,text,timestamptz,text,text[]),
  app.owner_group_answer_holds(uuid,uuid,text,text,timestamptz,text,text[]), app.owner_group_answered(uuid) FROM PUBLIC,anon,authenticated,service_role;
-GRANT EXECUTE ON FUNCTION app.owner_group_read(uuid), app.owner_group_answer(uuid,text,text,timestamptz,text,text[],text,date),
+GRANT EXECUTE ON FUNCTION app.owner_group_read(uuid), app.owner_group_answer(uuid,text,text,timestamptz,text,text[],text,date), app.owner_group_called(uuid,text,text,timestamptz,text,text[]),
  app.owner_group_answer_holds(uuid,uuid,text,text,timestamptz,text,text[]), app.owner_group_answered(uuid) TO service_role;
 COMMIT;

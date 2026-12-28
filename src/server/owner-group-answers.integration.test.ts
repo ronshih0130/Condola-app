@@ -84,7 +84,7 @@ test("PLT-60 another company's owner, a former owner, a tenant, a vendor and som
   await accept(without.user, "another-policy"); assert.equal(await ask(g, without.line), null); assert.equal(await kept(), before);
   await accept(without.user); assert.ok(await ask(g, without.line), "agreed now"); assert.ok(await ask(g, a.line, "paid"), "the others being there changes nothing");
   // The app's own calls: no policy names groups yet, so nobody is read, whoever asks.
-  assert.equal(await ownerGroupStore.answer(channel, g.hash, a.line, new Date(), "report", null), null); assert.equal((await ownerGroupStore.heard(channel, g.hash, a.line, new Date()))!.do, "silent");
+  assert.equal(await ownerGroupStore.answer(channel, g.hash, a.line, new Date(), "report", null), null); assert.equal((await ownerGroupStore.heard(channel, g.hash, a.line, new Date()))!.do, "unread");
 });
 test("PLT-60 what changed between question and answer stops the reply", async () => {
   const when = month(-2), changes: [string, (a: Person, g: Group) => Promise<unknown>][] = [
@@ -108,6 +108,17 @@ test("PLT-60 the same question isn't answered twice in ten minutes, and a month 
   for (const far of [month(-13), month(2), "2020-01"]) { await q("DELETE FROM app.owner_group_answers"); assert.equal(await ask(g, a.line, "report", far).then(got => got!.month), null, far); }
   for (const question of ["rents", "costs", "none", ""]) assert.equal(await ask(g, a.line, question), null, question);
   assert.deepEqual(Object.keys((await q("SELECT * FROM app.owner_group_answers"))[0]).sort(), ["accepted_at", "created_at", "group_id", "id", "month", "question"], "no text and no person");
+});
+test("PLT-60 a call by @ gets one fixed reply an hour in a group, whoever calls, never before the notice, and as one of the day's 30", async () => {
+  const a = await owner(), g = await group(), call = (at: Group, line: string | null, when = new Date()) => as<string | null>("service_role", "SELECT app.owner_group_called($1,$2,$3,$4,$5,$6) v", [channel, at.hash, line, when, OWNER_GROUP_NOTICE_VERSION, [POLICY]]);
+  const holdsFor = (at: Group, answer: string, line: string | null) => as<boolean>("service_role", "SELECT app.owner_group_answer_holds($1,$2,$3,$4,now(),$5,$6) v", [answer, channel, at.hash, line, OWNER_GROUP_NOTICE_VERSION, [POLICY]]), back = (minutes: number) => q("UPDATE app.owner_group_answers SET created_at=created_at-make_interval(mins=>$2),accepted_at=accepted_at-make_interval(mins=>$2) WHERE group_id=$1", [g.id, minutes]);
+  const first = (await call(g, null))!; assert.ok(first, "LINE didn't say who"); assert.equal(await call(g, hex()), null, "on its way"); assert.equal(await holdsFor(g, first, null), true); assert.equal(await holdsFor(await group(), first, null), false, "another group's");
+  await back(2); const second = (await call(g, a.line))!; assert.ok(second, "LINE never took the first one; an owner whose question has no answer reads the same"); await answered(second); assert.equal(await holdsFor(g, second, a.line), false, "sent once");
+  await back(58); assert.equal(await call(g, hex()), null, "within the hour"); await back(3); const third = (await call(g, hex()))!; assert.ok(third); assert.deepEqual(await q("SELECT answer_count n FROM app.owner_group_days WHERE group_id=$1", [g.id]), [{ n: 3 }]);
+  assert.deepEqual(await q("SELECT question,month FROM app.owner_group_answers WHERE id=$1", [third]), [{ question: "called", month: null }], "no text and no person"); assert.ok(await ask(g, a.line), "a question is answered all the same"); assert.equal(await ask(g, a.line, "called"), null, "not a question");
+  const waits = await group(); await q("UPDATE app.owner_groups SET told_version=NULL,told_at=NULL WHERE id=$1", [waits.id]); assert.equal(await call(waits, null), null, "the notice comes first"); await q("UPDATE app.owner_groups SET told_version=$2,told_at=now() WHERE id=$1", [waits.id, OWNER_GROUP_NOTICE_VERSION]); assert.equal(await call(waits, null, new Date(Date.now() + 1000)), null, "two seconds after it"); assert.ok(await call(waits, null, new Date(Date.now() + 5000)));
+  assert.equal(await call({ id: "", hash: hex() }, null), null, "not a group of owners"); const full = await group(); await q("INSERT INTO app.owner_group_days(group_id,day,answer_count) VALUES($1,$2,30)", [full.id, today]); assert.equal(await call(full, null), null, "the day is full");
+  await as("service_role", "SELECT app.owner_group_joined($1,$2) v", [channel, g.hash]); assert.equal(await holdsFor(g, third, null), false, "somebody joined in between"); await q("UPDATE app.owner_groups SET ended_at=now(),ended_why='staff',shown_name=NULL WHERE id=$1", [waits.id]); assert.equal(await call(waits, null, new Date(Date.now() + 5000)), null, "stopped");
 });
 test("PLT-60 150 messages and 30 answers a day, and two at once can't both take the last place", async () => {
   const a = await owner(), g = await group(), read = () => as<boolean>("service_role", "SELECT app.owner_group_read($1) v", [g.id]), day = async () => (await q("SELECT read_count r,answer_count a FROM app.owner_group_days WHERE group_id=$1", [g.id]))[0];
@@ -142,18 +153,19 @@ test("PLT-60 the owners' groups can't use up what the others need, nor the other
   try {
     await spent("owner_group", 99_999_000); assert.ok(await book("owner_group", 1_000)); assert.equal(await book("owner_group", 1), null, "its own US$0.10"); assert.ok(await book("direct", 199_000_000), "the others don't notice");
     await q("DELETE FROM app.helper_ai_calls"); await spent("group", 899_999_000); assert.ok(await book("direct", 1_000)); assert.equal(await book("direct", 1), null, "US$0.90 for all others"); assert.ok(await book("owner_group", 100_000_000), "still all there");
+    await q("DELETE FROM app.helper_ai_calls WHERE purpose<>'group'"); await q("UPDATE platform_settings SET value=value||'{\"enabled\":false}' WHERE key='owner_group'"); try { assert.ok(await book("direct", 100_000_000), "switched off: the others have all of it, as before"); assert.equal(await book("direct", 1_001), null); } finally { await q("UPDATE platform_settings SET value=value||'{\"enabled\":true}' WHERE key='owner_group'"); }
     await q("DELETE FROM app.helper_ai_calls"); await q("UPDATE app.owner_groups SET ended_at=now(),ended_why='staff',shown_name=NULL WHERE ended_at IS NULL"); assert.equal(await book("owner_group", 1), null, "no group, no call");
   } finally { await q("DELETE FROM platform_settings WHERE key='assistant_one_to_one'"); await q("DELETE FROM app.helper_ai_calls"); }
 });
 test("PLT-60 only the server may ask, and answers go after 90 days", async () => {
   const a = await owner(), g = await group(), got = await ask(g, a.line), h = "0".repeat(64);
-  for (const call of [`owner_group_read('${g.id}')`, `owner_group_answer('${channel}','${h}','${h}',now(),'v','{}','report',NULL)`, `owner_group_answer_holds('${got!.id}','${channel}','${h}','${h}',now(),'v','{}')`, `owner_group_answered('${got!.id}')`])
+  for (const call of [`owner_group_read('${g.id}')`, `owner_group_answer('${channel}','${h}','${h}',now(),'v','{}','report',NULL)`, `owner_group_answer_holds('${got!.id}','${channel}','${h}','${h}',now(),'v','{}')`, `owner_group_answered('${got!.id}')`, `owner_group_called('${channel}','${h}','${h}',now(),'v','{}')`])
     for (const role of ["anon", "authenticated"] as const) await assert.rejects(as(role, `SELECT app.${call} v`), { code: "42501" }, `${role} ${call}`);
   for (const table of ["owner_group_answers", "owner_group_days"]) for (const role of ["anon", "authenticated", "service_role"]) assert.equal(await one<boolean>("SELECT has_table_privilege($1,$2,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')", [role, `app.${table}`]), false, `${role} ${table}`);
   // Asked of the catalog too: a refused call alone could have another reason.
   const rights = await q<{ name: string; anon: boolean; staff: boolean; server: boolean }>(`SELECT proname::text name,has_function_privilege('anon',oid,'EXECUTE') anon,has_function_privilege('authenticated',oid,'EXECUTE') staff,has_function_privilege('service_role',oid,'EXECUTE') server
-    FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname ~ '^owner_group_(read|answer|answer_holds|answered)$' ORDER BY 1`);
-  assert.equal(rights.length, 4); assert.deepEqual(rights.filter(row => row.anon || row.staff), []); assert.deepEqual(rights.filter(row => row.server).map(row => row.name).sort(), ["owner_group_answer", "owner_group_answer_holds", "owner_group_answered", "owner_group_read"]);
+    FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname ~ '^owner_group_(read|answer|answer_holds|answered|called)$' ORDER BY 1`);
+  assert.equal(rights.length, 5); assert.deepEqual(rights.filter(row => row.anon || row.staff), []); assert.deepEqual(rights.filter(row => row.server).map(row => row.name).sort(), ["owner_group_answer", "owner_group_answer_holds", "owner_group_answered", "owner_group_called", "owner_group_read"]);
   await q("UPDATE app.owner_group_answers SET created_at=now()-interval '89 days' WHERE id=$1", [got!.id]); await q("INSERT INTO app.owner_group_days(group_id,day,read_count) VALUES($1,current_date-91,1),($1,current_date-89,1)", [g.id]);
   await as("service_role", "SELECT app.owner_group_purge() v"); assert.equal(await one<number>("SELECT count(*)::int FROM app.owner_group_answers WHERE id=$1", [got!.id]), 1); assert.deepEqual(await q("SELECT current_date-day AS age FROM app.owner_group_days WHERE group_id=$1 AND day<current_date-2", [g.id]), [{ age: 89 }]);
   await q("UPDATE app.owner_group_answers SET created_at=now()-interval '91 days' WHERE id=$1", [got!.id]); await as("service_role", "SELECT app.owner_group_purge() v"); assert.equal(await one<number>("SELECT count(*)::int FROM app.owner_group_answers WHERE id=$1", [got!.id]), 0);

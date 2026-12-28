@@ -40,6 +40,6 @@ BEGIN
  IF NOT EXISTS (SELECT 1 FROM app.helper_ai_calls WHERE purpose='owner_group') THEN ALTER TABLE app.helper_ai_calls VALIDATE CONSTRAINT helper_ai_calls_purpose_check; END IF;
 END $$;
 DROP FUNCTION app.owner_group_answered(uuid), app.owner_group_answer_holds(uuid,uuid,text,text,timestamptz,text,text[]),
- app.owner_group_answer(uuid,text,text,timestamptz,text,text[],text,date), app.owner_group_read(uuid);
+ app.owner_group_answer(uuid,text,text,timestamptz,text,text[],text,date), app.owner_group_read(uuid), app.owner_group_called(uuid,text,text,timestamptz,text,text[]);
 DROP TABLE app.owner_group_days, app.owner_group_answers;
 COMMIT;

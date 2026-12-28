@@ -5,8 +5,8 @@ export type HelperEvent = Common & (
   | { kind: "join" } | { kind: "leave" }
   /** People, not the helper, joined or left. */
   | { kind: "joined"; people: string[] } | { kind: "parted"; people: string[] }
-  /** `mentioned` = the helper itself was called; `others` = somebody else was. `text` has the @ names removed. */
-  | { kind: "message" | "edit"; messageId: string; text: string; raw: string; mentioned: boolean; others: boolean }
+  /** `mentioned` = the helper itself was called; `others` = somebody else was; `called` = LINE itself marked the call, so no text was looked at for it. `text` has the @ names removed. */
+  | { kind: "message" | "edit"; messageId: string; text: string; raw: string; mentioned: boolean; others: boolean; called: boolean }
   /** A photo, a sticker, …: only who sent it matters. */
   | { kind: "seen" }
   | { kind: "postback"; data: string }
@@ -20,11 +20,12 @@ const id = (value: unknown): string | null => typeof value === "string" && value
 
 function mentions(message: Record<string, unknown>, raw: string, destination: string) {
   const list = record(message.mention)?.mentionees;
-  let text = raw, mentioned = false, others = false;
+  let text = raw, mentioned = false, others = false, called = false;
   const cuts: { index: number; length: number }[] = [];
   for (const value of Array.isArray(list) ? list.slice(0, 100) : []) {
     const one = record(value);
     if (!one) continue;
+    if (one.isSelf === true) called = true;
     if (one.isSelf === true || one.userId === destination) mentioned = true; else others = true;
     const { index, length } = one as { index?: unknown; length?: unknown };
     if (Number.isSafeInteger(index) && Number.isSafeInteger(length) && (index as number) >= 0 && (length as number) > 0
@@ -34,7 +35,7 @@ function mentions(message: Record<string, unknown>, raw: string, destination: st
   // Typed by hand instead of picked from LINE's list.
   const typed = new RegExp(`[@\uff20]${HELPER_NAME}`, "g");
   if (typed.test(text)) { mentioned = true; text = text.replace(typed, " "); }
-  return { text: text.trim(), mentioned, others };
+  return { text: text.trim(), mentioned, others, called };
 }
 
 /** A group event the helper knows, or null. A malformed or unknown event is ignored, never an error. */

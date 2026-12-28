@@ -4,7 +4,7 @@ import { logServerError } from "../../errors";
 const sql = (text: string) => () => svc(null, c => c.query(text));
 /**
  * Twice a day (03:00 and 09:00 in Taiwan). First, and on their own, the words of drafts that would be a day old before the next
- * run; then expired group links and replay keys, and owners' groups that ended or were never confirmed. Only staging has such rows. Each is tried twice. Never throws.
+ * run; then expired group links and replay keys, start buttons of owners' groups that nobody pressed within 24 hours (with the group's name), and owners' groups that ended long ago. Only staging has such rows. Each is tried twice. Never throws.
  */
 export async function purgeHelper(env: Record<string, string | undefined> = process.env,
   steps: readonly (() => Promise<unknown>)[] = [sql("SELECT app.helper_words_expire()"), sql("SELECT app.helper_purge()"), sql("SELECT app.owner_group_purge()")]): Promise<void> {

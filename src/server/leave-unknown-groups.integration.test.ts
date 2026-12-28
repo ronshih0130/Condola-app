@@ -155,9 +155,9 @@ test("PLT-60 without the setting the joining message goes out as before", async 
 });
 
 // Leaving can't be taken back by us. What follows are the ways in which a group somebody set up could look like one nobody knows.
-const talk = (): Raw[] => [say("大家好"), event("memberJoined", group, { joined: { members: [{ type: "user", userId: "U" + "b".repeat(32) }] } }), event("memberLeft", group, { left: { members: [{ type: "user", userId: "U" + "b".repeat(32) }] } }), event("postback"), event("join")];
-/** Each kind of event by itself, with the tenants' helper open and closed. */
-async function stays(why: string) { for (const open of [true, false]) for (const one of talk()) assert.deepEqual((await harness(open)(one)).left, [], `${why}: ${one.type}, helper ${open ? "open" : "closed"}`); }
+const talk = (joined = Date.now()): Raw[] => [say("大家好"), event("memberJoined", group, { joined: { members: [{ type: "user", userId: "U" + "b".repeat(32) }] } }), event("memberLeft", group, { left: { members: [{ type: "user", userId: "U" + "b".repeat(32) }] } }), event("postback"), event("join", group, { timestamp: joined })];
+/** Each kind of event by itself, with the tenants' helper open and closed. `joined` = LINE's time of a joining: a newer one than the group's own would start it anew. */
+async function stays(why: string, joined = Date.now()) { for (const open of [true, false]) for (const one of talk(joined)) assert.deepEqual((await harness(open)(one)).left, [], `${why}: ${one.type}, helper ${open ? "open" : "closed"}`); }
 /** A button that waits in the group, or a group a company started. */
 async function ownerGroup(started = true, org = ORG_ID) {
   await db.query("INSERT INTO platform_settings(key,value) VALUES('owner_group',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID, ORG2_ID] })]);
@@ -184,14 +184,15 @@ test("PLT-60 a tenants' group past its date is over at once when the next code i
   assert.deepEqual((await harness()(say("大家好"))).left, [`group/${group}/leave`]);
 });
 test("PLT-60 a group of owners stays while a company uses it, also when that is switched off", async () => {
-  await setting({ enabled: true }); const id = await ownerGroup(); assert.equal(await silent(id), null); await stays("in use");
-  await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"owner_group":false}'::jsonb WHERE id=$1`, [ORG_ID]); assert.equal(await silent(id), "off"); await stays("off for the company");
-  await db.query("DELETE FROM platform_settings WHERE key='owner_group'"); await stays("off for everybody");
+  await setting({ enabled: true }); const id = await ownerGroup(), before = Date.now() - 60_000, used = async (why: string) => { await stays(why, before); assert.equal((await db.query("SELECT count(*)::int n FROM app.owner_groups WHERE id=$1 AND ended_at IS NULL", [id])).rows[0].n, 1, `${why}: still the same group`); assert.equal((await db.query("SELECT count(*)::int n FROM app.owner_group_invites")).rows[0].n, 0, `${why}: no new button`); };
+  assert.equal(await silent(id), null); await used("in use");
+  await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"owner_group":false}'::jsonb WHERE id=$1`, [ORG_ID]); assert.equal(await silent(id), "off"); await used("off for the company");
+  await db.query("DELETE FROM platform_settings WHERE key='owner_group'"); await used("off for everybody");
   await db.query("UPDATE app.owner_groups SET ended_at=now(),ended_why='staff',shown_name=NULL"); assert.deepEqual((await harness()(say("大家好"))).left, [`group/${group}/leave`], "stopped by staff");
 });
 test("PLT-60 a code that waits anywhere on this account keeps it in every group, a start button only in its own and for 24 hours", async () => {
   await setting({ enabled: true }); await prepare(code()); await stays("a code for tenants");
-  await db.query("UPDATE app.helper_group_setups SET ended_at=now()"); await ownerGroup(false); await stays("the button waits"); assert.deepEqual((await harness()(say("大家好", other))).left, [`group/${other}/leave`], "another group");
+  await db.query("UPDATE app.helper_group_setups SET ended_at=now()"); await ownerGroup(false); await stays("the button waits", Date.now() - 60_000); assert.deepEqual((await harness()(say("大家好", other))).left, [`group/${other}/leave`], "another group");
   await db.query("UPDATE app.owner_group_invites SET expires_at=now()-interval '1 second'"); assert.deepEqual((await harness()(say("大家好"))).left, [`group/${group}/leave`], "nobody started it");
 });
 test("PLT-60 a database that doesn't answer, or answers with an error, keeps the account in the group", async () => {
