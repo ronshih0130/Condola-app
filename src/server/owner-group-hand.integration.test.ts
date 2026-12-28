@@ -227,3 +227,13 @@ test("PLT-60 by hand: a request to stop that can't be any owner's ends nothing, 
   // An owner we know ends their own as before, and that is no such request.
   await heard(again, b.line); await said(again, stranger); await taken(); assert.equal(await said(again, stranger), "noted"); await done((await page(again))!.seen, undefined, again); assert.equal(await said(again, b.line), "stopped"); assert.equal(await one("SELECT unclear_told_at FROM app.owner_groups WHERE id=$1", [again.id]), null, "whoever says it after 「已停止」 is told at once that theirs hasn't ended"); assert.deepEqual([await ids(again), await page(again)], [[], null]); await q("DELETE FROM app.owner_group_stops WHERE group_hash=$1", [g.hash]);
 });
+test("PLT-84-AC1 by hand: while an owner is only paused, it isn't certain that no home is left", async () => {
+  const a = await plain(), g = await group(), stranger = hex(), none = async () => (await as<{ none: boolean }>("service_role", "SELECT app.owner_group_choosing($1,$2) v", [g.id, NOTICE])).none;
+  // LINE has said about everybody of the other tests that they aren't here.
+  await as("service_role", "SELECT app.owner_group_asked($1,$2::uuid[],$3::uuid[],now()) v", [g.id, [], (await q<{ id: string }>("SELECT DISTINCT login_identity_id::text id FROM line_account_links WHERE org_id=$1 AND login_identity_id IS NOT NULL", [ORG_ID])).map(row => row.id)]);
+  assert.equal(await none(), true); await add(g, a.contact); await told(g); assert.deepEqual([await ids(g), await none()], [[a.home], false]);
+  await moved(g, [stranger], true, new Date(Date.now() + 1000)); assert.deepEqual([await ids(g), await hand(g), await none()], [[], [[a.contact, "paused"]], false], "somebody has left, and nobody knows who");
+  assert.equal(await keep(g, a.contact, true), "ok"); assert.deepEqual([await ids(g), await none()], [[a.home], false]); assert.equal(await said(g, null), "paused"); assert.deepEqual([await ids(g), await hand(g), await none()], [[], [[a.contact, "asked"]], false], "somebody has asked for the end");
+  // Taken off the list, their request still waits for the manager. Once they have ended it themselves, it is certain.
+  await q("DELETE FROM app.owner_group_hand WHERE group_id=$1", [g.id]); assert.equal(await none(), false); await q("UPDATE app.owner_group_stops SET asked=false WHERE group_hash=$1", [g.hash]); assert.equal(await none(), true);
+});

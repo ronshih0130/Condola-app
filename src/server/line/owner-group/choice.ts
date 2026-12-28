@@ -27,6 +27,7 @@ export const monthBy = (month: string, by: number) => { const at = Number(month.
 export const usualMonth = (question: OwnerQuestion, today: string) => question === "repair" ? null : monthBy(today.slice(0, 7), question === "report" ? -1 : 0);
 const labelOf = (place: OwnerPlace) => [place.unitLabel, place.roomLabel].filter(Boolean).join(" "), fullName = (place: OwnerPlace) => `${place.name} ${labelOf(place)}`;
 const placesIn = (places: readonly OwnerPlace[], spaces: readonly OwnerSpace[]) => places.filter(one => spaces.some(space => space.unit === one.unit && space.room === one.room));
+const sameName = (places: readonly OwnerPlace[], some: readonly OwnerPlace[]) => { const names = some.map(fullName); return places.filter(one => names.includes(fullName(one))); };
 const inHomes = (places: readonly OwnerPlace[], homes: readonly string[] | null) => homes ? places.filter(one => homes.includes(one.home)) : places;
 const distinct = (all: readonly string[]) => [...new Set(all)];
 /** Chinese signs are twice as wide. */
@@ -103,8 +104,8 @@ export function nextStep(asked: OwnerPick, at: OwnerChoosing): OwnerStep {
   return { done: pick };
 }
 
-/** What the button names, by id and by name: rooms, every home that is called so, or all homes there are. A home that was named with all its rooms may get another one. */
-const sealOf = ({ homes, spaces }: OwnerPick, places: readonly OwnerPlace[]) => cardSeal([...new Set((spaces ? placesIn(places, spaces) : places.filter(one => !homes || inHomes(places, homes).some(home => home.name === one.name))).map(one => JSON.stringify(spaces ? [one.home, one.unit, one.room, fullName(one)] : [one.home, one.name])))].sort());
+/** What the button names, by id and by name: rooms and every other one that is called so, every home that is called so, or all homes there are. A home that was named with all its rooms may get another one. */
+const sealOf = ({ homes, spaces }: OwnerPick, places: readonly OwnerPlace[]) => cardSeal([...new Set((spaces ? sameName(places, placesIn(places, spaces)) : places.filter(one => !homes || inHomes(places, homes).some(home => home.name === one.name))).map(one => JSON.stringify(spaces ? [one.home, one.unit, one.room, fullName(one)] : [one.home, one.name])))].sort());
 export const sealed = (pick: OwnerPick, places: readonly OwnerPlace[]): OwnerPick => pick.homes === undefined ? pick : { ...pick, seal: sealOf(pick, places) };
 /** Would the button say the same now? Not when a home's owner has stopped, when a room is gone or called something else, or when 「全部物件」 are other ones. Then it is an old button. */
 export const stillHere = (pick: OwnerPick, places: readonly OwnerPlace[]) => pick.homes === undefined || pick.seal === sealOf(pick, places);
@@ -114,8 +115,8 @@ export function askedOf(pick: OwnerPick, places: readonly OwnerPlace[]): OwnerAs
   const every = !pick.homes && !pick.spaces && !(pick.question === "repair" && pick.broken), here = every ? [] : pick.spaces ? placesIn(places, pick.spaces) : inHomes(places, pick.homes ?? null), spaces = spacesOf(here);
   return { question: pick.question!, month: pick.month ?? null, ...pick.until && { until: pick.until }, broken: pick.broken ?? null, about: every ? { units: null, rooms: null } : { units: spaces.map(one => one.unit), rooms: spaces.map(one => one.room) } };
 }
-/** Is a room asked about that another home of the same name has as well? Nobody could tell the two apart in an answer. */
-export const alike = ({ homes, spaces }: OwnerPick, places: readonly OwnerPlace[]) => { const names = (spaces ? placesIn(places, spaces) : inHomes(places, homes ?? null)).map(fullName); return names.length > distinct(names).length; };
+/** The rooms asked about that another home of the same name has as well, asked about or not. Nobody could tell the two apart in an answer. */
+export const alike = ({ homes, spaces }: OwnerPick, places: readonly OwnerPlace[]): string[] => distinct((spaces ? placesIn(places, spaces) : inHomes(places, homes ?? null)).map(fullName)).filter(name => places.filter(one => fullName(one) === name).length > 1);
 /** The rooms that were chosen one by one, as the answer names them. */
 export const askedNames = ({ spaces }: OwnerPick, places: readonly OwnerPlace[]) => spaces ? distinct(placesIn(places, spaces).map(fullName)) : null;
 

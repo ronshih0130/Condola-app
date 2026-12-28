@@ -152,7 +152,7 @@ function knownNames(people: readonly string[]): RegExp[] {
   }
   return [whole, given].flatMap(names => [...names].sort((a, b) => b.length - a.length).map(name => new RegExp(name, "giu")));
 }
-const COUNTED = "\\s*(?:[年月號塊樓Ff個間天次點週周時期]|日(?!盛)|元(?!大)|台(?![新銀灣北中企])|分(?!行)|小時)", SHORT_GROUP = "[0-9]{1,2}", HAN_SMALL = "[一二兩三四五六七八九十壹貳參肆伍陸柒捌玖拾]{1,4}";
+const COUNTED = "\\s*(?:[年月號塊樓Ff個間天次點週周時]|期(?!貨)|日(?!盛)|元(?!大)|台(?![新銀灣北中企])|分(?!行)|小時)", SHORT_GROUP = "[0-9]{1,2}", HAN_SMALL = "[一二兩三四五六七八九十壹貳參肆伍陸柒捌玖拾]{1,4}";
 /** 「3樓」, 「2台」, 「3、4、5號」: numbers that say what they count. Dates, lists of months and hours are known to NUMBER. */
 const SAYS = new RegExp(`(?<![0-9]|[0-9]\\s*[.,:/*~+–—、_-]\\s*)${SHORT_GROUP}(?:[、和跟到至~-]${SHORT_GROUP})*(?=${COUNTED})`, "g");
 /**
@@ -160,24 +160,30 @@ const SAYS = new RegExp(`(?<![0-9]|[0-9]\\s*[.,:/*~+–—、_-]\\s*)${SHORT_GRO
  * below; a short one would stay as it is.
  */
 const RUN = /(?:(?<![0-9])[0-9]+(?![0-9])|[\ue000\ue100-\uf8ff])(?:[^\p{L}\p{N}\ue001-\uf8ff]{0,6}[和跟與及之到至再ー丶]?[^\p{L}\p{N}\ue001-\uf8ff]{0,6}(?:(?<![0-9])[0-9]+(?![0-9])|[\ue000\ue100-\uf8ff]))+/gu;
-const SMALL_SUM = new RegExp([`(?<![0-9.,])${SHORT_GROUP}(?:\\.[0-9]+)?\\s*[多幾]?\\s*(?:[元塊圓块]|USD|NT)`, `${HAN_SMALL}\\s*(?:元|圓|塊|块)`, `(?:\\$|NT|USD|台幣)\\s*${SHORT_GROUP}(?:\\.[0-9]+)?(?![0-9])`,
-  `(?<=(?:欠|差|押金)[了款]?\\s*)(?:${SHORT_GROUP}(?:\\.[0-9]+)?|${HAN_SMALL})(?![0-9一二兩三四五六七八九十萬千百]|${COUNTED})`].join("|"), "gi");
+const SMALL_SUM = new RegExp([`(?<![0-9.,])${SHORT_GROUP}(?:\\.[0-9]+)?\\s*[多幾]?\\s*(?:[元塊圓块]|(?:USD|NT)(?![A-Za-z]))`, `${HAN_SMALL}\\s*(?:元|圓|塊|块)`, `(?:\\$|(?<![A-Za-z])(?:NT|USD)|台幣)\\s*${SHORT_GROUP}(?:\\.[0-9]+)?(?![0-9]|\\s*月)`,
+  `(?<=(?:欠|差|押金)[了款]?\\s*)(?:${SHORT_GROUP}(?:\\.[0-9]+)?|${HAN_SMALL})(?![0-9一二兩三四五六七八九十萬千百]|${COUNTED}|/[0-9]|(?:\\s*[、,和跟到至~/-]\\s*(?:${SHORT_GROUP}|${HAN_SMALL})){1,11}\\s*月)`].join("|"), "gi");
+/** Right after such a word comes a number of an account. Further on, and after some verbs, it is only spoken of: 「有打電話 8/5 報修」, 「帳號換了 8、9月」. The code of a door is none. */
+const WORDS_FOR = "(?:帳號|帳戶|戶頭|卡號|電話|手機|尾數|(?<!密)碼|密碼(?!鎖))", ACCOUNT_WORD = new RegExp(`(?<![打接換改])${WORDS_FOR}[\\s\\p{P}是為]{0,4}$`, "u"), NEAR_ACCOUNT = new RegExp(`${WORDS_FOR}[^月0-9]{0,6}$`);
 /** 「末五碼 1 2 3 4 5 8月」: after such a word, or typed apart and not one after the other, only the last number is a month. */
-const ACCOUNT_WORD = /(?:帳號|帳戶|卡號|電話|手機|碼)[^月0-9]{0,6}$/;
 function monthsApart(list: string, before: string): boolean {
   const months = (list.match(/[0-9]+/g) ?? []).map(Number);
-  return ACCOUNT_WORD.test(before) || (months.length > 2 && /[0-9][\s-]+[0-9]/.test(list) && months.some((month, n) => n > 0 && month !== months[n - 1] % 12 + 1));
+  return ACCOUNT_WORD.test(before) || (months.length > 3 && NEAR_ACCOUNT.test(before)) || (months.length > 2 && /[0-9][\s-]+[0-9]/.test(list) && months.some((month, n) => n > 0 && month !== months[n - 1] % 12 + 1));
 }
 /** Without the short pieces of an account and without small sums, which the rules above leave as they are. Our rooms stay, and so do dates and whatever says what it counts. */
 function shortened(text: string): string {
   const kept: string[] = [], keep = (whole: string) => { kept.push(whole); return "\ue003"; };
   const open = text.replace(SMALL_SUM, GONE).replace(NUMBER, (whole, ...rest) => {
     const kind = rest.at(-1) as Partial<Record<Kind, string>>, before = (rest.at(-2) as string).slice(0, rest.at(-3) as number);
-    if (kind.months && monthsApart(whole, before)) return `${GONE} ${whole.match(/[0-9]+$/)![0]}`;
-    if (kind.date && ACCOUNT_WORD.test(before)) return GONE;
+    if (kind.months && monthsApart(whole, before)) return `${GONE} ${keep(whole.match(/[0-9]+$/)![0])}`;
+    if (kind.date && !whole.includes("月") && ACCOUNT_WORD.test(before)) return GONE;
     return kind.amount || STAYS.some(one => kind[one]) ? keep(whole) : whole;
   });
-  return open.replace(SAYS, whole => whole.replace(/[0-9]/g, digit => String.fromCharCode(0xe010 + Number(digit))))
+  // Not a piece of an account: 「末碼 55、66 期」, 「[P1]~34~56 天」, 「34 月租」. One month alone always stays.
+  const counts = (whole: string, at: number) => {
+    const before = open.slice(0, at), month = /^\s*月/.test(open.slice(at + whole.length)), last = Number(whole.match(/[0-9]+$/)![0]);
+    return month && whole === String(last) && last > 0 ? last < 13 : !(month && last > 12) && !NEAR_ACCOUNT.test(before.replace(/[\s\p{P}0-9]+$/u, "")) && !(/[^0-9]/.test(whole) && /[\ue100-\uf8ff]\s*[.:/*~+–—_-]\s*$/.test(before));
+  };
+  return open.replace(SAYS, (whole, at: number) => !counts(whole, at) ? whole : whole.replace(/[0-9]/g, digit => String.fromCharCode(0xe010 + Number(digit))))
     .replace(RUN, run => /[\ue100-\uf8ff]/.test(run) && (run.match(/[0-9]+/g) ?? []).length > 1 ? GONE : run.replace(/(?<![0-9])[0-9]{1,2}(?![0-9])/g, GONE)).replace(/[\ue010-\ue019]/g, digit => String(digit.charCodeAt(0) - 0xe010)).replace(/\ue003/g, () => kept.shift()!);
 }
 /** 「2025年305都有繳嗎」, 「in March 2026」: a year says which months are meant. */

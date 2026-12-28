@@ -80,7 +80,7 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     if (!got) return SILENT;
     const entry = await store.entry(channelId, got.orgId), liffId = entry && LIFF_ID.test(entry.liffId) ? entry.liffId : null;
     const link = entry && liffId ? (next: string) => buildLiffUrl({ liffId, mode: entry.mode, portal: "owner", orgId: got.orgId, next }) : null;
-    const message = ownerAnswer(question, got.facts.kind === "button" && got.facts.month ? got.facts.month : asked.until ? null : asked.month, pick && askedNames(pick, places), got.facts, link, today, !!pick && alike(pick, places));
+    const message = ownerAnswer(question, got.facts.kind === "button" && got.facts.month ? got.facts.month : asked.until ? null : asked.month, pick && askedNames(pick, places), got.facts, link, today, pick ? alike(pick, places) : []);
     if (!message) { deps.log("owner_group_no_link"); return SILENT; }
     return { messages: [message], still: () => store.replyHolds(got.id, channelId, group, person, when, asked),
       accepted: async () => { await deps.keep(() => store.answered(got.id), "owner_group_answered_not_saved"); } };
