@@ -1,0 +1,25 @@
+/* Brand 4.0: the pages after LINE (src/server/line/invite-join-panel.ts). They stand outside the app: no app sheet, no page root to carry the look.
+   The older sheet of these pages (/line-bootstrap.css) styles bare elements, and the page's own script makes one button with a 3.0 class. */
+/* behind the card when the page is pulled: white, from the older theme these pages load, or the browser's own */
+body:has(.b4-line) { background:var(--c-surface); }
+.auth-wrap:has(.b4-line) { max-width:none; margin:0; padding:0; }
+#line-panel:has(.b4-line) { padding:0; border:0; border-radius:0; background:transparent; }
+.b4.b4.b4.b4.b4-line { min-height:100dvh; overflow-wrap:anywhere; }
+.b4.b4.b4.b4.b4-line [hidden] { display:none !important; }
+.b4.b4.b4.b4.b4-line .b4-facts dt { flex:none; }
+.b4.b4.b4.b4 .b4-line-card { display:grid; gap:18px; }
+.b4.b4.b4.b4 .b4-line-acts { display:grid; gap:4px; }
+.b4.b4.b4.b4.b4-line :is(form,button,label) { margin:0; }
+.b4.b4.b4.b4.b4-line a { color:var(--c-primary); }
+.b4.b4.b4.b4.b4-line a.b4-btn.pri { color:var(--c-on-primary); }
+.b4.b4.b4.b4.b4-line .b4-inp { margin:0; }
+.b4.b4.b4.b4.b4-line button:disabled { opacity:1; }
+.b4.b4.b4.b4.b4-line .b4-btn.wide { padding:0 14px; text-align:center; }
+/* a text button, as wide as its words */
+.b4.b4.b4.b4.b4-line button.b4-lk { width:auto; justify-self:start; padding:0; border:0; background:none; font-size:inherit; }
+.b4.b4.b4.b4.b4-line button.b4-lk:disabled { color:var(--c-text-2); font-weight:400; text-decoration:none; cursor:default; }
+/* the step has its own heading: the title of the page stays for people who listen */
+.b4.b4.b4.b4 .b4-gate:has(.b4-line-card > .b4-line-lead:not([hidden]),.b4-line-card > form:not([hidden]) > .b4-line-lead) .b4-line-title { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+/* the way by Email, when the page's script draws it */
+.b4.b4.b4.b4.b4-line .inv-v3-btn.pri { display:flex; align-items:center; justify-content:center; width:100%; min-height:48px; padding:0 14px; border:1px solid var(--c-primary); border-radius:var(--r-btn); background:var(--c-primary); color:var(--c-on-primary); font-weight:600; font-size:1rem; text-decoration:none; }
+.b4.b4.b4.b4.b4-line .inv-v3-btn.pri:hover { background:var(--c-primary-hover); }

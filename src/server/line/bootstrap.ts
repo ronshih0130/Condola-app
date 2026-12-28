@@ -9,7 +9,7 @@ import { makeT } from "@/i18n";
 import { lineTenantCopy } from "@/i18n/line-tenant";
 import { readLineConfig } from "./config";
 import { type LinePersona, LineError, liffPath, lineHash } from "./login-token";
-import { channelOn, flowOn, inviteJoinViewOn, lineTransaction, randomProof, sessionOn } from "./login-link";
+import { channelOn, flowOn, inviteJoinViewOn, joinLookOn, lineTransaction, randomProof, sessionOn } from "./login-link";
 import { browserProof, cookie, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, lineCookie, joinRecoveryCookie, lineResponse, privateHeaders } from "./login-routes";
 
 function escape(value: string) { return value.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!); }
@@ -56,10 +56,10 @@ export function createLiffBootstrap(persona: LinePersona) {
       if (join.joinDead) return { liffId: channel.liff_id, csrf: proof!.csrf, flow, persona, purpose: f.kind, lineJoin: true as const, joinDead: true };
       const company = (await c.query("SELECT name FROM organizations WHERE id=$1", [f.org_id])).rows[0].name;
       return { ...base, purpose: f.kind, company, ...join };
-     }).catch(error => {
+     }).catch(async error => {
       // PLT-74-AC5: LINE was turned off for owners while the card was open.
       if (persona !== "owner" || !(error instanceof LineError) || error.code !== "contact_company") throw error;
-      return { liffId: null, csrf: proof!.csrf, flow, persona, purpose: "invite", company: error.company, lineJoin: true as const, joinContactCompany: true };
+      return { liffId: null, csrf: proof!.csrf, flow, persona, purpose: "invite", company: error.company, lineJoin: true as const, joinContactCompany: true, ...await lineTransaction(c => joinLookOn(c, lineHash(flow))).catch(() => ({})) };
      });
     } else {
      const org = url.searchParams.get("org");
