@@ -10,6 +10,7 @@ import { createGroupLook, type GroupLook } from "./look";
 import { createGroupMembers, type GroupMembers } from "./members";
 import type { OwnerReader } from "./read";
 import { ownerGroupStore, type OwnerGroupStep, type OwnerGroupStore } from "./store";
+import { roomNames } from "./places";
 import { ownerAnswer } from "./words";
 
 type At = { channelId: string; group: string; person: string | null; /** The server's key behind the button's token. */ pepper: string; /** Who joined or left, as hashes. */ people?: string[]; readBy?: number };
@@ -64,9 +65,9 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
   /** One message that calls the helper by @. */
   async function reply(text: string, groupId: string, lineGroup: string, { channelId, group, person, pepper, readBy }: At, when: Date): Promise<HelperAnswer> {
     const today = (deps.today ?? taipeiToday)();
-    const places = await store.places(groupId);
-    if (!places) return SILENT;
-    const wish = await deps.read({ text, today, readBy, places, mayRead: async () => { const free = await store.mayRead(groupId); if (!free) deps.log("owner_group_not_read"); return free; } });
+    const [places, people] = [await store.places(groupId), await store.people(groupId)];
+    if (!places || !people) return SILENT;
+    const wish = await deps.read({ text, today, readBy, places, people, mayRead: async () => { const free = await store.mayRead(groupId); if (!free) deps.log("owner_group_not_read"); return free; } });
     if (!wish) return SILENT;
     // Whoever LINE hasn't been asked about today holds every state back, so it is asked now, while nothing in the database waits for it.
     await members({ channelId, group, groupId: lineGroup, pepper, readBy });
@@ -74,7 +75,7 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     if (!got) return SILENT;
     const entry = await store.entry(channelId, got.orgId), liffId = entry && LIFF_ID.test(entry.liffId) ? entry.liffId : null;
     const link = entry && liffId ? (next: string) => buildLiffUrl({ liffId, mode: entry.mode, portal: "owner", orgId: got.orgId, next }) : null;
-    const message = ownerAnswer(wish.question, got.facts.kind === "button" && got.facts.month ? got.facts.month : wish.until ? null : wish.month, !!wish.about.units?.length && !wish.about.whole, got.facts, link, today);
+    const message = ownerAnswer(wish.question, got.facts.kind === "button" && got.facts.month ? got.facts.month : wish.until ? null : wish.month, roomNames(places, wish.about), got.facts, link, today);
     if (!message) { deps.log("owner_group_no_link"); return SILENT; }
     return { messages: [message], still: () => store.replyHolds(got.id, channelId, group, person, when, wish),
       accepted: async () => { await deps.keep(() => store.answered(got.id), "owner_group_answered_not_saved"); } };

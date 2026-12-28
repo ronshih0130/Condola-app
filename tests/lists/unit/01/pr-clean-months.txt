@@ -1,2 +1,0 @@
-tsx --test --test-force-exit
-src/server/assistant/clean-months.test.ts

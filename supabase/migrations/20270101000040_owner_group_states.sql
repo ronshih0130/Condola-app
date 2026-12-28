@@ -136,12 +136,24 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  FROM app.owner_groups g WHERE g.id=p_group
 $$;
 
+-- The names of the people around these homes, read for one message so that the server can take them out before anybody else reads it: whoever rents or has rented there, the owners and the company's staff.
+-- Nothing but names, and nothing is kept. NULL = nothing may be read here now.
+CREATE FUNCTION app.owner_group_names(p_group uuid) RETURNS jsonb
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT CASE WHEN g.ended_at IS NULL AND app.owner_group_silent(g.id) IS NULL THEN (SELECT coalesce(jsonb_agg(DISTINCT x.name),'[]'::jsonb) FROM (
+   SELECT unnest(ARRAY[c.display_name,c.legal_name]) AS name FROM public.contacts c WHERE c.org_id=g.org_id AND c.id IN (
+     SELECT lp.contact_id FROM public.lease_parties lp JOIN public.leases l ON l.org_id=lp.org_id AND l.id=lp.lease_id WHERE l.org_id=g.org_id AND l.property_id IN (SELECT h.property_id FROM app.owner_group_homes(g.id) h)
+     UNION ALL SELECT po.owner_contact_id FROM public.property_owners po WHERE po.org_id=g.org_id AND po.property_id IN (SELECT h.property_id FROM app.owner_group_homes(g.id) h))
+   UNION ALL SELECT f.display_name FROM public.org_members m JOIN public.profiles f ON f.id=m.user_id WHERE m.org_id=g.org_id) x WHERE x.name IS NOT NULL) END
+ FROM app.owner_groups g WHERE g.id=p_group
+$$;
+
 -- Private. The repairs somebody asks about. p_kind = what is broken, as the reader understood it; other = something our kinds don't have; NULL = nothing was named.
 -- A repair stands for a room only when it was entered for it, as on the owner's page. One for the whole home or flat, or for a room that is gone, is counted as loose, never named.
 -- With a room, repairs entered as "other" are named beside those of the kind: they may be the one that is meant, and their label says what they are.
 -- p_from and p_to = the first and the last month that were named: every repair that was open in them counts, if the home was one of these owners' in one of them. Without them the open ones and those finished lately; only if there is none, an older one of the
 -- same kind or room, and if there are several the asker says which month.
-CREATE FUNCTION app.owner_group_repairs(p_org uuid,p_homes uuid[],p_named boolean,p_units uuid[],p_rooms uuid[],p_one boolean,p_kind text,p_owners uuid[],p_from date,p_to date) RETURNS jsonb
+CREATE FUNCTION app.owner_group_repairs(p_org uuid,p_homes uuid[],p_units uuid[],p_rooms uuid[],p_one boolean,p_kind text,p_owners uuid[],p_from date,p_to date) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE v_asked integer; v_rows jsonb; v_n integer; v_places integer; v_loose integer; v_old integer; v_old_places integer; v_room boolean:=p_units IS NOT NULL;
 BEGIN
@@ -161,7 +173,7 @@ BEGIN
  -- The open ones first, then the newest.
  shown AS (SELECT m.*,row_number() OVER (ORDER BY m.done IS NOT NULL,coalesce(m.done,m.reported) DESC,m.id) AS place_no FROM (SELECT * FROM meant UNION ALL SELECT * FROM older) m WHERE m.clear)
  SELECT (SELECT count(*) FROM spaces WHERE asked),(SELECT count(*) FROM shown),(SELECT count(DISTINCT place) FROM shown),(SELECT count(*) FROM meant WHERE exact IS NOT TRUE),(SELECT count(*) FROM older),(SELECT count(DISTINCT place) FROM older),
-  (SELECT jsonb_agg(jsonb_build_object('name',CASE WHEN p_named THEN name||' ' ELSE '' END||label,'what',what,'state',status,'day',coalesce(done,reported)) ORDER BY place_no) FROM shown WHERE place_no<=5)
+  (SELECT jsonb_agg(jsonb_build_object('name',name||' '||label,'what',what,'state',status,'day',coalesce(done,reported)) ORDER BY place_no) FROM shown WHERE place_no<=5)
   INTO v_asked,v_n,v_places,v_loose,v_old,v_old_places,v_rows;
  IF v_room AND v_asked=0 THEN RETURN '{"kind":"nowhere"}'; END IF;
  IF p_one IS TRUE AND v_asked>1 THEN RETURN '{"kind":"which"}'; END IF;
@@ -177,7 +189,7 @@ END $$;
 -- p_units and p_rooms: the rooms that are meant, side by side; NULL = no home was named, empty = one was that isn't here. p_one: the asker named a room, not a whole home.
 CREATE FUNCTION app.owner_group_facts(p_group uuid,p_version text,p_question text,p_month date,p_until date,p_open boolean,p_units uuid[],p_rooms uuid[],p_one boolean,p_kind text,p_amounts boolean) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-DECLARE g app.owner_groups; v_today date; v_this date; v_month date; v_to date; v_all uuid[]; v_homes uuid[]; v_who uuid[]; v_sums boolean; v_rows jsonb; v jsonb; v_none jsonb; v_spaces integer; n integer;
+DECLARE g app.owner_groups; v_today date; v_this date; v_month date; v_to date; v_all uuid[]; v_homes uuid[]; v_who uuid[]; v_sums boolean; v_rows jsonb; v jsonb; v_none jsonb; v_where jsonb; v_spaces integer; n integer;
 BEGIN
  SELECT x.* INTO g FROM app.owner_groups x WHERE x.id=p_group;
  v_all:=ARRAY(SELECT h.property_id FROM app.owner_group_homes(g.id) h ORDER BY 1);
@@ -191,12 +203,10 @@ BEGIN
  IF p_question NOT IN ('report','paid','repair') OR (p_question='repair' AND p_kind='quote') THEN RETURN '{"kind":"button"}'; END IF;
  -- A repair of a month to come can't be meant.
  IF p_open IS TRUE AND p_question<>'repair' THEN RETURN jsonb_build_object('kind','which_year','month',to_char(v_month,'YYYY-MM'),'or',to_char(v_month+interval '1 year','YYYY-MM')); END IF;
- IF v_month>v_this OR v_to<v_month THEN RETURN jsonb_build_object('kind','none','month',to_char(v_month,'YYYY-MM')); END IF;
  v_month:=greatest(v_month,(v_to-interval '11 months')::date);
  v_none:=jsonb_strip_nulls(jsonb_build_object('kind','none','month',to_char(v_month,'YYYY-MM'),'until',CASE WHEN v_to>v_month THEN to_char(v_to,'YYYY-MM') END));
  -- Several reports stand on their page.
  IF p_question='report' AND v_to>v_month THEN RETURN '{"kind":"button"}'; END IF;
- IF p_question='report' AND v_month=v_this THEN RETURN jsonb_build_object('kind','running','month',to_char(v_month,'YYYY-MM')); END IF;
  v:=jsonb_build_object('kind','button','month',to_char(v_month,'YYYY-MM'));
  -- Who else reads it. Nobody is guessed about: whoever LINE still has to be asked about holds it back.
  IF app.owner_group_others(g.id) OR EXISTS (SELECT 1 FROM app.owner_group_homes(g.id) h WHERE h.fresh IS NOT TRUE)
@@ -206,8 +216,15 @@ BEGIN
  -- What was named has to be one of the group's own homes, whoever says so.
  v_homes:=CASE WHEN p_units IS NULL THEN v_all ELSE ARRAY(SELECT DISTINCT u.property_id FROM public.units u WHERE u.org_id=g.org_id AND u.id=ANY(p_units) AND u.property_id=ANY(v_all) ORDER BY 1) END;
  IF v_homes='{}' THEN RETURN '{"kind":"nowhere"}'; END IF;
+ -- Every answer says which homes it is about. A report is about all its owner's homes here, whichever was named.
+ SELECT jsonb_build_object('where',jsonb_agg(DISTINCT p.name)) INTO v_where FROM public.properties p WHERE p.org_id=g.org_id AND (p.id=ANY(v_homes) OR (p_question='report' AND p.id=ANY(v_all) AND EXISTS (SELECT 1 FROM app.owner_group_linked(g.id) l
+   JOIN public.property_owners po ON po.org_id=g.org_id AND po.owner_contact_id=l.contact_id AND po.effective_from<=v_today AND (po.effective_to IS NULL OR po.effective_to>v_today) JOIN public.property_owners mine ON mine.org_id=g.org_id AND mine.owner_contact_id=l.contact_id AND mine.effective_from<=v_today AND (mine.effective_to IS NULL OR mine.effective_to>v_today)
+   WHERE po.property_id=ANY(v_homes) AND mine.property_id=p.id)));
+ v_none:=v_none||v_where;
+ IF v_month>v_this OR v_to<v_month THEN RETURN v_none; END IF;
+ IF p_question='report' AND v_month=v_this THEN RETURN jsonb_build_object('kind','running','month',to_char(v_month,'YYYY-MM'))||v_where; END IF;
  v_who:=ARRAY(SELECT l.contact_id FROM app.owner_group_linked(g.id) l);
- IF p_question='repair' THEN RETURN app.owner_group_repairs(g.org_id,v_homes,cardinality(v_all)>1,p_units,p_rooms,p_one,p_kind,v_who,CASE WHEN p_month IS NOT NULL THEN v_month END,v_to); END IF;
+ IF p_question='repair' THEN RETURN app.owner_group_repairs(g.org_id,v_homes,p_units,p_rooms,p_one,p_kind,v_who,CASE WHEN p_month IS NOT NULL THEN v_month END,v_to)||v_where; END IF;
  v_sums:=p_amounts IS TRUE AND app.owner_group_amounts_on(g.org_id);
  IF p_question='report' THEN
   SELECT coalesce(jsonb_agg(DISTINCT x.said),'[]'::jsonb),count(*) INTO v_rows,n FROM (SELECT app.owner_group_report(g.org_id,l.contact_id,v_month,v_today,v_all,v_sums) AS said FROM app.owner_group_linked(g.id) l
@@ -218,11 +235,11 @@ BEGIN
   IF jsonb_array_length(v_rows)>1 THEN RETURN jsonb_build_object('kind','which_report','month',to_char(v_month,'YYYY-MM')); END IF;
   IF v_rows @> '[{"state":"none"}]' THEN RETURN v_none; END IF;
   -- The sum is one owner's.
-  RETURN jsonb_build_object('kind','report','month',to_char(v_month,'YYYY-MM'))||CASE WHEN n=1 THEN v_rows->0 ELSE (v_rows->0)-'sum'-'currency' END;
+  RETURN jsonb_build_object('kind','report','month',to_char(v_month,'YYYY-MM'))||v_where||CASE WHEN n=1 THEN v_rows->0 ELSE (v_rows->0)-'sum'-'currency' END;
  END IF;
  -- One row for each room and month. A month before the home was theirs is like one without anything.
  WITH cells AS MATERIALIZED (SELECT m.unit_id,m.room_id,m.month,row_number() OVER (PARTITION BY m.month ORDER BY p.name,p.id,u.label,r.label) AS place,o.own,CASE WHEN o.own THEN m.state ELSE 'none' END AS state,
-   jsonb_strip_nulls(jsonb_build_object('name',CASE WHEN cardinality(v_all)>1 THEN p.name||' ' ELSE '' END||u.label||coalesce(' '||r.label,''),'month',CASE WHEN v_to>v_month THEN to_char(m.month,'YYYY-MM') END)
+   jsonb_strip_nulls(jsonb_build_object('name',p.name||' '||u.label||coalesce(' '||r.label,''),'month',CASE WHEN v_to>v_month THEN to_char(m.month,'YYYY-MM') END)
     ||CASE WHEN o.own THEN jsonb_build_object('state',m.state,'day',m.day,'today',CASE WHEN m.day=m.today THEN true END,'billed',CASE WHEN m.billed THEN true END,'rest',CASE WHEN v_sums THEN m.rest_minor::text END,'currency',CASE WHEN v_sums THEN m.currency END) ELSE '{"state":"none"}' END) AS said
   FROM app.owner_space_month(g.org_id,v_homes,ARRAY(SELECT x::date FROM generate_series(v_month::timestamp,v_to::timestamp,interval '1 month') x)) m JOIN public.properties p ON p.id=m.property_id JOIN public.units u ON u.id=m.unit_id LEFT JOIN public.rooms r ON r.id=m.room_id
    CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM public.property_owners po WHERE po.org_id=g.org_id AND po.property_id=m.property_id AND po.owner_contact_id=ANY(v_who)
@@ -240,7 +257,7 @@ BEGIN
    ELSE jsonb_build_object('kind','rooms','month',to_char(v_month,'YYYY-MM'),'rooms',(SELECT coalesce(jsonb_agg(c.said ORDER BY c.place),'[]'::jsonb) FROM cells c)) END INTO v_spaces,n,v_rows;
  IF v_spaces=0 THEN RETURN CASE WHEN p_units IS NULL THEN v ELSE '{"kind":"nowhere"}'::jsonb END; END IF;
  IF p_one IS TRUE AND v_spaces>1 THEN RETURN '{"kind":"which"}'; END IF;
- RETURN CASE WHEN n=0 THEN v_none ELSE v_rows END;
+ RETURN CASE WHEN n=0 THEN v_none ELSE v_rows||v_where END;
 END $$;
 
 -- The answer to one question, counted. Everything is checked again from the start: time has passed since the message was read. NULL = say nothing.
@@ -275,7 +292,19 @@ BEGIN
 END $$;
 
 -- The notice says that answers may name amounts, so no group starts while that switch is off for the company: neither on the page nor by a tap in LINE. A group that runs already goes on without sums.
--- Both as before but for that. A tap still counts every company with the groups' switch on: the group may be meant for the one without amounts.
+-- All as before but for that and one thing more: a tap starts a group only for somebody who works for one company in all, whichever switches the others have. The group may be meant for another one. The panel says the same.
+-- Private. Works for one company in all, whatever is switched on there.
+CREATE FUNCTION app.staff_line_alone(p_user uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT count(*)=1 FROM public.org_members m JOIN public.organizations o ON o.id=m.org_id WHERE m.user_id=p_user AND m.status IN ('active','invited') AND o.environment='live'
+$$;
+CREATE OR REPLACE FUNCTION app.staff_line_status(p_org uuid) RETURNS jsonb
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE uid uuid:=app.staff_line_me(p_org);
+BEGIN
+ RETURN jsonb_build_object('may',app.staff_line_may(p_org,uid),'open',p_org=ANY(app.staff_line_orgs(uid)),'several',app.staff_line_alone(uid) IS NOT TRUE,
+  'connected',(SELECT s.connected_at FROM app.staff_line_accounts s WHERE s.org_id=p_org AND s.user_id=uid));
+END $$;
 CREATE OR REPLACE FUNCTION app.owner_group_waiting(p_org uuid,p_token_hash text) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
@@ -295,7 +324,7 @@ BEGIN
   WHERE s.identity_hash=p_identity_hash AND app.staff_line_may(s.org_id,s.user_id) AND app.staff_line_channel(s.org_id)=p_channel;
  -- All companies of the person count, also one where they haven't connected: the group may be meant for that one.
  IF cardinality(v_users)=1 THEN v_orgs:=app.staff_line_orgs(v_users[1]); END IF;
- IF cardinality(v_orgs)=1 AND i.shown_name IS NOT NULL AND app.owner_group_amounts_on(v_orgs[1]) THEN
+ IF cardinality(v_orgs)=1 AND i.shown_name IS NOT NULL AND app.owner_group_amounts_on(v_orgs[1]) AND app.staff_line_alone(v_users[1]) THEN
   DELETE FROM app.owner_group_invites x WHERE x.token_hash=i.token_hash;
   INSERT INTO app.owner_groups(org_id,line_channel_id,group_hash,token_hash,joined_at,shown_name) VALUES(v_orgs[1],i.line_channel_id,i.group_hash,i.token_hash,i.joined_at,i.shown_name) RETURNING id INTO v_id;
   INSERT INTO public.audit_log(org_id,actor_user_id,actor_role,table_name,row_id,action,event_type,new_row)
@@ -308,8 +337,8 @@ BEGIN
 END $$;
 
 REVOKE ALL ON FUNCTION app.owner_group_amounts_on(uuid), app.owner_space_long(uuid), app.owner_space_bills(uuid,uuid,date), app.owner_space_month(uuid,uuid[],date[]), app.owner_space_repairs(uuid,uuid[],uuid[]), app.owner_report_shown(uuid), app.owner_group_report(uuid,uuid,date,date,uuid[],boolean), app.owner_group_places(uuid),
- app.owner_group_repairs(uuid,uuid[],boolean,uuid[],uuid[],boolean,text,uuid[],date,date), app.owner_group_facts(uuid,text,text,date,date,boolean,uuid[],uuid[],boolean,text,boolean), app.owner_group_reply(uuid,text,text,timestamptz,text,text[],text,date,date,boolean,uuid[],uuid[],boolean,text,boolean),
+ app.owner_group_repairs(uuid,uuid[],uuid[],uuid[],boolean,text,uuid[],date,date), app.owner_group_names(uuid), app.staff_line_alone(uuid), app.owner_group_facts(uuid,text,text,date,date,boolean,uuid[],uuid[],boolean,text,boolean), app.owner_group_reply(uuid,text,text,timestamptz,text,text[],text,date,date,boolean,uuid[],uuid[],boolean,text,boolean),
  app.owner_group_reply_holds(uuid,uuid,text,text,timestamptz,text,text[],text,date,date,boolean,uuid[],uuid[],boolean,text,boolean) FROM PUBLIC,anon,authenticated,service_role;
-GRANT EXECUTE ON FUNCTION app.owner_space_month(uuid,uuid[],date[]), app.owner_space_repairs(uuid,uuid[],uuid[]), app.owner_group_places(uuid), app.owner_group_reply(uuid,text,text,timestamptz,text,text[],text,date,date,boolean,uuid[],uuid[],boolean,text,boolean),
+GRANT EXECUTE ON FUNCTION app.owner_space_month(uuid,uuid[],date[]), app.owner_space_repairs(uuid,uuid[],uuid[]), app.owner_group_places(uuid), app.owner_group_names(uuid), app.owner_group_reply(uuid,text,text,timestamptz,text,text[],text,date,date,boolean,uuid[],uuid[],boolean,text,boolean),
  app.owner_group_reply_holds(uuid,uuid,text,text,timestamptz,text,text[],text,date,date,boolean,uuid[],uuid[],boolean,text,boolean) TO service_role;
 COMMIT;

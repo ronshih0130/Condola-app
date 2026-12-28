@@ -45,6 +45,8 @@ export interface OwnerGroupStore {
   mayRead(groupId: string): Promise<boolean>;
   /** The homes and rooms this group is about, with their names. Null = nothing may be read here now. */
   places(groupId: string): Promise<OwnerPlace[] | null>;
+  /** The names of the people around these homes, to take them out of one message. Never logged, never kept. */
+  people(groupId: string): Promise<string[] | null>;
   /** Checks everything again and counts the answer. Null = say nothing. */
   reply(channelId: string, group: string, person: string | null, at: Date, asked: OwnerAsked): Promise<{ id: string; orgId: string; facts: OwnerFacts } | null>;
   /** Would the same be said now? Asked right before LINE is called. */
@@ -65,13 +67,14 @@ export type OwnerAsked = { question: OwnerQuestion; month: string | null; until?
 export type OwnerRoom = { name: string; /** Only in an answer about several months. */ month?: string; state: "paid" | "reported" | "partial" | "open" | "no_bill" | "vacant" | "unclear" | "none"; day?: string; today?: true; billed?: true; rest?: string; currency?: string };
 /** One repair. `what` = its kind as it was entered, `day` = when it was solved or closed, and for an open one when it was reported. */
 export type OwnerRepair = { name: string; what: string; state: string; day: string };
+type Where = { /** The names of the homes the answer is about. */ where: string[] };
 /** What app.owner_group_facts says. Months are YYYY-MM, days YYYY-MM-DD. */
-export type OwnerFacts = { kind: "button"; month?: string } | { kind: "none"; month: string; until?: string } | { kind: "which_year"; month: string; or: string } | { kind: "which_month" } | { kind: "running"; month: string } | { kind: "nowhere" } | { kind: "which" } | { kind: "which_report"; month: string }
-  | { kind: "report"; month: string; state: "ready"; day: string; sum?: string; currency?: string } | { kind: "report"; month: string; state: "not_yet" } | { kind: "rooms"; month: string; rooms: OwnerRoom[] }
+export type OwnerFacts = { kind: "button"; month?: string } | ({ kind: "none"; month: string; until?: string } & Where) | { kind: "which_year"; month: string; or: string } | { kind: "which_month" } | ({ kind: "running"; month: string } & Where) | { kind: "nowhere" } | { kind: "which" } | { kind: "which_report"; month: string }
+  | ({ kind: "report"; month: string; state: "ready"; day: string; sum?: string; currency?: string } & Where) | ({ kind: "report"; month: string; state: "not_yet" } & Where) | ({ kind: "rooms"; month: string; rooms: OwnerRoom[] } & Where)
   // Several months: paid = how many are, over `spaces` rooms (name = the first one's); n = how many aren't, of which five are here; blank = how many of their months have nothing; empty = the rooms that were named and have nothing at all.
-  | { kind: "span"; month: string; until: string; paid: number; blank?: number; empty?: string[]; spaces: number; name?: string; n: number; rooms: OwnerRoom[] }
+  | ({ kind: "span"; month: string; until: string; paid: number; blank?: number; empty?: string[]; spaces: number; name?: string; n: number; rooms: OwnerRoom[] } & Where)
   // n = all of them, of which five are here; loose = how many more were entered without a room and could be meant; room = one was named; month and until = the months that were.
-  | { kind: "repairs"; n: number; repairs: OwnerRepair[]; loose?: number } | { kind: "no_repair"; room?: true; loose?: number; month?: string; until?: string };
+  | ({ kind: "repairs"; n: number; repairs: OwnerRepair[]; loose?: number } & Where) | ({ kind: "no_repair"; room?: true; loose?: number; month?: string; until?: string } & Where);
 
 const askedAs = ({ question, month, until, open, about, broken }: OwnerAsked) => [question, month && `${month}-01`, until ? `${until}-01` : null, open === true, about.units, about.rooms, about.one, broken, OWNER_GROUP_NOTICE_SUMS];
 const value = <T>(sql: string, params: unknown[]): Promise<T> => svc(null, async c => (await c.query<{ value: T }>(sql, params)).rows[0].value);
@@ -91,6 +94,7 @@ export const ownerGroupStore: OwnerGroupStore = {
   removed: async (channel, group, at) => { await value("SELECT app.owner_group_removed($1,$2,$3) AS value", [channel, group, at]); },
   mayRead: groupId => value("SELECT app.owner_group_read($1) AS value", [groupId]),
   places: groupId => value("SELECT app.owner_group_places($1) AS value", [groupId]),
+  people: groupId => value("SELECT app.owner_group_names($1) AS value", [groupId]),
   reply: (channel, group, person, at, asked) => value("SELECT app.owner_group_reply($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::uuid[],$12::uuid[],$13,$14,$15) AS value",
     [channel, group, person, at, OWNER_GROUP_NOTICE_VERSION, inForce, ...askedAs(asked)]),
   replyHolds: (answerId, channel, group, person, at, asked) => value("SELECT app.owner_group_reply_holds($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::uuid[],$13::uuid[],$14,$15,$16) AS value",
