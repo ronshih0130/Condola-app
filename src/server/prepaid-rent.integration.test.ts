@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
 import { decisionSession, selectOwnerAccount, setOwnerPaymentFlags, syntheticOwner } from "./b062-owner-payments.test.fixture";
-import { recordPayment } from "./domain";
+import { recordPayment, reversePayment } from "./domain";
 import { enableFullBillForTest } from "./fixtures/j32-full-bill";
 import { generateFullBills } from "./j32-full-bill-generate";
 import { readFullBillPreview } from "./j32-full-bill-preview";
@@ -16,6 +16,7 @@ import { requireOrgScope } from "./org-guard";
 import { planMonths } from "./prepaid-rent-plan";
 import { checkPrepaid, prepaidLeases, readPrepaid, samePrepaid, savePrepaid } from "./prepaid-rent";
 import { addMonths } from "./prepaid-rent-rules";
+import { statementPreview } from "./statement-preview";
 import { cloneTestDatabase } from "./test-database-clone";
 import type { Session } from "./types";
 
@@ -107,6 +108,39 @@ test("case A: six months in one go; 「下一步」 leaves nothing; the same pre
   await untouched(x, async () => assert.deepEqual(await save(body), saved));
   await untouched(x, async () => assert.deepEqual(await save({ ...body, until: month(4) }), { ok: false, error: "failed" }, "the same request for another month is no replay"));
   assert.equal((await page(x)).months[0].month, month(6), "it goes on after the last one");
+});
+
+// Today's behaviour until the take-back function, not the wish: 沖銷 takes the money back and leaves the bills of the coming months open.
+test("until the take-back function: 沖銷 of rent paid ahead takes the money out of the owner's preview, its bills stay open, and it can be recorded again", async () => {
+  const x = await home(), { contact: owner } = await syntheticOwner(db);
+  await q("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,'2020-01-01')", [org, x.property, owner]);
+  const fee = await insert("INSERT INTO fee_rules(org_id,name,purpose,kind,currency,percent_bp) VALUES($1,'Synthetic fee','management_fee','percent','TWD',1000)", [org]);
+  await q("INSERT INTO management_agreements(org_id,owner_contact_id,fee_rule_id,effective_from) VALUES($1,$2,$3,'2020-01-01')", [org, owner, fee]);
+  // Rent, management fee and what the owner gets, in the reports of this month and the two that are paid ahead.
+  const previews = () => Promise.all([0, 1, 2].map(async i => {
+    const report = await statementPreview(accountant, owner, month(i)); assert.ok(report);
+    return [report.rent, report.fee, BigInt(report.closing) - BigInt(report.opening)].map(minor => Number(minor) / 100);
+  }));
+  const three = (paid: number, status: string) => [0, 1, 2].map(i => ({ month: month(i), total: RENT, paid, status }));
+  const payments = () => q<{ id: string; amount: number; status: string }>("SELECT id::text,(amount_minor/100)::int AS amount,status::text FROM payments WHERE lease_id=$1 ORDER BY created_at", [x.lease]);
+  const NONE = [0, 0, 0], ALL = [30_000, 3_000, 27_000];
+
+  const saved = await save(await form(x, 3, 30_000, accountant), accountant); assert.ok(saved.ok, JSON.stringify(saved));
+  assert.deepEqual([await bills(x), await previews()], [three(RENT, "paid"), [ALL, NONE, NONE]]);
+
+  const [paid] = await payments();
+  await assert.rejects(reversePayment(manager, paid.id, "Synthetic"), (error: unknown) => error instanceof FlowError && error.key === "errors.forbidden");
+  assert.deepEqual(await bills(x), three(RENT, "paid"), "refused, so nothing changed");
+  await reversePayment(accountant, paid.id, "Synthetic");
+  assert.deepEqual([await bills(x), await previews()], [three(0, "open"), [NONE, NONE, NONE]]);
+  assert.deepEqual(await payments(), [{ ...paid, status: "reversed" }]);
+  await untouched(x, async () => assert.rejects(reversePayment(accountant, paid.id, "Synthetic"), (error: unknown) => error instanceof FlowError && error.key === "errors.paymentState"));
+
+  // The same money once more: on the three bills that are there, none is made twice.
+  await recordPayment(accountant, { leaseId: x.lease, amountMajor: 30_000, paidOn: today, last5: "12345", reference: "", requestId: randomUUID() });
+  assert.deepEqual([await bills(x), await previews()], [three(RENT, "paid"), [ALL, NONE, NONE]]);
+  assert.deepEqual((await payments()).map(p => [p.amount, p.status]), [[30_000, "reversed"], [30_000, "confirmed"]]);
+  assert.equal((await page(x)).months[0].month, month(3));
 });
 
 test("an accountant does the same; a manager can't, neither read nor save", async () => {
