@@ -196,7 +196,8 @@ test("PLT-51 / TEN-54-AC1: settled through the staff confirmation path; an older
   const waiting = await tenantHomeView(t.s, l.lease);
   assert.deepEqual(waiting.state === "ready" && waiting.headline, { kind: "reported", amountMinor: 1_850_000 });
   await confirmPayment(staff, mar);
-  const settled = await tenantHomeView(t.s, l.lease);
+  // Read in the bill's own month. Read long before it, the sentence would name the year (MGT-245-AC11).
+  const settled = await tenantHomeView(t.s, l.lease, { today: () => "2090-03-06" });
   assert.deepEqual(settled.state === "ready" && settled.headline, { kind: "paid", month: "2090-03" });
   assert.equal(settled.state === "ready" && settled.waiting, false);
   const read = await tenantHomeRead(t.s, l.lease);
