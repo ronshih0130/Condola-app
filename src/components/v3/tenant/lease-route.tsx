@@ -13,7 +13,6 @@ import { SignerRouteV4, SignerVoidedV4 } from "../../v4/signer-pages";
 import { LeaseWaysV4, TenantLeaseErrorV4, TenantLeaseV4Page, TenantNoLeaseV4, TenantPaperV4 } from "../../v4/tenant-lease";
 import type { Session } from "../../../server/types";
 import { FirstPeriodSummary } from "../../first-period-summary";
-import { PdfDownloadButton } from "../../pdf-download-button";
 import { TenantClosedLeaseHandoverEntry, TenantHandoverLeaseEntry } from "./handover-entry";
 import { TenantSettlementEntry } from "../topup/entry";
 import { tenantIntentEntry } from "./intent-entry";
@@ -23,7 +22,7 @@ type Props = { session: Session; leaseId: string; intentEnabled?: boolean };
 
 /**
  * RT-LEASE body in its own boundary so the skeleton shows while the readers run (G-LOAD); a failed read is G-ERR.
- * The signing view owns the photo step. Lease PDF, signed copies (same links), first-period summary and firm line stay.
+ * The signing view owns the photo step. Signed copies (same links), first-period summary and firm line stay.
  */
 async function TenantLeaseBody({ session, leaseId, intentEnabled = false }: Props) {
   const v4 = await pageBrandV4(session.orgId);
@@ -53,14 +52,10 @@ async function TenantLeaseBody({ session, leaseId, intentEnabled = false }: Prop
     return <TenantLeaseHandoverOnly session={session} leaseId={leaseId} />;
   }
   const signedOnline = await signerCompletedUI3(session, leaseId);
-  // MGT-203-AC6: once a signed copy is on this page, the unsigned file this app would make isn't offered beside it. No copy to
-  // offer (tenant_signed_pdf off, a paper or imported lease without a file, a failed read) keeps the download. An earlier
-  // scan counts only on a lease in force or closed, with no signing that is open or was voided.
-  const scanned = signedPdfs.length > 0 && !task && !voided && (money.lease.status === "active" || closed);
-  const signed = Boolean(signedOnline || paper || scanned);
+  // MGT-203-AC6: a tenant is offered only signed copies: online, a scan or paper pages. Without one there is no download.
   // The renewal question and its answers aren't drawn for 4.0 yet: that page stays the 3.0 one.
   if (v4 && (!intent || intent.noLease)) return <>{voided ? <SignerVoidedV4 view={voided} /> : null}<TenantLeaseV4Page session={session} leaseId={leaseId} terms={view.terms} place={displaySampleName(money.lease.place)} locale={session.locale} calendar={session.calendar}
-    status={money.lease.status} firm={money.lease.firm} photos={Boolean(task?.needsIdPhotos)} online={signedOnline} paper={paper} draft={signed ? null : `/api/pdf/leases/${leaseId}`} signedPdfs={signedPdfs} firstPeriod={money.lease.first_period_basis}
+    status={money.lease.status} firm={money.lease.firm} photos={Boolean(task?.needsIdPhotos)} online={signedOnline} paper={paper} signedPdfs={signedPdfs} firstPeriod={money.lease.first_period_basis}
     ways={files => <LeaseWaysV4 session={session} leaseId={leaseId}>{files}</LeaseWaysV4>} /></>;
   const lease = <TenantLeaseV3 terms={view.terms} place={displaySampleName(money.lease.place)} locale={session.locale} calendar={session.calendar}
     before={<>{intent?.noLease ? null : intent?.node}{task?.needsIdPhotos ? <SignerRoute3 view={task} party="t" /> : null}</>}
@@ -68,9 +63,8 @@ async function TenantLeaseBody({ session, leaseId, intentEnabled = false }: Prop
       <TenantSettlementEntry session={session} leaseId={leaseId} />
       {paper}
       <FirstPeriodSummary basis={money.lease.first_period_basis} locale={session.locale} />
-      {!signed || signedOnline || signedPdfs.length > 0 ? <div className="t-ls-card t-ls-docs">
+      {signedOnline || signedPdfs.length > 0 ? <div className="t-ls-card t-ls-docs">
         <TenantSignedFile3 view={signedOnline} />
-        {signed ? null : <p><PdfDownloadButton href={`/api/pdf/leases/${leaseId}`} label={t("s_874a842")} failed={t("pdf_failed")} fontFailed={t("pdf_font_missing")} testId="download-lease-pdf" /></p>}
         {signedPdfs.length > 0 ? <section aria-label={signedCopy.title}>
           <h3>{signedCopy.title}</h3>
           <p>{signedCopy.notice}</p>

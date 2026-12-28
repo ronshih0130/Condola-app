@@ -393,8 +393,8 @@ test("TEN-60-AC3 B1: RT-LEASE persists and contains final download only for comp
     const result = await shell.props.children.type(shell.props.children.props);
     assert.equal(result.type, leaseMarker, JSON.stringify(patch));
     const after = renderToStaticMarkup(result.props.after);
-    // Spec-Change: MGT-203-AC6: a signed lease offers only its signed copy, never the unsigned file beside it.
-    assert.equal(after.includes("existing lease PDF"), view.versionStatus !== "completed");
+    // Spec-Change: MGT-203-AC6: a tenant is offered only signed copies, never the file this app would make.
+    assert.equal(after.includes("existing lease PDF"), false, view.versionStatus);
     assert.equal(after.includes("下載已簽署的租約"), view.versionStatus === "completed");
   }
 });

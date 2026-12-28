@@ -22,7 +22,7 @@ const L = "zh-TW" as const, id = "00000000-0000-4000-8000-000000000003";
 const terms = { place: "測試公寓 4B", start: "2026-08-29", end: "2027-08-28", rentMinor: 950000, depositMinor: 1900000, currency: "TWD", dueDay: 5 };
 const basis = null;
 const page = (more: Partial<React.ComponentProps<typeof TenantLeaseV4>> = {}) => html(<TenantLeaseV4 terms={terms} place="測試公寓 4B" locale={L} calendar="gregorian" status="active" today="2027-08-28" firm="測試管理公司" photos={false}
-  online={null} paper={null} draft={null} signedPdfs={[]} firstPeriod={basis} ways={files => <LeaseWayRows locale={L} handover="/t/handover" settlement={null}>{files}</LeaseWayRows>} {...more} />);
+  online={null} paper={null} signedPdfs={[]} firstPeriod={basis} ways={files => <LeaseWayRows locale={L} handover="/t/handover" settlement={null}>{files}</LeaseWayRows>} {...more} />);
 
 test("the page says until when, then the same terms as today", () => {
   const text = page();
@@ -52,7 +52,7 @@ test("ways on: only those that exist, and no empty list", () => {
   assert.equal(html(<LeaseWayRows locale={L} handover={null} settlement={null} />), "");
   const both = html(<LeaseWayRows locale={L} handover="/t/handover" settlement="/t/settlement" />); assert.match(both, /點交紀錄/); assert.match(both, /退租結算/); assert.equal(count(both, "<li"), 2);
 });
-test("the page itself, with 4.0 on: the title by the lease's status, a voided signing above it, the unsigned PDF only while nothing is signed", async () => {
+test("the page itself, with 4.0 on: the title by the lease's status, a voided signing above it, and never the file this app would make", async () => {
   const js = ts.transpileModule(readFileSync("src/components/v3/tenant/lease-route.tsx", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText, here = createRequire(import.meta.url), none = async () => null;
   const draw = async (o: { status?: string; end?: string; voided?: object; signed?: object; photos?: boolean }) => {
     const never = () => assert.fail("3.0's page is drawn"), waiting = o.photos ? { status: "completed", needsIdPhotos: true } : null, exports: Record<string, unknown> = {};
@@ -66,10 +66,12 @@ test("the page itself, with 4.0 on: the title by the lease's status, a voided si
     const Route = exports.TenantLeaseV3Route as React.FC<Record<string, unknown>>, { prelude } = await prerenderToNodeStream(<Route session={{ orgId: id, locale: L, calendar: "gregorian", kind: "tenant" }} leaseId={id} />);
     let out = ""; for await (const chunk of prelude) out += chunk; return out;
   };
-  const runs = await draw({}); assert.match(runs, /<h1[^>]*>你的租約到 2099\/8\/28。/); assert.match(runs, /b4-tenant-draft/);
-  for (const o of [{ status: "pending_signature" }, { end: "2020-08-28" }, { status: "ended" }]) { const page = await draw(o); assert.match(page, /<h1[^>]*>我的租約<\/h1>/, JSON.stringify(o)); assert.doesNotMatch(page, /你的租約到/); }
-  const gone = await draw({ status: "pending_signature", voided: { company: "測試管理公司", cancelled: false } }); assert.ok(gone.indexOf("signer-voided-v4") > 0 && gone.indexOf("signer-voided-v4") < gone.indexOf("tenant-lease-v4")); assert.doesNotMatch(gone, /你的租約到/);
-  const signed = await draw({ signed: { caseId: "c", versionId: "v", versionStatus: "completed" } }); assert.match(signed, /api\/esign\/c\/v\?final=1/); assert.doesNotMatch(signed, /b4-tenant-draft/);
+  // Spec-Change: MGT-203-AC6: a tenant is offered only signed copies. The download button draws nothing on the server, so the place itself is checked:
+  // without a signed copy the company's line follows the terms directly.
+  const NO_FILE = /<\/dl><p class="b4-m">測試管理公司 使用/, runs = await draw({}); assert.match(runs, /<h1[^>]*>你的租約到 2099\/8\/28。/); assert.match(runs, NO_FILE);
+  for (const o of [{ status: "pending_signature" }, { end: "2020-08-28" }, { status: "ended" }]) { const page = await draw(o); assert.match(page, /<h1[^>]*>我的租約<\/h1>/, JSON.stringify(o)); assert.doesNotMatch(page, /你的租約到/); assert.match(page, NO_FILE, JSON.stringify(o)); }
+  const gone = await draw({ status: "pending_signature", voided: { company: "測試管理公司", cancelled: false } }); assert.ok(gone.indexOf("signer-voided-v4") > 0 && gone.indexOf("signer-voided-v4") < gone.indexOf("tenant-lease-v4")); assert.doesNotMatch(gone, /你的租約到/); assert.match(gone, NO_FILE);
+  const signed = await draw({ signed: { caseId: "c", versionId: "v", versionStatus: "completed" } }); assert.match(signed, /api\/esign\/c\/v\?final=1/); assert.match(signed, /<\/ul><p class="b4-m">測試管理公司 使用/, "only the signed copy");
   assert.match(await draw({ status: "pending_signature", photos: true }), /你已完成簽署。<\/p><p>請拍攝身分證件。<\/p>/);
 });
 test("no lease, a failed read: each says which it is", () => {

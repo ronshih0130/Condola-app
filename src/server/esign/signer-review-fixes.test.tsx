@@ -146,7 +146,9 @@ async function visit(patch: Partial<SignerView3>, party: 't' | 'o') {
 }
 test('TEN-62-AC2: a personally signed open lease keeps its terms alongside the upload step', async () => {
   const html = await visit({ status: 'completed', versionStatus: 'signing', needsIdPhotos: true }, 't');
-  assert.match(html, /我的租約.*unexpected-signer-page.*tenant-lease-terms.*existing lease PDF/);
+  // Spec-Change: MGT-203-AC6: a tenant is offered only signed copies, never the file this app would make.
+  assert.match(html, /我的租約.*unexpected-signer-page.*tenant-lease-terms/);
+  assert.doesNotMatch(html, /existing lease PDF/);
 });
 for (const party of ['t', 'o'] as const) {
   // Spec-Change: db6c17ba 07-brand/brand-3.0-1113/stories.md:2475 (TEN-62). No standalone ID gate on ordinary/voided leases.
@@ -155,7 +157,7 @@ for (const party of ['t', 'o'] as const) {
     assert.match(html, party === 't' ? /我的租約/ : /租約與合約/);
     assert.doesNotMatch(html, /unexpected-signer-page|你已完成簽署。/);
     if (party === 't') assert.doesNotMatch(html, /idv-gate|\/t\/id/);
-    if (party === 't') for (const content of ['tenant-lease-terms', 'existing lease PDF',
+    if (party === 't') for (const content of ['tenant-lease-terms',
       'existing-copy', 'existing first period', 'existing handover']) assert.ok(html.includes(content), content);
     assert.deepEqual(await signerTasksUI3(session, undefined, deps({ ...base, status: 'completed' })), []);
   });
@@ -168,7 +170,7 @@ for (const party of ['t', 'o'] as const) {
     assert.ok(html.indexOf('signer-voided-v3') < html.indexOf(party === 't' ? '我的租約' : '租約與合約'));
     assert.doesNotMatch(html, /unexpected-signer-page/);
     if (party === 't') assert.doesNotMatch(html, /idv-gate|\/t\/id/);
-    if (party === 't') for (const content of ['tenant-lease-terms', 'existing lease PDF',
+    if (party === 't') for (const content of ['tenant-lease-terms',
       'existing-copy', 'existing first period', 'existing handover']) assert.ok(html.includes(content), content);
   });
   test(`TEN-60-AC3 / OWN-37 R3-B1 ${party}: sign action completion alone shows the immediate done heading`, async () => {

@@ -351,7 +351,8 @@ test("the room's page once the tenant has left (MGT-231), with and without someb
 
 test("the person invited reads nothing about the present tenant: the mail, the invitation page, their pages and their own reads", async t => {
   allowTestMail(t);
-  const at = await home(), day = days(today, 33), now = await present(at, day);
+  // 45 days: later than 2027-02-01, a fixed end date in three feature settings, so a match below is always the lease.
+  const at = await home(), day = days(today, 45), now = await present(at, day);
   const bill = (await one("INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,'TWD','2025-03-05','2025-03-01','open') RETURNING id::text", [ORG_ID, at.property, now.lease, randomUUID()])).id;
   const sent = await invite(at);
   // Every way a date is written, the two names, the rent, and the words of the staff's side.
