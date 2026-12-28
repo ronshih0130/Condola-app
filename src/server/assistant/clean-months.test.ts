@@ -18,6 +18,7 @@ const BEFORE = ["", "302", "302 ", "302的", "302連", "三樓的302 ", ...PEOPL
 const AFTER = ["繳了嗎", "的房租繳了嗎", "房租繳了嗎", "的月報好了嗎", "月報好了嗎", "冷氣修好了嗎", "302繳了嗎", "的302繳了嗎", ...PEOPLE.map(one => `${one}繳了嗎`), "大樓管理費繳了嗎", "幸福社區管理費繳了嗎", "物業公司收到了嗎", "新北市板橋區的302繳了嗎", " 0912345678 繳了嗎", " 0912-345-678 繳了嗎", "匯了12000元收到了嗎", "12000元繳了嗎", "一萬二收到了嗎", "2000元電費繳了嗎", "末五碼12345收到了嗎", "@小明 繳了嗎"];
 const ENDS = ["繳了嗎", "陳小姐繳了嗎"], STARTS = ["", "302", "302林大文"];
 /** 〇 is our own sign for something hidden, so it is no numeral here. */
+const some = (all: string[]) => all.filter((_, n) => n % Math.ceil(all.length / 20) === 0).join("\n");
 const bare = (text: string) => text.replace(/\s/g, ""), NUMERAL = "[0-9零一二兩三四五六七八九十百]";
 
 for (const [title, rooms] of [["", ["302", "305"]], [", with rooms that are called like years", ["302", "305", "112", "113", "114"]]] as const)
@@ -25,8 +26,8 @@ for (const [title, rooms] of [["", ["302", "305"]], [", with rooms that are call
     const names = placeNames(rooms.map(place)), patterns = names.map(one => one.pattern), homes = names.filter(one => one.home).length;
     const whole = (text: string, month: string): "whole" | "silent" | "lost" => {
       const got = clean(text, patterns, homes); if (got.status !== "ok" || got.undated || got.unsure || got.elsewhere) return "silent";
-      // 「8月份」, 「8月中」 and 「今年度」 without their last sign are still that month and that year, and so is 114年 without 民國.
-      const words = bare(got.words), wanted = bare(plain(month)).replace(/(?<=[月年])[份中度]$|^民國/g, "");
+      // 「8月份」, 「8月底」 and 「今年度」 without their last sign are still that month and that year, and so is 114年 without 民國.
+      const words = bare(got.words), wanted = bare(plain(month)).replace(/(?<=[月年])[份中度底初]$|^民國/g, "");
       for (let at = words.indexOf(wanted); at >= 0; at = words.indexOf(wanted, at + 1)) if (!new RegExp(`^${NUMERAL}`).test(wanted) || !new RegExp(`${NUMERAL}$`).test(words.slice(0, at))) return "whole";
       return "lost";
     };
@@ -42,8 +43,21 @@ for (const [title, rooms] of [["", ["302", "305"]], [", with rooms that are call
       const how = whole(text, own && !/302/.test(before + after) ? month.replace(/^11[234][\s的]*/, "") : month); seen[how]++; if (how === "lost") lost.push(`${text} -> ${JSON.stringify(clean(text, patterns, homes))}`);
     }
     assert.ok(seen.whole + seen.silent + seen.lost > 10_000);
-    assert.equal(lost.length, 0, `${lost.length} lost:\n${lost.filter((_, n) => n % Math.ceil(lost.length / 40) === 0).join("\n")}`);
-    assert.equal(people.length, 0, `${people.length} with a name left:\n${people.filter((_, n) => n % Math.ceil(people.length / 40) === 0).join("\n")}`);
+    assert.equal(lost.length, 0, `${lost.length} lost:\n${some(lost)}`);
+    assert.equal(people.length, 0, `${people.length} with a name left:\n${some(people)}`);
     const quiet = PLAIN.filter(month => whole(`302 ${month}繳了嗎`, month) !== "whole" || whole(`302 ${month}陳小姐繳了嗎`, month) !== "whole"); assert.deepEqual(quiet, [], "ordinary questions are answered");
     assert.ok(seen.whole > seen.silent / 2, JSON.stringify(seen));
   });
+
+const OTHERS = ["新北市板橋區", "台中市", "台中", "高雄市左營區", "板橋區", "竹北市", "中山路", "中山路12號", "中山路二段12號", "和平東路一段100巷5弄3號", "民生街", "市民大道", "幸福社區", "幸福大樓", "藍天大廈", "遠雄華廈", "快樂公寓", "B棟", "板橋區中山路", "台中市幸福社區"];
+test("PLT-60 a room number of ours beside somebody else's address, community or building is never answered as our room", () => {
+  const names = placeNames(["302", "305", "3樓", "114"].map(place)), patterns = names.map(one => one.pattern), homes = names.filter(one => one.home).length, wrong: string[] = [], silent: string[] = []; let count = 0;
+  const answered = (text: string) => { const got = clean(text, patterns, homes); return got.status === "ok" && !got.undated && !got.elsewhere && !got.unsure; };
+  const told = (text: string) => `${text} -> ${JSON.stringify(clean(text, patterns, homes))}`;
+  for (const other of OTHERS) for (const room of ["302", "302室", "3樓", "305"]) for (const month of ["", "8月", "上個月", "2025年8月", "今年"]) for (const tail of ["繳了嗎", "的房租繳了嗎", "的月報好了嗎", "冷氣修好了嗎"])
+    for (const both of [`${other}${room}`, `${other} ${room}`, `${other}的${room}`, `${other}，${room}`, `${room}${other}`, `${room} ${other}`, `${room}的${other}`, `${room}在${other}`, `${room}，${other}`]) for (const text of [`${month}${both}${tail}`, `${month} ${both}${tail}`, `${both}${month}${tail}`, `${both} ${month}${tail}`]) { count++; if (answered(text)) wrong.push(told(text)); }
+  assert.ok(count > 50_000); assert.equal(wrong.length, 0, `${wrong.length} answered as our room:\n${some(wrong)}`);
+  // What names no other place is answered as before.
+  for (const text of ["302大樓管理費繳了嗎", "302社區管理費繳了嗎", "302 這個月大樓管理費繳了嗎", "302上個月的社區管理費繳了嗎", "302網路修好了嗎", "302電路修好了嗎", "302 水管線路修好了嗎", "302 8月繳了嗎", "範例小屋302 8月繳了嗎", "302跟305 8月繳了嗎", "3樓冷氣修好了嗎", "302樓上漏水修好了嗎", "302 馬路噪音處理了嗎", "302 浴室區域修好了嗎", "302房東收到了嗎".replace("房東", "屋主")]) if (!answered(text)) silent.push(told(text));
+  assert.equal(silent.length, 0, silent.join("\n"));
+});

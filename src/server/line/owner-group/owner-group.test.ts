@@ -12,7 +12,7 @@ import { judgeOwner, OWNER_CHECK_LIST, OWNER_CHECK_PLACES, ownerExpected, ownerV
 import { createGroupLook } from "./look";
 import { createGroupMembers } from "./members";
 import { runOwnerCheck } from "../../assistant/check";
-import { monthsMeant, createOwnerReader, ownerChecked, ownerRequest, type OwnerReader } from "./read";
+import { monthsMeant, createOwnerReader, OWNER_TEXT_MAX, ownerChecked, ownerRequest, type OwnerReader } from "./read";
 import { placeNames, placesMeant, type OwnerAbout, type OwnerPlace } from "./places";
 import { createOwnerGroup, OWNER_STOP } from "./respond";
 import { OWNER_GROUP_NOTICE_SUMS, type OwnerFacts, type OwnerGroupAsk, type OwnerGroupStep, type OwnerGroupStore, type OwnerRepair, type OwnerRoom } from "./store";
@@ -395,6 +395,15 @@ test("PLT-60 the owners' list runs only with the cron secret, three times each, 
   assert.deepEqual([parts, results.length, results.every(one => one.readings.length === 3), new Set(m.booked)], [28, 5, true, new Set(["check"])]);
 });
 
+test("PLT-60 owners: a message over the limit isn't looked at and gets the fixed reply, blanks don't count, and the stop comes first", async () => {
+  const m = model({ wish: "report", month: "2026-11", places: [], elsewhere: false, broken: null }); let places = 0;
+  const read = createOwnerReader(m.deps), input = (text: string) => ({ text, today: "2026-12-26", places: OWNER_CHECK_PLACES, mayRead: async () => { places++; return true; } }), full = `${"您好，".repeat(99)}`.slice(0, OWNER_TEXT_MAX - 7);
+  assert.ok(await read(input(`${full}11月月報好嗎`.slice(-OWNER_TEXT_MAX)))); assert.ok(await read(input(`11月的月報${" \t\n".repeat(200)}好了嗎`))); assert.deepEqual([m.sent.length, places], [2, 2]);
+  assert.equal(await read(input("好".repeat(OWNER_TEXT_MAX + 1))), null); assert.deepEqual([m.sent.length, places], [2, 2], "it isn't sent and takes no place");
+  const s = setup({ ...may(), called: async () => "c" }, undefined, input => read({ ...input, places: OWNER_CHECK_PLACES })), long = JSON.stringify((await s.answer(mention(`@租多啦小幫手 ${"請問月報好了嗎？".repeat(60)}`))).messages); assert.ok(long.includes(ownerGroupCopy.called)); assert.equal(m.sent.length, 2);
+  // A thousand tabs, in a home with a third floor: some rules once tried every way of splitting them.
+  const third = placeNames([{ home: "h", name: "範例小屋", unit: "3樓", unitLabel: "3樓", room: null, roomLabel: null }]).map(one => one.pattern), from = performance.now(); clean(`${"\t".repeat(990)}8月`, third, 1); assert.ok(performance.now() - from < 1_000, "seconds for one message");
+});
 test("PLT-60 owners: one sentence from an owner ends the answers about their homes, with or without @, before the notice, the AI and every limit", async () => {
   const never = async () => assert.fail("not for the AI"), said = async (s: ReturnType<typeof setup>, raw: WebhookEvent) => JSON.stringify((await s.answer(raw)).messages);
   for (const what of [{ do: "unread" }, { do: "tell", round: 1 }, { do: "read", groupId: "g" }] as const) for (const raw of [say(OWNER_STOP), say(` ${OWNER_STOP}\n`), ask(OWNER_STOP), say(`@租多啦小幫手 ${OWNER_STOP}`)]) {
