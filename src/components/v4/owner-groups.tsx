@@ -65,7 +65,7 @@ function AddOwner({ c, group, owners, busy, trouble, close, add }: { c: OwnerGro
 }
 
 const byHand = (c: OwnerGroupSetupCopy, owner: OwnerByHand) => (owner.off === "paused" ? c.handPaused : owner.off === "asked" ? c.handAsked : owner.off === "stopped" ? c.handStopped : owner.off === "gone" ? c.handGone : c.byHand).replace("{date}", owner.informedAt ? dayOf(owner.informedAt) : "").replace("{name}", () => owner.name);
-/** Without an entry the press only takes back the request: the helper doesn't answer about them before they are added again. */
+/** Without an entry the press only takes back the request: they aren't added again by it. Homes they share, or their own once LINE shows them in the group, are answered again at once. */
 const lift = (c: OwnerGroupSetupCopy, owner: OwnerByHand) => owner.off !== "asked" ? c.stillHere : owner.informedAt ? c.resumeHand : c.dropAsked;
 function List({ c, locale, page, busy, linkLine, stop, add, keep, trouble }: { add: (group: OwnerGroup) => void; keep: (group: OwnerGroup, owner: OwnerByHand, keep: boolean) => void; linkLine?: boolean; c: OwnerGroupSetupCopy; locale: Locale; page: OwnerGroupPage; busy: boolean; stop: (group: OwnerGroup) => void; trouble: ReactNode }) {
   return <><Link className="b4-back b4-phone" href="/m/more"><Back />{brandV3NavigationCopy(locale).more}</Link>
