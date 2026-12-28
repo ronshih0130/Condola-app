@@ -21,6 +21,21 @@ BEGIN
  UPDATE app.owner_groups x SET people_joined_at=greatest(x.people_joined_at,p_at) WHERE x.id=g.id;
  RETURN app.owner_group_joined(p_channel,p_group_hash);
 END $$;
+CREATE OR REPLACE FUNCTION app.owner_group_can_stop(p_group uuid,p_identity_hash text) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT EXISTS (SELECT 1 FROM app.owner_groups g JOIN app.b033_line_identities i ON i.line_channel_id=g.line_channel_id AND i.provider_user_hash=p_identity_hash
+  CROSS JOIN LATERAL app.owner_group_owner_of(g.org_id,g.line_channel_id,i.id) WHERE g.id=p_group)
+$$;
+CREATE OR REPLACE FUNCTION app.owner_group_stop_said(p_channel uuid,p_group_hash text,p_identity_hash text) RETURNS text
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
+DECLARE g app.owner_groups:=app.owner_group_of(p_channel,p_group_hash); r record; v_any boolean:=false;
+BEGIN
+ IF g.id IS NULL THEN RETURN NULL; END IF;
+ FOR r IN SELECT o.id,i.user_id FROM app.b033_line_identities i CROSS JOIN LATERAL app.owner_group_owner_of(g.org_id,p_channel,i.id) AS o(id) WHERE i.line_channel_id=p_channel AND i.provider_user_hash=p_identity_hash LOOP
+  PERFORM app.owner_group_stop(g.id,r.id,true,r.user_id,'line'); v_any:=true;
+ END LOOP;
+ RETURN CASE WHEN v_any THEN 'stopped' END;
+END $$;
 CREATE OR REPLACE FUNCTION app.owner_group_finish(p_group uuid,p_why text) RETURNS void
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE g app.owner_groups; uid uuid:=auth.uid();

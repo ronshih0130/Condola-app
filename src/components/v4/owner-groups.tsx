@@ -15,7 +15,7 @@ const HOME = "/m/owner-groups";
 export const dayOf = (time: string) => new Intl.DateTimeFormat("zh-Hant-TW", { year: "numeric", month: "numeric", day: "numeric", timeZone: "Asia/Taipei" }).format(new Date(time));
 
 const Back = () => <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6" /></svg>;
-type Problem = "failed" | "changed" | "ownerStopped" | "unsure" | "unsureStop" | null;
+type Problem = "failed" | "changed" | "ownerStopped" | "ownerKnown" | "unsure" | "unsureStop" | null;
 const Trouble = ({ problem, c }: { problem: Problem; c: OwnerGroupSetupCopy }) => problem ? <div role="alert"><p className="b4-err">{c[problem]}</p>
   {problem === "unsure" || problem === "unsureStop" ? <button type="button" className="b4-btn" onClick={() => window.location.reload()}>{c.reload}</button> : null}</div> : null;
 
@@ -27,7 +27,7 @@ export type OwnerGroupsProps = { locale: Locale; org: string; /** null = this pe
 export function OwnerGroupsV4({ locale, org, page, token, linkLine, startGroup, stopGroup, addOwner, keepOwner }: OwnerGroupsProps) {
   const c: OwnerGroupSetupCopy = ownerGroupSetupCopy[locale], router = useRouter();
   const [busy, setBusy] = useState(false), [problem, setProblem] = useState<Problem>(null), [stopping, setStopping] = useState<OwnerGroup | null>(null), [adding, setAdding] = useState<OwnerGroup | null>(null);
-  const press = async (run: () => Promise<"ok" | "changed" | "failed" | "ownerStopped">, saved: () => void, unclear: "unsure" | "unsureStop") => {
+  const press = async (run: () => Promise<"ok" | "changed" | "failed" | "ownerStopped" | "ownerKnown">, saved: () => void, unclear: "unsure" | "unsureStop") => {
     if (busy) return;
     setBusy(true); setProblem(null);
     const result = await run().catch(() => null);
@@ -51,9 +51,11 @@ export function OwnerGroupsV4({ locale, org, page, token, linkLine, startGroup, 
   </section></div></div>;
 }
 
+/** Whoever stands in the group's list already isn't offered. */
+const toAdd = (owners: readonly OwnerToAdd[] | undefined, group: OwnerGroup) => (owners ?? []).filter(one => ![...group.hand, ...group.owners].some(there => there.id === one.id));
 /** 「新增屋主」. The homes stand there before the press, because the whole group will hear about them. */
 function AddOwner({ c, group, owners, busy, trouble, close, add }: { c: OwnerGroupSetupCopy; group: OwnerGroup; owners: readonly OwnerToAdd[]; busy: boolean; trouble: ReactNode; close: () => void; add: (owner: string) => void }) {
-  const [owner, setOwner] = useState(""), [told, setTold] = useState(false), left = owners.filter(one => !group.hand.some(by => by.id === one.id)), chosen = left.find(one => one.id === owner);
+  const [owner, setOwner] = useState(""), [told, setTold] = useState(false), left = toAdd(owners, group), chosen = left.find(one => one.id === owner);
   return <SheetV4 title={c.add} close={c.close} back={{ cancel: close, busy }}><p><b><bdi>{group.name}</bdi></b></p><p>{c.addWhy}</p>
     <label className="b4-f">{c.pick}<select className="b4-inp" value={owner} disabled={busy} data-testid="owner-group-pick" onChange={event => { setOwner(event.target.value); setTold(false); }}><option value="" disabled>{c.choose}</option>{left.map(one => <option key={one.id} value={one.id}>{one.name}</option>)}</select></label>
     {chosen ? <p data-testid="owner-group-homes">{c.addHomes.replace("{homes}", () => chosen.homes.join("、"))}</p> : null}
@@ -62,15 +64,15 @@ function AddOwner({ c, group, owners, busy, trouble, close, add }: { c: OwnerGro
       <button type="button" className="b4-lk" disabled={busy} onClick={close}>{c.cancel}</button></div></SheetV4>;
 }
 
-const byHand = (c: OwnerGroupSetupCopy, owner: OwnerByHand) => (owner.off === "paused" ? c.handPaused : owner.off === "stopped" ? c.handStopped : owner.off === "gone" ? c.handGone : c.byHand).replace("{date}", dayOf(owner.informedAt)).replace("{name}", () => owner.name);
+const byHand = (c: OwnerGroupSetupCopy, owner: OwnerByHand) => (owner.off === "paused" ? c.handPaused : owner.off === "asked" ? c.handAsked : owner.off === "stopped" ? c.handStopped : owner.off === "gone" ? c.handGone : c.byHand).replace("{date}", dayOf(owner.informedAt)).replace("{name}", () => owner.name);
 function List({ c, locale, page, busy, linkLine, stop, add, keep, trouble }: { add: (group: OwnerGroup) => void; keep: (group: OwnerGroup, owner: OwnerByHand, keep: boolean) => void; linkLine?: boolean; c: OwnerGroupSetupCopy; locale: Locale; page: OwnerGroupPage; busy: boolean; stop: (group: OwnerGroup) => void; trouble: ReactNode }) {
   return <><Link className="b4-back b4-phone" href="/m/more"><Back />{brandV3NavigationCopy(locale).more}</Link>
     <h1 className="b4-h1">{c.title}</h1>{trouble}<p>{c.about}</p>
     {page.groups.length ? <ul className="b4-list" data-testid="owner-groups">{page.groups.map(group => <li key={group.id}><div><b><bdi>{group.name}</bdi></b>
       <span className={`b4-st b4-line ${group.silent ? "warn" : "ok"}`}>{group.silent ? c.paused : c.inUse}</span>{group.silent ? <span className="b4-m b4-line">{group.silent === "channel" ? c.channel : c.off}</span> : null}
       <span className="b4-m b4-line">{group.owners.length || group.hand.length ? !group.owners.length ? null : c.owners.replace("{owners}", () => group.owners.map(owner => c.owner.replace("{name}", () => owner.name).replace("{n}", String(owner.homes))).join(locale === "en" ? ", " : "、")) : c.noOwner}</span>
-      {group.hand.map(owner => <span className="b4-m b4-line" key={owner.id}>{byHand(c, owner)} {owner.off === "paused" ? <><button type="button" className="b4-lk" disabled={busy} aria-label={`${c.stillHere} ${owner.name}`} onClick={() => keep(group, owner, true)}>{c.stillHere}</button> </> : null}<button type="button" className="b4-lk" disabled={busy} aria-label={`${c.remove} ${owner.name}`} onClick={() => keep(group, owner, false)}>{c.remove}</button></span>)}
-      {page.on && page.owners?.some(one => !group.hand.some(by => by.id === one.id)) ? <button type="button" className="b4-lk" disabled={busy} aria-label={`${c.add} ${group.name}`} onClick={() => add(group)}>{c.add}</button> : null}
+      {group.hand.map(owner => <span className="b4-m b4-line" key={owner.id}>{byHand(c, owner)} {owner.off === "paused" || owner.off === "asked" ? <><button type="button" className="b4-lk" disabled={busy} aria-label={`${owner.off === "asked" ? c.resumeHand : c.stillHere} ${owner.name}`} onClick={() => keep(group, owner, true)}>{owner.off === "asked" ? c.resumeHand : c.stillHere}</button> </> : null}<button type="button" className="b4-lk" disabled={busy} aria-label={`${c.remove} ${owner.name}`} onClick={() => keep(group, owner, false)}>{c.remove}</button></span>)}
+      {page.on && toAdd(page.owners, group).length ? <button type="button" className="b4-lk" disabled={busy} aria-label={`${c.add} ${group.name}`} onClick={() => add(group)}>{c.add}</button> : null}
       {group.others ? <span className="b4-m b4-line">{c.others}</span> : null}{group.joinedAt ? <span className="b4-m b4-line">{c.joined.replace("{date}", dayOf(group.joinedAt))}</span> : null}<span className="b4-m b4-line">{c.since.replace("{date}", dayOf(group.startedAt))}</span></div>
       <button type="button" className="b4-lk" disabled={busy} aria-label={`${c.stop} ${group.name}`} onClick={() => stop(group)}>{c.stop}</button></li>)}</ul> : <p className="b4-m">{c.none}</p>}
     {page.on ? <><h2 className="b4-h2">{c.howTitle}</h2><ol className="b4-set-steps">{c.how.map(line => <li key={line}>{line}</li>)}</ol><p className="b4-m">{c.howNote}</p>

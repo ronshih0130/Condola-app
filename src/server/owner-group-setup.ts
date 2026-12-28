@@ -31,9 +31,9 @@ export async function ownerGroupMenu(session: Session): Promise<boolean> {
 
 /** `name` = what LINE calls the group. `silent` = why the helper says nothing there: "off" or "channel"; null = it answers. `owners` = whom the helper knows in the group, with how
  * many homes it answers about for them. `hand` = the owners the company added itself: `off` = why they don't count now; missing = they do. `others` = a tenant or vendor is in it, so no home is answered about. `joinedAt` = when somebody last joined, whoever it was. */
-export type OwnerGroup = { id: string; name: string; startedAt: string; silent: string | null; owners: { name: string; homes: number }[]; hand: OwnerByHand[]; others: boolean; joinedAt: string | null };
-/** paused = somebody unknown has left the group, stopped = the owner ended it, gone = they own no home here any more. */
-export type OwnerByHand = { id: string; name: string; off?: "paused" | "stopped" | "gone"; informedAt: string };
+export type OwnerGroup = { id: string; name: string; startedAt: string; silent: string | null; owners: { id: string; name: string; homes: number }[]; hand: OwnerByHand[]; others: boolean; joinedAt: string | null };
+/** paused = somebody has left the group who may have been this owner, asked = somebody there asked for the end and may have been this owner, stopped = the owner ended it, gone = they own no home here any more. */
+export type OwnerByHand = { id: string; name: string; off?: "paused" | "asked" | "stopped" | "gone"; informedAt: string };
 /** An owner of the company who could be added, with the names of their homes. */
 export type OwnerToAdd = { id: string; name: string; homes: string[] };
 /** The group behind the button in LINE. `name` null = LINE didn't say it yet, so there is no start. */

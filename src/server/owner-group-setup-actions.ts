@@ -44,8 +44,8 @@ export async function stopOwnerGroup(input: { org: string; group: string }): Pro
   return said === "ok" || said === "missing" ? "ok" : "failed";
 }
 
-/** ownerStopped = this owner ended the answers in this group, and only they take it back. */
-export type OwnerByHandResult = OwnerGroupResult | "ownerStopped";
+/** ownerStopped = this owner ended the answers in this group, and only they take it back. ownerKnown = LINE shows them there, so nothing was added. */
+export type OwnerByHandResult = OwnerGroupResult | "ownerStopped" | "ownerKnown";
 /** 「新增屋主」. `told` = 「已告知這位屋主」, which the database asks for again and keeps with who and when. */
 export async function addGroupOwner(input: { org: string; group: string; owner: string; told: boolean }): Promise<OwnerByHandResult> {
   await requireCurrentConsent();
@@ -54,7 +54,7 @@ export async function addGroupOwner(input: { org: string; group: string; owner: 
   if (typeof input.group !== "string" || !isUuid(input.group) || typeof input.owner !== "string" || !isUuid(input.owner) || input.told !== true) return "failed";
   const run = () => tx(session.userId, async client => (await client.query<{ said: string }>("SELECT app.owner_group_hand_add($1,$2,$3,$4) AS said", [session.orgId, input.group, input.owner, input.told])).rows[0].said, session);
   const said = await run().catch(run).catch(() => "failed");
-  return said === "ok" ? "ok" : said === "stopped" ? "ownerStopped" : said === "missing" ? "changed" : "failed";
+  return said === "ok" ? "ok" : said === "stopped" ? "ownerStopped" : said === "known" ? "ownerKnown" : said === "missing" || said === "paused" ? "changed" : "failed";
 }
 /** 「仍在群組中」 (keep) and 「移除」 for an owner who was added like this. */
 export async function keepGroupOwner(input: { org: string; group: string; owner: string; keep: boolean }): Promise<OwnerGroupResult> {

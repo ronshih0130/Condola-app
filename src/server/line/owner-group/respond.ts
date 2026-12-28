@@ -49,10 +49,10 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
   /** Only once the group has been told does the helper ask LINE which owners are in it, and only after everything else of this delivery is done. */
   const notice = (round: number, { channelId, group, pepper }: At, groupId: string, ...first: LineReplyMessage[]): HelperAnswer =>
     ({ messages: [...first, textMessage(copy.notice)], accepted: async () => { await deps.keep(() => store.told(channelId, group, round), "owner_group_told_not_saved"); }, after: readBy => members({ channelId, group, groupId, pepper, readBy }) });
-  /** An owner's end. It depends on no model, no limit of the day and no policy, and the answer says so when it couldn't be saved. */
+  /** An owner's end. Somebody we can't name may be an owner whom the company added, so for them all of those pause (`paused`). It depends on no model, no limit of the day and no policy, and the answer says so when it couldn't be saved. */
   async function stopped({ channelId, group, person }: At, silent: boolean): Promise<HelperAnswer> {
-    const done = person !== null && await deps.keep(() => store.stop(channelId, group, person), "owner_group_stop_not_saved") === "stopped";
-    return silent ? SILENT : { messages: [textMessage(done ? copy.stopped : copy.stopFailed)] };
+    const done = await deps.keep(() => store.stop(channelId, group, person), "owner_group_stop_not_saved");
+    return silent ? SILENT : { messages: [textMessage(done === "stopped" ? copy.stopped : done === "paused" ? copy.stopAsked : copy.stopFailed)] };
   }
   /** The button's sentence. Whoever isn't recognised gets the way to our page, in the same words for everybody. */
   async function tapped(at: At, when: Date, groupId: string): Promise<HelperAnswer> {

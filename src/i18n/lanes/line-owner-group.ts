@@ -16,6 +16,7 @@ export const ownerGroupCopy = {
   // The whole message has to be this sentence. Drafts, like the two answers to it.
   stopSentence: "停止回覆我的物件",
   stopped: "已停止。小幫手不再回覆你的物件，與其他屋主共有的物件也會停止。如要恢復，請登入租多啦，在「通知」頁開啟。",
+  stopAsked: "已暫停。小幫手暫時不回覆由管理公司新增的屋主物件，管理公司與屋主確認後才會恢復。",
   stopFailed: "沒有存成功，請再傳一次「停止回覆我的物件」，或登入租多啦，在「通知」頁停止。",
   // S2: the one reply to a call by @ that has no other answer.
   called: "我可以回覆已加入屋主的月報、各房繳款和報修進度。請寫出房號和月份再問一次，例如「302 的 11 月房租繳了嗎」。其他事項請直接聯絡管理公司。",
