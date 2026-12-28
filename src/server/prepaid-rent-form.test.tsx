@@ -23,7 +23,8 @@ import type { Session } from "./types";
 const entry = `import React, { useState } from "react"; import { createRoot } from "react-dom/client"; import { PrepaidRent } from "./src/components/prepaid-rent";
   const q = new URLSearchParams(location.search); let n = 0; crypto.randomUUID = () => "request-" + ++n; window.calls = []; window.answers = []; window.fetch = async () => ({ ok: true, json: async () => ({ late: null }) });
   window.server = (name, input) => { window.calls.push({ name, input }); const answer = window.answers.shift(); return answer === "lost" ? Promise.reject(Error("offline")) : Promise.resolve(answer); };
-  const leases = [{ leaseId: "a", tenant: "甲", spaceLabel: "101", propertyName: "示範公寓" }, { leaseId: "b", tenant: "乙", spaceLabel: "102", propertyName: "示範公寓" }];
+  const leases = [{ leaseId: "a", tenant: "甲", spaceLabel: "101", propertyName: "示範公寓" }, { leaseId: "b", tenant: "乙", spaceLabel: "102", propertyName: "示範公寓" },
+    { leaseId: "none", tenant: "", spaceLabel: "103", propertyName: "示範公寓" }, { leaseId: "long", tenant: "名字很長的示範租客甲、名字很長的示範租客乙", spaceLabel: "十二樓之三靠後陽台的雅房", propertyName: "名稱特別長的示範社區第二期公寓大樓" }];
   const months = ["2027-01", "2027-02", "2027-03"].map((month, i) => ({ month, dueDate: month + "-05", totalMinor: "1000000", dueMinor: String(200000 + 1000000 * (i + 1)), shown: "shown-" + (i + 1) }));
   const form = { state: "ready", leaseId: "a", currency: "TWD", today: "2027-01-03", endDate: "2027-04-20", latest: "2027-03", blocked: null, voided: ["2026-10", "2026-11"], open: [{ month: "2026-12", balanceMinor: "200000" }], months, electricity: true };
   function App() { const [read, setRead] = useState(form), [leaseId, setLease] = useState("a"); window.show = (next, id = "a") => { setLease(id); setRead(next && { ...form, ...next }); };
@@ -81,7 +82,7 @@ test("both designs, the same steps: rows, refusals, the question, the confirmati
     await amount.fill("21000"); await answers({ ok: false, error: "question", question }); await next.click(); await page.getByText("QUESTION").waitFor(); assert.equal(await next.count(), 0);
     await amount.fill("20000"); assert.equal(await page.getByText("QUESTION").count(), 0); await amount.fill("21000"); await page.getByTestId("recorded-other").click();
     await answers({ ok: true, step: "check", bills: 2, rests: [{ month: "2027-02", restMinor: "100000" }] }); await next.click(); await dialog.waitFor(); const said = await dialog.innerText();
-    for (const line of ["記錄預繳租金？", "將產生 2 份帳單，並記錄收到 NT$21,000。收到日期：2027/1/3。", "2027 年 2 月帳單還差 NT$1,000。", "記錄後，這些帳單無法作廢。租客提前搬離、需要退還租金時，請聯絡租多啦。", "尚未列入帳單的電費，會在登記後列入 2027 年 3 月或之後的帳單。租客搬離時，請在退租結算處理。"]) assert.ok(said.includes(line), line);
+    for (const line of ["記錄預繳租金？", "將為甲（示範公寓 101）產生 2 份帳單，最後一份是 2027 年 2 月，並記錄收到 NT$21,000。收到日期：2027/1/3。", "2027 年 2 月帳單還差 NT$1,000。", "記錄後，這些帳單無法作廢。租客提前搬離、需要退還租金時，請聯絡租多啦。", "尚未列入帳單的電費，會在登記後列入 2027 年 3 月或之後的帳單。租客搬離時，請在退租結算處理。"]) assert.ok(said.includes(line), line);
     // AC10: on a phone both buttons stand in view as the sheet opens.
     for (const button of await dialog.getByRole("button").all()) { const at = await button.boundingBox(); assert.ok(at && at.y >= 0 && at.y + at.height <= 800, JSON.stringify(at)); }
     await wide("confirmation"); await dialog.getByRole("button", { name: "取消" }).click(); await dialog.waitFor({ state: "detached" }); assert.equal(await amount.inputValue(), "21000");
@@ -120,7 +121,22 @@ test("both designs, the same steps: rows, refusals, the question, the confirmati
 
   // English: the same page with the story's sentences.
   const page = await open("v4&l=en"); await page.getByLabel("Paid up to (required)").selectOption("2027-01"); assert.equal(await page.getByTestId("prepaid-voided").innerText(), "The October 2026, November 2026 bill was voided and isn't included.");
-  assert.doesNotMatch((await page.locator(".b4-record").innerText()).replace(/甲|乙|示範公寓/g, ""), /[\u4e00-\u9fff]/); await page.close();
+  assert.doesNotMatch((await page.locator(".b4-record").innerText()).replace(/甲|乙|示範公寓/g, "").replace(/名字很長的示範租客、名字很長的示範租客・.*/, ""), /[\u4e00-\u9fff]/); await page.close();
+  // The confirmation names whose bills they are, as chosen now, and the last month. A long name wraps, and both buttons stay in view.
+  const long = "名字很長的示範租客甲、名字很長的示範租客乙（名稱特別長的示範社區第二期公寓大樓 十二樓之三靠後陽台的雅房）";
+  for (const [query, id, month, bills, line] of [
+    ["v4", "b", "2027-01", 1, "將為乙（示範公寓 102）產生 2027 年 1 月帳單，並記錄收到 NT$12,000。收到日期：2027/1/3。"], ["", "none", "2027-01", 1, "將為示範公寓 103產生 2027 年 1 月帳單，並記錄收到 NT$12,000。收到日期：2027/1/3。"],
+    ["v4", "long", "2027-03", 3, `將為${long}產生 3 份帳單，最後一份是 2027 年 3 月，並記錄收到 NT$12,000。收到日期：2027/1/3。`], ["", "long", "2027-03", 3, `將為${long}產生 3 份帳單，最後一份是 2027 年 3 月，並記錄收到 NT$12,000。收到日期：2027/1/3。`],
+    ["v4&l=en", "b", "2027-01", 1, "The January 2027 bill will be created for 乙 (示範公寓 102), and a payment of NT$12,000 will be recorded. Date received: 2027/1/3."],
+    ["v4&l=en", "none", "2027-03", 3, "3 bills will be created for 示範公寓 103, the last one for March 2027, and a payment of NT$12,000 will be recorded. Date received: 2027/1/3."]] as const) {
+    const en = query.includes("en"), form = await open(query), dialog = form.getByRole("dialog");
+    await form.evaluate(([of, n]) => { const w = window as unknown as W; w.show({}, of); w.answers = [{ ok: true, step: "check", bills: n, rests: [] }]; }, [id, bills] as const);
+    await form.getByLabel(en ? "Paid up to (required)" : "繳到哪個月（必填）").selectOption(month); await form.getByLabel(en ? "Amount (required)" : "金額（必填）").fill("12000"); await form.getByLabel(en ? "Last five digits" : "帳號末五碼").fill("12345");
+    await form.getByRole("button", { name: en ? "Next" : "下一步", exact: true }).click(); await dialog.waitFor(); assert.ok((await dialog.innerText()).includes(line), await dialog.innerText());
+    assert.equal(await form.evaluate(() => document.documentElement.scrollWidth), 390, line);
+    for (const button of await dialog.getByRole("button").all()) { const at = await button.boundingBox(); assert.ok(at && at.x >= 0 && at.x + at.width <= 390 && at.y >= 0 && at.y + at.height <= 800, JSON.stringify(at)); }
+    await form.close();
+  }
 });
 
 test("the words: every sentence has both languages, with the same places to fill in", () => {

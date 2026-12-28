@@ -141,6 +141,9 @@ function Prepaid({ locale, v4, leases, read, leaseId, cancelHref, from, panel }:
   const line = (field: Field) => problem?.at === field ? <span className={v4 ? "b4-err" : undefined} role="alert" id={`${id}-${field}`} ref={alertRef} tabIndex={-1}>{problem.text}</span> : null;
   const told = (field: Field) => problem?.at === field ? { "aria-invalid": true, "aria-describedby": `${id}-${field}` } as const : {};
   const field = (label: string, input: ReactNode, below?: ReactNode) => <div className={v4 ? "b4-record-field" : "v3-record-fields"}><label className={v4 ? "b4-f" : undefined}>{label}{input}</label>{below}</div>;
+  // The last stop before bills that can't be taken back: whose they are and up to which month.
+  const lease = leases.find(item => item.leaseId === leaseId), place = [lease?.propertyName, lease?.spaceLabel].map(name => displaySampleName(name ?? "")).filter(Boolean).join(" ");
+  const who = lease?.tenant ? fill(c.who, { tenant: lease.tenant, place }) : place;
   const inp = v4 ? "b4-inp" : undefined, rows = chosen ? form!.months.slice(0, at + 1) : [];
   return <>
     <form className={v4 ? "b4-form" : "v3-record-money"} onSubmit={next} data-testid="prepaid-form">
@@ -175,7 +178,7 @@ function Prepaid({ locale, v4, leases, read, leaseId, cancelHref, from, panel }:
       {end(c.cancel, form && !why && !asks ? <button className={`${btn} pri`} type="submit" disabled={busy} aria-busy={busy || undefined}>{c.next}</button> : null)}
     </form>
     {review ? <Confirm title={c.confirm} close={c.cancel} v4={v4} busy={busy || unsure} cancel={() => { if (!inFlight.current && !unsure) { setReview(null); setProblem(null); } }}>
-      <p className={say}>{fill(c.confirmText, { n: review.bills, amount: money(String(Math.round(review.payload.amountMajor * 100))), date: prepaidDate(review.payload.paidOn) })}</p>
+      <p className={say}>{fill(review.bills === 1 ? c.confirmOne : c.confirmText, { who, month: monthOf(review.payload.until), n: review.bills, amount: money(String(Math.round(review.payload.amountMajor * 100))), date: prepaidDate(review.payload.paidOn) })}</p>
       {review.rests.map((rest, i) => <p key={i} className={note} data-testid="prepaid-rest">{fill(c.rest, { month: monthOf(rest.month ?? review.payload.until), rest: money(rest.restMinor) })}</p>)}
       <p>{c.noVoid}</p>
       {form?.electricity ? <p data-testid="prepaid-electricity">{electricity(locale, electricityFrom(review.payload.until, form))}</p> : null}
