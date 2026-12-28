@@ -160,14 +160,15 @@ const SAYS = new RegExp(`(?<![0-9]|[0-9]\\s*[.,:/*~+–—、_-]\\s*)${SHORT_GRO
  * below; a short one would stay as it is.
  */
 const RUN = /(?:(?<![0-9])[0-9]+(?![0-9])|[\ue000\ue100-\uf8ff])(?:[^\p{L}\p{N}\ue001-\uf8ff]{0,6}[和跟與及之到至再ー丶]?[^\p{L}\p{N}\ue001-\uf8ff]{0,6}(?:(?<![0-9])[0-9]+(?![0-9])|[\ue000\ue100-\uf8ff]))+/gu;
-const SMALL_SUM = new RegExp([`(?<![0-9.,])${SHORT_GROUP}(?:\\.[0-9]+)?\\s*[多幾]?\\s*(?:[元塊圓块]|(?:USD|NT)(?![A-Za-z]))`, `${HAN_SMALL}\\s*(?:元|圓|塊|块)`, `(?:\\$|(?<![A-Za-z])(?:NT|USD)|台幣)\\s*${SHORT_GROUP}(?:\\.[0-9]+)?(?![0-9]|\\s*月)`,
+const SMALL_SUM = new RegExp([`(?<![0-9.,])${SHORT_GROUP}(?:\\.[0-9]+)?\\s*[多幾]?\\s*(?:[元塊圓块]|(?:USD|NTD?)(?![A-Za-z]))`, `${HAN_SMALL}\\s*(?:元|圓|塊|块)`, `(?:\\$|(?<![A-Za-z])(?:NTD?|USD)|台幣)\\s*${SHORT_GROUP}(?:\\.[0-9]+)?(?![0-9]|\\s*月)`,
   `(?<=(?:欠|差|押金)[了款]?\\s*)(?:${SHORT_GROUP}(?:\\.[0-9]+)?|${HAN_SMALL})(?![0-9一二兩三四五六七八九十萬千百]|${COUNTED}|/[0-9]|(?:\\s*[、,和跟到至~/-]\\s*(?:${SHORT_GROUP}|${HAN_SMALL})){1,11}\\s*月)`].join("|"), "gi");
 /** Right after such a word comes a number of an account. Further on, and after some verbs, it is only spoken of: 「有打電話 8/5 報修」, 「帳號換了 8、9月」. The code of a door is none. */
 const WORDS_FOR = "(?:帳號|帳戶|戶頭|卡號|電話|手機|尾數|(?<!密)碼|密碼(?!鎖))", ACCOUNT_WORD = new RegExp(`(?<![打接換改])${WORDS_FOR}[\\s\\p{P}是為]{0,4}$`, "u"), NEAR_ACCOUNT = new RegExp(`${WORDS_FOR}[^月0-9]{0,6}$`);
 /** 「末五碼 1 2 3 4 5 8月」: after such a word, or typed apart and not one after the other, only the last number is a month. */
 function monthsApart(list: string, before: string): boolean {
-  const months = (list.match(/[0-9]+/g) ?? []).map(Number);
-  return ACCOUNT_WORD.test(before) || (months.length > 3 && NEAR_ACCOUNT.test(before)) || (months.length > 2 && /[0-9][\s-]+[0-9]/.test(list) && months.some((month, n) => n > 0 && month !== months[n - 1] % 12 + 1));
+  // One of our rooms between the word and the numbers is a piece of the account as well.
+  const months = (list.match(/[0-9]+/g) ?? []).map(Number), near = before.match(NEAR_ACCOUNT)?.[0];
+  return ACCOUNT_WORD.test(before) || (near !== undefined && months.length > (/[\ue100-\uf8ff]/.test(near) ? 2 : 3)) || (months.length > 2 && /[0-9][\s-]+[0-9]/.test(list) && months.some((month, n) => n > 0 && month !== months[n - 1] % 12 + 1));
 }
 /** Without the short pieces of an account and without small sums, which the rules above leave as they are. Our rooms stay, and so do dates and whatever says what it counts. */
 function shortened(text: string): string {

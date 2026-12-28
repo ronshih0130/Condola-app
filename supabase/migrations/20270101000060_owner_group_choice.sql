@@ -64,7 +64,8 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
     AND CASE k.persona WHEN 'owner' THEN app.owner_group_owner_now(g.org_id,k.contact_id) AND NOT app.owner_group_ended_by(g.line_channel_id,g.group_hash,g.org_id,k.contact_id) WHEN 'vendor' THEN app.owner_group_outsider(k.id) ELSE false END
     AND NOT EXISTS (SELECT 1 FROM app.owner_group_people p WHERE p.group_id=g.id AND p.identity_id=k.login_identity_id AND greatest(p.seen_at,p.left_at,p.asked_at)>clock_timestamp()-interval '1 day'))
    AND NOT EXISTS (SELECT 1 FROM app.owner_group_hand x WHERE x.group_id=g.id AND app.owner_group_hand_off(g.id,x.contact_id) IN ('paused','asked'))
-   AND NOT EXISTS (SELECT 1 FROM app.owner_group_stops s WHERE s.asked AND s.org_id=g.org_id AND s.line_channel_id=g.line_channel_id AND s.group_hash=g.group_hash AND app.owner_group_owner_now(g.org_id,s.contact_id))) END
+   AND NOT EXISTS (SELECT 1 FROM app.owner_group_stops s JOIN public.contacts c ON c.org_id=s.org_id AND (c.id=s.contact_id OR c.user_id=s.user_id)
+    WHERE s.asked AND s.org_id=g.org_id AND s.line_channel_id=g.line_channel_id AND s.group_hash=g.group_hash AND app.owner_group_owner_now(g.org_id,c.id))) END
  FROM app.owner_groups g WHERE g.id=p_group
 $$;
 

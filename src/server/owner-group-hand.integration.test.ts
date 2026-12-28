@@ -235,5 +235,7 @@ test("PLT-84-AC1 by hand: while an owner is only paused, it isn't certain that n
   await moved(g, [stranger], true, new Date(Date.now() + 1000)); assert.deepEqual([await ids(g), await hand(g), await none()], [[], [[a.contact, "paused"]], false], "somebody has left, and nobody knows who");
   assert.equal(await keep(g, a.contact, true), "ok"); assert.deepEqual([await ids(g), await none()], [[a.home], false]); assert.equal(await said(g, null), "paused"); assert.deepEqual([await ids(g), await hand(g), await none()], [[], [[a.contact, "asked"]], false], "somebody has asked for the end");
   // Taken off the list, their request still waits for the manager. Once they have ended it themselves, it is certain.
-  await q("DELETE FROM app.owner_group_hand WHERE group_id=$1", [g.id]); assert.equal(await none(), false); await q("UPDATE app.owner_group_stops SET asked=false WHERE group_hash=$1", [g.hash]); assert.equal(await none(), true);
+  await q("DELETE FROM app.owner_group_hand WHERE group_id=$1", [g.id]); assert.equal(await none(), false);
+  // The company has entered them anew: the request is still theirs.
+  const anew = await syntheticOwner(db); await q("UPDATE property_owners SET owner_contact_id=$2 WHERE owner_contact_id=$1", [a.contact, anew.contact]); assert.equal(await none(), true, "somebody else owns it"); await q("UPDATE app.owner_group_stops SET user_id=$2 WHERE group_hash=$1", [g.hash, anew.session.userId]); assert.equal(await none(), false, "the same person"); await q("UPDATE app.owner_group_stops SET asked=false WHERE group_hash=$1", [g.hash]); assert.equal(await none(), true);
 });
