@@ -79,17 +79,26 @@ function hiddenYear(whole: string, digits: string | null, value: number | null, 
 function maybeWhen(whole: string, digits: string | null, value: number | null, before: string, after: string): boolean {
   if (/[元塊$]/.test(whole) || /(?:碼|帳號|[$])[是為:\s]*$/.test(before) || /^\s*(?:元(?!月)|塊)/.test(after)) return false;
   if (value !== null) return value < 0 || ANY_YEAR.test(String(value));
+  // 「匯了2000收到了嗎」 is a sum. 「匯2024的房租」 and 「匯了2024 8月」 aren't.
+  if (digits?.length === 4 && /[匯轉]了?\s*$/.test(before) && !NEXT_YEARLY.test(after) && !NEXT_MONTHLY.test(after) && !/^\s*(?:的|年|房租|租金|月)/.test(after)) return false;
   return !digits || ANY_YEAR.test(digits) || /^(?:(?:(?:19|20)[0-9]{2}|1[0-3][0-9])(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])?|2[0-9](?:0[1-9]|1[0-2]))$/.test(digits);
 }
 /** A month or a year in words. When one of them went away with a name, a number or a sentence that was held back, 「連八月都」, 「1148月」, the rest of the question would be about another month. */
-const WHEN = new RegExp(`${ONE_MONTH}\\s*月|元月|[去今前明]年|(?:上上?|下|這|本|當)個?月|[上下前後]半年|第?[一二三四1-4]\\s*季`, "g"), times = (text: string) => text.match(WHEN)?.length ?? 0;
+const MONTH_WORDS = `[0-9一二三四五六七八九十]月|(?<![0-9一二三四五六七八九十百千萬])${ONE_MONTH}\\s+月|元月|[去今前明]年|[上下這本當前後]+一?個?月|[0-9一二兩三四五六七八九十半幾]+\\s*個\\s*月|[上下前後]半年|第?[一二三四1-4]\\s*季`;
+const WHEN = new RegExp(MONTH_WORDS, "g"), times = (text: string) => text.match(WHEN)?.length ?? 0;
+/** 「這個月陳小姐」, 「8月大樓管理費」: the rules for people take up to four signs before a title or a building, and the month with them. A space between the two keeps it. Not behind a family name: 「王八月英小姐」 is one name. */
+const TIME_BEFORE = new RegExp(`(?<!${SURNAME})(?:${MONTH_WORDS}|[0-9]\\s*[年日號])(?:的)?(?=\\p{Script=Han}{1,3}(?:先生|小姐|太太|女士)|\\p{Script=Han}{0,3}(?:社區|公寓|大廈|華廈|大樓)|\\p{Script=Han}{0,8}(?:有限公司|物業公司|物業管理公司))`, "gu");
+function apart(text: string, names: readonly RegExp[]): string {
+  const taken = names.flatMap(name => [...text.matchAll(name)].map(one => [one.index, one.index + one[0].length]));
+  return text.replace(TIME_BEFORE, (whole: string, ...rest) => { const end = (rest.find(one => typeof one === "number") as number) + whole.length; return taken.some(([from, to]) => from < end && end < to) ? whole : `${whole} `; });
+}
 /** 「24-08」, 「24/8」, 「24.8」 and 「24Q1」: the first can't be a month. 「8月20-9月5日」 goes with them, because its second month would be hidden and only half of the question left. */
 const SHORT_YEAR = /(?<![0-9/.-])(?:2[0-9](?:\/(?:1[0-2]|0?[1-9])|\.(?:1[0-2]|0?[1-9])(?!\s*[度萬千百元塊坪%])|-(?:1[0-2]|0[1-9]|[1-9](?=\s*月)))(?![0-9/.-])|2[0-9]\s*[Qq][1-4](?![0-9])|[1-4]\s*[Qq]\s*2[0-9](?![0-9]))/;
 /** A room's name that is rather the year beside another room: 「112 8月302繳了嗎」, 「113整年302都繳了嗎」. No year when they stand in one row, 「302和112 11月」 and 「110、111、112」, when each has its own month, 「112 11月跟114 12月」, or when nothing says a time at all, 「302繳了嗎?112呢」. */
 function roomYear(text: string, rooms: readonly { from: number; to: number; index: number }[]): boolean {
   const spots = [...rooms].sort((a, b) => a.from - b.from), ROW = /^\s*(?:和|跟|與|及|或|還有|、|,|\/)*\s*$/;
   const row = (from: number, to: number) => { const inside = spots.filter(one => one.from >= from && one.to <= to); return inside.slice(1).every((one, n) => { const gap = text.slice(inside[n].to, one.from); return ROW.test(gap) && gap.trim() !== ""; }); };
-  const time = new RegExp(`${YEARLY}|${MONTHLY}|[0-9]\\s*[./-]\\s*[0-9]|月|[底初]|時候|當時|當年|那[年時陣段]`).test(text), of = (one: { to: number }) => /^\s*的\s*$/.test(text.slice(one.to, spots.find(next => next.from >= one.to)?.from ?? one.to));
+  const time = new RegExp(`${YEARLY}|${MONTHLY}|[0-9]\\s*[./-]\\s*[0-9]|月|(?<![到徹])底(?![下部])|初|[春夏秋冬][天季]|過年|[暑寒]假|時候|當時|當年|那[年時陣段]`).test(text), of = (one: { to: number }) => /^\s*的\s*$/.test(text.slice(one.to, spots.find(next => next.from >= one.to)?.from ?? one.to));
   const timed = (at: number) => NEXT_YEARLY.test(text.slice(at)) || NEXT_MONTHLY.test(text.slice(at)), AND = "(?:和|跟|與|及|還有|、|,)\\s*$";
   return rooms.some(one => RENT_YEAR.test(text.slice(one.from, one.to).trim()) && (time || of(one)) && rooms.some(other => {
     if (other.index === one.index) return false;
@@ -201,7 +210,7 @@ export function clean(text: string, names?: readonly RegExp[], homes = 0): Clean
   const all = plain(text).replace(/[\ufe0f\u20e3]/g, "").replace(/[<>[\]{}#【】〔〕「」『』\ue000-\uf8ff]/g, " ");
   if ([...all].length > 2 * AI_TEXT_MAX || FOREIGN.test(all)) return { status: "refused" };
   // Another writing of the dash, 「24–8」.
-  const { text: open, held } = withoutEntry(names ? all.replace(/[\u2010-\u2015\u2212]/g, "-") : all);
+  const { text: open, held } = withoutEntry(names ? apart(all.replace(/[\u2010-\u2015\u2212]/g, "-"), names) : all);
   const { text: marked, named, elsewhere, yearly, times: asked } = names ? withMarks(open, names, homes) : { text: open, named: [], elsewhere: false, yearly: false, times: 0 };
   let words = marked;
   words = words.replace(IDS, GONE)
