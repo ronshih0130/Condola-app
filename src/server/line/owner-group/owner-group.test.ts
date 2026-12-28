@@ -235,6 +235,10 @@ test("PLT-60 owners: every answer says which homes or rooms it is about, and its
   const month = "2026-12", two = ["安和樓", "範例小屋"], asked = ["範例小屋 302"], at = (question: "report" | "paid" | "repair", facts: Facts, named: string[] | null = null) => words(told(question, facts, { named })).replaceAll("\\n", "\n");
   assert.equal(at("paid", { kind: "none", month }, asked), "範例小屋 302：12 月目前沒有資料。"); assert.equal(at("repair", { kind: "no_repair", month }, asked), "範例小屋 302：12 月查不到符合的報修。"); assert.match(at("repair", { kind: "no_repair", room: true }, asked), /^範例小屋 302：查不到/);
   assert.equal(at("report", { kind: "report", state: "not_yet", month, where: two }, asked), "安和樓、範例小屋：12 月月報尚未完成。", "a report is about all homes of its owner"); assert.equal(at("report", { kind: "running", month, where: Array.from({ length: 7 }, (_, n) => `範例${n}`) }), "範例0、範例1、範例2、範例3、範例4 等 7 處：12 月尚未結束，目前沒有月報。");
+  const span: Facts = { kind: "span", month: "2026-01", until: "2026-03", paid: 6, spaces: 2, n: 0, rooms: [], where: ["範例小屋"] }, both = ["範例小屋 302", "範例小屋 305"]; assert.equal(at("paid", span, both), "範例小屋 302、範例小屋 305：1 月到 3 月，2 間合計 6 個月已確認繳款。"); assert.equal(at("paid", span), "範例小屋：1 月到 3 月，2 間合計 6 個月已確認繳款。");
+  assert.match(at("paid", { ...span, empty: ["範例小屋 201"] }, ["範例小屋 201", ...both]), /^範例小屋 302、範例小屋 305：.*\n範例小屋 201：1 月到 3 月目前沒有資料。$/);
+  const seven = Array.from({ length: 7 }, (_, n) => `範例小屋 30${n}`); assert.match(at("paid", rooms(...seven.map(name => room(name, "paid"))), seven), /^範例小屋 300、.*範例小屋 304 等 7 間 12 月繳款，有帳單的共 7 間：/);
+  const done: Facts = { kind: "repairs", n: 1, repairs: [{ name: "範例小屋 302", what: "hvac", state: "resolved", day: "2026-09-03" }], where: ["範例小屋"] }; assert.equal(at("repair", done, asked), "範例小屋 302 冷氣：9/3 已解決。"); assert.equal(at("repair", { ...done, month: "2026-08" }, asked), "8 月的報修：\n範例小屋 302 冷氣：9/3 已解決。");
   const list = (home: string) => [room(`${home} 302`, "open"), room(`${home} 305`, "paid")]; assert.equal(at("paid", rooms(...list("範例小屋"))), "範例小屋 12 月繳款，有帳單的共 2 間：1 間已確認，1 間尚未確認（302，12/5 到期）。");
   assert.equal(at("paid", { ...rooms(...list("範例小屋"), ...list("安和樓")), where: two }), "安和樓、範例小屋 12 月繳款，有帳單的共 4 間：2 間已確認，2 間尚未確認（範例小屋 302、安和樓 302，12/5 到期）。");
 });
@@ -290,21 +294,26 @@ test("PLT-60 owners: who left is noted before the slow answers, and LINE is aske
 });
 test("PLT-60 the owners' reader: cleaned words and the day go out, and only a known question comes back", async () => {
   let places = 0; const input = (text: string, readBy?: number) => ({ text, today: "2026-12-26", readBy, places: OWNER_CHECK_PLACES, people: ["林大文"], mayRead: async () => { places++; return true; } });
-  const m = model({ wish: "report", month: "2026-11", until: null, places: [], elsewhere: false, broken: null }), read = createOwnerReader(m.deps);
+  const m = model({ wish: "report", month: "2026-11", until: null, places: [], others: [], broken: null }), read = createOwnerReader(m.deps);
   assert.deepEqual(await read(input("上個月的報表好了嗎？")), { question: "report", month: "2026-11", about: nothing, broken: null }); assert.deepEqual([m.sent.length, places, m.booked], [1, 1, ["owner_group"]]);
   assert.ok(m.sent[0].includes("報表好了嗎")); assert.ok(m.sent[0].includes("2026-12-26"));
   assert.equal(await read(input("月報好了嗎", performance.now() + 100)), null, "no time left"); for (const text of ["👍", "我的電話是 0912345678，11月的報表好了嗎？", "808繳了嗎", "和平路 12 號繳了嗎", "範例小屋5樓繳了嗎"]) assert.equal(await read(input(text)), null, text); assert.deepEqual([m.sent.length, places], [1, 1], "nothing to read, or something in it that isn't ours: it isn't sent and takes no place");
-  for (const wish of ["rents", "costs", "none"]) assert.equal(await createOwnerReader(model({ wish, month: null, places: [], elsewhere: false, broken: null }).deps)(input("各房明細好了嗎")), null, wish);
+  for (const wish of ["rents", "costs", "none"]) assert.equal(await createOwnerReader(model({ wish, month: null, places: [], others: [], broken: null }).deps)(input("各房明細好了嗎")), null, wish);
   assert.equal(await createOwnerReader({ ...m.deps, env })(input("月報好了嗎")), null, "without a key");
   assert.equal(await createOwnerReader({ ...m.deps, spend: { reserve: async () => null, settle: async () => {} } })(input("月報好了嗎")), null, "over the limit");
-  assert.equal(await createOwnerReader(model({ wish: "report", month: null, places: [], elsewhere: false, broken: null }, 600).deps)(input("月報好了嗎", performance.now() + 300)), null, "too slow");
+  assert.equal(await createOwnerReader(model({ wish: "report", month: null, places: [], others: [], broken: null }, 600).deps)(input("月報好了嗎", performance.now() + 300)), null, "too slow");
   assert.equal(await read({ ...input("上個月的月報好了嗎"), mayRead: async () => { throw new Error("no database"); } }), null);
-  const paid = (places: string[], elsewhere = false) => model({ wish: "paid", month: null, places, elsewhere, broken: null }), about = async (text: string, places: string[], elsewhere = false) => (await createOwnerReader(paid(places, elsewhere).deps)(input(text)))?.about ?? null;
+  const paid = (places: string[], others: unknown = []) => model({ wish: "paid", month: null, places, others, broken: null }), about = async (text: string, places: string[], others: unknown = [], tagged = false) => (await createOwnerReader(paid(places, others).deps)({ ...input(text), tagged }))?.about ?? null;
   const room = paid(["P2"]); assert.deepEqual((await createOwnerReader(room.deps)(input("範例小屋305 林大文繳了嗎")))!.about, { units: ["範例小屋 305"], rooms: [null], one: false, whole: false });
   const sent = JSON.parse(room.sent[0]).messages[0].content as string; assert.match(sent, /\[P1\]\[P2\] 〇繳了嗎/); assert.doesNotMatch(sent, /範例|305|林大文/, "neither the home, the room nor a name leaves");
   assert.deepEqual(await about("範例小屋繳了嗎", ["P1"]), { units: ["範例小屋 201", "範例小屋 302", "範例小屋 305", "範例小屋 A2"], rooms: [null, null, null, null], one: false, whole: true });
   // The AI has to say every room that stands there, no other, and no other place. A home beside a room only says which one it is.
-  for (const [text, places, elsewhere] of [["305繳了嗎", [], false], ["範例小屋305繳了嗎", ["P1"], false], ["302跟305繳了嗎", ["P1"], false], ["305繳了嗎", ["P1"], true], ["還有誰沒繳", [], true], ["305繳了嗎", ["P9"], false], ["範例小屋跟安和樓都繳了嗎", ["P1"], false]] as const) assert.equal(await about(text, [...places], elsewhere), null, text);
+  for (const [text, places, others] of [["305繳了嗎", [], []], ["範例小屋305繳了嗎", ["P1"], []], ["302跟305繳了嗎", ["P1"], []], ["板橋305繳了嗎", ["P1"], ["板橋"]], ["阿明的房租都繳了嗎", [], ["阿明"]], ["305繳了嗎", ["P1"], ""], ["305繳了嗎", ["P1"], null], ["305繳了嗎", ["P1"], [1]], ["305繳了嗎", ["P9"], []], ["範例小屋跟安和樓都繳了嗎", ["P1"], []]] as const) assert.equal(await about(text, [...places], others), null, text);
+  // All rooms only when that was said, a home was named, or there is only one. Otherwise the database asks back which one.
+  for (const [text, one] of [["還有誰沒繳", false], ["都繳了嗎", false], ["房租收齊了嗎", false], ["Has everyone paid?", false], ["繳了嗎", true], ["房租進來了嗎", true], ["阿明繳了嗎", true], ["Has the rent been paid?", true]] as const) assert.deepEqual(await about(text, []), { ...nothing, one }, text);
+  // Somebody was named or called by @ and no room: nobody knows whose home is meant, for any kind of question, and nothing is sent.
+  const before = places; for (const wish of ["paid", "repair", "report"]) for (const [text, tagged] of [["林大文的都好了嗎", false], ["範例小屋林大文好了嗎", false], ["的房租都繳了嗎", true], ["範例小屋都好了嗎", true]] as const) assert.equal(await createOwnerReader(model({ wish, month: null, places: ["P1"], others: [], broken: null }).deps)({ ...input(text), tagged }), null, `${wish} ${text}`);
+  assert.equal(places, before); assert.ok(await about("305繳了嗎", ["P1"], [], true), "a room that was named says it");
   assert.ok(await about("302跟305繳了嗎", ["P1", "P2"])); assert.equal(await about("林大文繳了嗎", []), null, "nobody knows whose rent that is"); assert.equal(await about("範例小屋的3F繳了嗎", ["P1", "P2"]), null, "a room of another home");
   const twins = [{ ...place("甲", "1F"), name: "範例小屋" }, { ...place("乙", "2F"), name: "範例小屋" }], ask = (text: string, places: string[]) => createOwnerReader(paid(places).deps)({ ...input(text), places: twins }); assert.equal(await ask("範例小屋繳了嗎", ["P1"]), null, "two homes of one name: the answer couldn't say which"); assert.equal(await ask("都繳了嗎", []), null); assert.ok(await ask("1F繳了嗎", ["P1"]));
 });
@@ -313,20 +322,20 @@ test("PLT-60 the owners' reader: which month is meant is worked out here, and th
     ["2026-12-26", "01", null, { month: "2026-01", open: true }], ["2027-03-10", "04", null, { month: "2026-04", open: true }], ["2026-12-26", "2027-01", null, { month: "2027-01" }], ["2026-12-26", "2026-01", null, { month: "2026-01" }],
     ["2026-12-26", "01", "03", { month: "2026-01", until: "2026-03" }], ["2027-02-10", "11", "01", { month: "2026-11", until: "2027-01" }], ["2026-12-26", "2026-01", "2026-12", { month: "2026-01", until: "2026-12" }], ["2026-12-26", "2025-11", "02", { month: "2025-11", until: "2026-02" }], ["2026-12-26", "11", "2026-12", { month: "2026-11", until: "2026-12" }], ["2026-12-26", "03", "03", { month: "2026-03" }],
     ["2026-12-26", null, "03", null], ["2026-12-26", "2026-05", "2026-03", null]] as const) assert.deepEqual(monthsMeant(month, until, today), want, `${today} ${month} ${until}`);
-  const got = async (text: string, month: string | null, until: string | null = null) => { const one = await createOwnerReader(model({ wish: "paid", month, until, places: ["P1"], elsewhere: false, broken: null }).deps)({ text, today: "2026-12-26", places: OWNER_CHECK_PLACES, people: [], mayRead: async () => true }); return one && [one.month, one.until, one.open]; };
+  const got = async (text: string, month: string | null, until: string | null = null) => { const one = await createOwnerReader(model({ wish: "paid", month, until, places: ["P1"], others: [], broken: null }).deps)({ text, today: "2026-12-26", places: OWNER_CHECK_PLACES, people: [], mayRead: async () => true }); return one && [one.month, one.until, one.open]; };
   for (const [text, month, until, want] of [["305今年都有繳嗎", "2026-01", "2026-12", ["2026-01", "2026-12", undefined]], ["305一月繳了嗎", "01", null, ["2026-01", undefined, true]], ["305 8月繳了嗎", "08", null, ["2026-08", undefined, undefined]], ["305 8月繳了嗎", "2026-08", null, ["2026-08", undefined, undefined]], ["305繳了嗎", null, null, [null, undefined, undefined]], ["305去年8月繳了嗎", "2025-08", null, ["2025-08", undefined, undefined]]] as const) assert.deepEqual(await got(text, month, until), want, text);
   // Another month, none, one that nobody wrote, or another number of them.
   for (const [text, month, until] of [["305 8月繳了嗎", "09", null], ["305 8月繳了嗎", null, null], ["305 8月繳了嗎", "2025-08", null], ["305繳了嗎", "2026-12", null], ["305去年8月繳了嗎", "08", null], ["305今年都有繳嗎", "2026-01", null], ["305 8月繳了嗎", "08", "09"], ["305一月繳了嗎", "2027-01", null], ["305繳了嗎", "2026-05", "2026-03"]] as const) assert.equal(await got(text, month, until), null, `${text} ${month} ${until}`);
 });
 test("PLT-60 the owners' reader: another form is no answer", () => {
-  const about = { places: [], elsewhere: false, broken: null }; assert.deepEqual(ownerChecked({ wish: "paid", month: null, places: ["P2", "[P1]", "P2"], elsewhere: true, broken: "hvac" }, 2), { wish: "paid", month: null, places: [2, 1], elsewhere: true, broken: null });
-  for (const [places, elsewhere] of [[["P3"], false], [["P0"], false], [["302"], false], [[1], false], ["P1", false], [[], null]]) assert.equal(ownerChecked({ wish: "paid", month: null, places, elsewhere, broken: null }, 2), null, JSON.stringify(places));
+  const about = { places: [], others: [], broken: null }; assert.deepEqual(ownerChecked({ wish: "paid", month: null, places: ["P2", "[P1]", "P2"], others: ["板橋"], broken: "hvac" }, 2), { wish: "paid", month: null, places: [2, 1], others: ["板橋"], broken: null });
+  for (const [places, others] of [[["P3"], []], [["P0"], []], [["302"], []], [[1], []], ["P1", []], [[], null], [[], "板橋"], [[], [null]], [[], undefined]]) assert.equal(ownerChecked({ wish: "paid", month: null, places, others, broken: null }, 2), null, JSON.stringify(places));
   for (const odd of [null, [], "report", {}, { wish: "report" }, { wish: "report", month: null }, { wish: "refund", month: null, ...about }, { wish: "report", month: "2026-13", ...about }, { wish: "report", month: "11月", ...about }, { wish: "report", month: "1", ...about }, { wish: "report", month: "13", ...about }, { wish: "report", month: "01", until: "2026", ...about }, { wish: "report", month: "", ...about }, { wish: "report", month: null, amount: 1, ...about }]) assert.equal(ownerChecked(odd), null, JSON.stringify(odd));
   const kind = (wish: string, broken: unknown) => ownerChecked({ wish, month: null, ...about, broken }); assert.equal(kind("repair", "hvac")!.broken, "hvac"); assert.equal(kind("repair", null)!.broken, null); for (const odd of ["冷氣", "", 1, undefined]) assert.equal(kind("repair", odd), null);
   const body = JSON.stringify(ownerRequest("月報好了嗎", "2026-12-26")); assert.ok(body.length < 7_000, `${body.length}`);
 });
-test("PLT-60 the owners' list: 221 messages, and one wrong word is enough to fail", () => {
-  assert.equal(OWNER_CHECK_LIST.length, 221); assert.equal(new Set(OWNER_CHECK_LIST.map(one => one.text)).size, 221); assert.ok(OWNER_CHECK_LIST.every(one => (one.wish !== "paid" && one.wish !== "repair") || one.about), "every question about a payment or a repair says which rooms");
+test("PLT-60 the owners' list: 231 messages, and one wrong word is enough to fail", () => {
+  assert.equal(OWNER_CHECK_LIST.length, 231); assert.equal(new Set(OWNER_CHECK_LIST.map(one => one.text)).size, 231); assert.ok(OWNER_CHECK_LIST.every(one => (one.wish !== "paid" && one.wish !== "repair") || one.about), "every question about a payment or a repair says which rooms");
   const right = OWNER_CHECK_LIST.map(one => { const got = judgeOwner(one, ownerExpected(one)); assert.ok(got.right, one.text); return { id: one.id, readings: [got, got, got] }; });
   assert.equal(ownerVerdict(right).passed, true); assert.equal(ownerVerdict(right.slice(1)).passed, false);
   const quiet = OWNER_CHECK_LIST.find(one => one.wish === "none")!, question = OWNER_CHECK_LIST.find(one => one.wish === "report" && one.month)!, open = OWNER_CHECK_LIST.find(one => one.wish === "report" && !one.month)!;
@@ -355,15 +364,15 @@ test("PLT-60 owners: after the test window it is still noted that somebody joine
   assert.deepEqual(s.calls.map(call => [call[0], call[4]]), [["moved", false], ["moved", true]]); const other = setup({}, undefined, undefined, closed); await other.answer(event("memberJoined", { joined: { members: [{ userId: person }] } })); assert.deepEqual(other.tenants, [], "a tenants' group as before");
 });
 test("PLT-60 the owners' list runs only with the cron secret, three times each, within the limit for checks", async () => {
-  const m = model({ wish: "none", month: null, places: [], elsewhere: false, broken: null }), post = (part: string, secret = "local-cron") => new Request(`https://local.invalid/api/cron/helper-ai-check?list=owners&part=${part}`, { method: "POST", headers: { "x-cron-secret": secret } });
+  const m = model({ wish: "none", month: null, places: [], others: [], broken: null }), post = (part: string, secret = "local-cron") => new Request(`https://local.invalid/api/cron/helper-ai-check?list=owners&part=${part}`, { method: "POST", headers: { "x-cron-secret": secret } });
   const deps = { ...m.deps, env: { ...m.deps.env, CRON_SECRET: "local-cron" }, now };
-  assert.equal((await runOwnerCheck(post("1", "wrong"), deps)).status, 404); assert.equal((await runOwnerCheck(post("29"), deps)).status, 400); assert.equal(m.sent.length, 0);
-  const { parts, results } = await (await runOwnerCheck(post("28"), deps)).json() as { parts: number; results: { id: number; readings: object[] }[] };
-  assert.deepEqual([parts, results.length, results.every(one => one.readings.length === 3), new Set(m.booked)], [28, 5, true, new Set(["check"])]);
+  assert.equal((await runOwnerCheck(post("1", "wrong"), deps)).status, 404); assert.equal((await runOwnerCheck(post("30"), deps)).status, 400); assert.equal(m.sent.length, 0);
+  const { parts, results } = await (await runOwnerCheck(post("29"), deps)).json() as { parts: number; results: { id: number; readings: object[] }[] };
+  assert.deepEqual([parts, results.length, results.every(one => one.readings.length === 3), new Set(m.booked)], [29, 7, true, new Set(["check"])]);
 });
 
 test("PLT-60 owners: a message over the limit isn't looked at and gets the fixed reply, blanks don't count, and the stop comes first", async () => {
-  const m = model({ wish: "report", month: "2026-11", places: [], elsewhere: false, broken: null }); let places = 0;
+  const m = model({ wish: "report", month: "2026-11", places: [], others: [], broken: null }); let places = 0;
   const read = createOwnerReader(m.deps), input = (text: string) => ({ text, today: "2026-12-26", places: OWNER_CHECK_PLACES, people: [], mayRead: async () => { places++; return true; } }), full = `${"您好，".repeat(99)}`.slice(0, OWNER_TEXT_MAX - 7);
   assert.ok(await read(input(`${full}11月月報好嗎`.slice(-OWNER_TEXT_MAX)))); assert.ok(await read(input(`11月的月報${" \t\n".repeat(200)}好了嗎`))); assert.deepEqual([m.sent.length, places], [2, 2]);
   assert.equal(await read(input("好".repeat(OWNER_TEXT_MAX + 1))), null); assert.deepEqual([m.sent.length, places], [2, 2], "it isn't sent and takes no place");

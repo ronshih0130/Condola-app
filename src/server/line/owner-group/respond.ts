@@ -63,11 +63,11 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     return uri ? { messages: [cardMessage([copy.signIn], [{ type: "uri", label: copy.signInButton, uri }])] } : SILENT;
   }
   /** One message that calls the helper by @. */
-  async function reply(text: string, groupId: string, lineGroup: string, { channelId, group, person, pepper, readBy }: At, when: Date): Promise<HelperAnswer> {
+  async function reply(text: string, tagged: boolean, groupId: string, lineGroup: string, { channelId, group, person, pepper, readBy }: At, when: Date): Promise<HelperAnswer> {
     const today = (deps.today ?? taipeiToday)();
     const [places, people] = [await store.places(groupId), await store.people(groupId)];
     if (!places || !people) return SILENT;
-    const wish = await deps.read({ text, today, readBy, places, people, mayRead: async () => { const free = await store.mayRead(groupId); if (!free) deps.log("owner_group_not_read"); return free; } });
+    const wish = await deps.read({ text, tagged, today, readBy, places, people, mayRead: async () => { const free = await store.mayRead(groupId); if (!free) deps.log("owner_group_not_read"); return free; } });
     if (!wish) return SILENT;
     // Whoever LINE hasn't been asked about today holds every state back, so it is asked now, while nothing in the database waits for it.
     await members({ channelId, group, groupId: lineGroup, pepper, readBy });
@@ -123,7 +123,7 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     if (step?.do !== "read" && step?.do !== "unread") return act(step);
     // THE ONE PLACE for "only with @": no text of any other message goes further.
     if (!event.called) return SILENT;
-    const answer = step.do === "read" ? await reply(event.text, step.groupId, event.groupId, at, event.at) : SILENT;
+    const answer = step.do === "read" ? await reply(event.text, event.others, step.groupId, event.groupId, at, event.at) : SILENT;
     return answer.messages.length ? answer : called(at, event.at);
   };
 }

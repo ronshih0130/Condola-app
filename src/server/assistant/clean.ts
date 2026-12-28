@@ -143,31 +143,31 @@ const M = "(?:1[0-2]|0?[1-9]|十[一二]?|[一二三四五六七八九])", D = "
 const Y = "(?:20[1-3][0-9]|(?:民國\\s?)?1[0-3][0-9])\\s?年|[今去前明]年", MON = "[Jj]an(?:uary)?|[Ff]eb(?:ruary)?|[Mm]ar(?:ch)?|[Aa]pr(?:il)?|May(?! (?:I|we)\\b)|[Jj]une?|[Jj]uly?|[Aa]ug(?:ust)?|[Ss]ept?(?:ember)?|[Oo]ct(?:ober)?|[Nn]ov(?:ember)?|[Dd]ec(?:ember)?";
 /** The times this file can work out itself, and a few words that only look like one. Every other sign of a time is a loss. */
 const TIME = new RegExp(`(?<![0-9零〇一二兩三四五六七八九十百千萬][.,/:~-]?|[A-Za-z]|[./:]\\s?)(?:${[
-  `(?<listYear>(?:${Y})(?:度)?\\s?的?\\s?)?(?<list>${M}(?:\\s?[、,/和跟與及到至~-]\\s?${M})+)\\s?月(?:\\s?份)?`,
+  `(?<listYear>(?:${Y})(?:度)?\\s?的?\\s?)?(?<list>${M}(?:\\s?[、,/和跟與及到至~-]\\s?${M})+|一二|二三|三四|四五|五六|六七|七八|八九)\\s?月(?:\\s?份)?`,
   `(?<monthYear>(?:${Y})(?:度)?\\s?的?\\s?)?(?<month>${M}|元)\\s?月${ON}`, `(?<numericYear>20[1-3][0-9]|1[0-3][0-9])[/-](?<numeric>1[0-2]|0?[1-9])(?:[/-](?:3[01]|[12][0-9]|0?[1-9]))?(?![0-9/-])`,
   "(?<dated>1[0-2]|0?[1-9])\\/(?:3[01]|[12][0-9]|0?[1-9])(?![0-9/-])", `(?<halfYear>(?:${Y})\\s?的?\\s?)?(?<half>[上下])半年`, `(?<year>${Y})(?:度|一?整年|全年)?`,
   "(?:最近|近)\\s?(?<recent>[2-9]|1[0-2]|[二兩三四五六七八九十])\\s?個月", `(?<![上下])(?<near>上上|[上這本當下])個?月${ON}`, "(?<![年月]的?\\s?)今[天日早晚]|剛[才剛]", "(?<every>每個?月)", "(?<yesterday>昨[天日晚])",
-].join("|")})|(?<![A-Za-z])(?:(?<name>${MON})\\.?(?: (?<nameYear>20[1-3][0-9]))?|(?<which>[Tt]his|[Ll]ast|[Nn]ext) (?<unit>month|year)|[Tt]oday)(?![A-Za-z0-9])|月(?:報表?|租金?|結單)|日光燈|天花板`, "g");
+].join("|")})|(?<![A-Za-z])(?:(?<name>${MON})\\.?(?: (?<nameYear>20[1-3][0-9]))?|(?<which>[Tt]his|[Ll]ast|[Nn]ext) (?<unit>month|year)|[Tt]oday)(?![A-Za-z0-9])|(?<![個每那這哪幾前後次同隔整單雙]\\s?)月(?:報表?|租金?|結單)|日光燈|天花板`, "g");
 /** What may not be left once the rooms, the times and the names are taken away: a number, any other sign of a time, or an exception. */
 const LOST = new RegExp([
   "[0-9零○〇二兩三四五六七八九十百千萬壹貳參肆伍陸柒捌玖$%元塊號]|第一|一\\s?(?:[一年月季週日天樓棟巷弄段期半]|個(?:月|星期|禮拜))", "[年月季週日節假旦期宵昨今初]|[前明後每幾整當隔半白冬夏春秋]天|周[一日末年]|[上下這本每]周|禮拜|星期|民國|除夕|中秋|端午|清明|聖誕|尾牙",
   "之[前後]|以[前後來]|[先從]前|[上前]次|上回|當時|那[時陣]|最近|近期|過去|歷來|至今|開始|耶誕|國慶|[農陰舊]曆",
-  "除了?|以外|之外|其[他它餘]", "(?<=(?:for|in) )may(?![a-z])", "(?<![A-Za-z])(?:q[1-4]|(?:last|this|next|past|previous|prior|before|after|since|until|ago|every|each|weeks?|months?|years?|quarters?|yesterday|tomorrow)(?![A-Za-z]))",
+  "除了?|以外|之外|其[他它餘]|剩|不[包含算]|扣[掉除]|排除|前(?:房|租|任|陣)|[上前]一|[前明後]晚|(?<![A-Za-z])(?:except|without|besides|excluding|other|others|rest)(?![A-Za-z])", "(?<=(?:for|in) )may(?![a-z])", "(?<![A-Za-z])(?:q[1-4]|(?:last|this|next|past|previous|prior|before|after|since|until|ago|every|each|weeks?|months?|years?|quarters?|yesterday|tomorrow)(?![A-Za-z]))",
 ].join("|"), "iu");
 /** 「從 8 月」, 「8 月以前」 and 「除了 8 月」 are more than that month. */
-const OPEN_BEFORE = /(?:從|自|到|至|~|-|除了?|不[是含])\s*$/, OPEN_AFTER = /^\s*(?:起(?!來)|前|後|到|至|~|-|以)/;
+const OPEN_BEFORE = /(?:從|自|到|至|~|-|除了?|不[是含]|(?<![a-z])(?:from|to|till|thru|through|by))\s*$/i, OPEN_AFTER = /^\s*(?:起(?!來)|前|後|到|至|~|-|以|(?:to|on|onwards?|till|thru|through)(?![a-z]))/i;
 /** Somebody's city, road, building or floor: whatever is left of an address once our own homes and rooms are marks. */
 const ADDRESS = /[棟層巷段苑]|隔壁|對面|頂加|地下|車位|店面|倉庫|弄(?![好壞到得完了丟])|樓|(?<![網線電水管迴馬短通迷])路(?!由|燈|人|過|口)|街|大道|社區|公寓|[大華]廈|[市縣](?!場|價|面|話)|[鄉鎮村]|區(?!分)|莊(?!先生|小姐|太太|女士)|宅(?!配)|園/;
 /** One blank for every run of them, and none of our own signs: some rules try every way of splitting a run. */
-const typed = (text: string) => plain(text).replace(/[\ufe0f\u20e3]/g, "").replace(/[\u2010-\u2015\u2212]/g, "-").replace(/[<>[\]{}#【】〔〕「」『』\ue000-\uf8ff]/g, " ").replace(/\s+/g, " ").trim();
+const typed = (text: string) => plain(text).replace(/[\ufe0f\u20e3]/g, "").replace(/[\u2010-\u2015\u2212]/g, "-").replace(/[<>[\]{}#【】〔〕「」『』\ue000-\uf8ff]/g, " ").replace(/个/g, "個").replace(/\s+/g, " ").trim();
 /** How long a message is without the blanks nobody reads. */
 export const lengthOf = (text: string) => [...typed(text)].length;
 /** The names our server knows, whole and without the family name. A family name alone is also a word. */
 function knownNames(people: readonly string[]): { whole: RegExp[]; given: RegExp[] } {
   const whole = new Set<string>(), given = new Set<string>();
   for (const one of people) {
-    for (const [name] of plain(one).matchAll(/\p{Script=Han}{2,}/gu)) { whole.add([...name].join("\\s?")); const own = name.replace(/^(?:歐陽|司馬|上官|諸葛|張簡|范姜|.)/u, ""); if ([...own].length > 1) given.add(own); }
-    for (const [name] of plain(one).matchAll(/[A-Za-z][A-Za-z'-]*(?: [A-Za-z][A-Za-z'-]*)+/g)) { whole.add(`(?<![A-Za-z])${name}(?![A-Za-z])`); for (const word of name.split(" ")) if (word.length > 2) given.add(`(?<![A-Za-z])${word}(?![A-Za-z])`); }
+    for (const [name] of plain(one).matchAll(/\p{Script=Han}{2,}/gu)) { whole.add([...name].join("\\s?")); const own = name.replace(/^(?:歐陽|司馬|上官|諸葛|張簡|范姜|.)/u, ""); for (const word of [own, [...name].slice(-2).join("")]) if ([...word].length > 1 && word !== name) given.add(word); }
+    for (const [name] of plain(one).matchAll(/\p{Script=Latin}[\p{Script=Latin}'-]+(?: \p{Script=Latin}[\p{Script=Latin}'-]*)*/gu)) { const alone = (word: string) => `(?<!\\p{Script=Latin})${word}(?!\\p{Script=Latin})`; whole.add(alone(name)); for (const word of name.split(" ")) if (word.length > 2) given.add(alone(word)); }
   }
   const all = (names: Set<string>) => [...names].sort((a, b) => b.length - a.length).map(name => new RegExp(name, "giu"));
   return { whole: all(whole), given: all(given) };
@@ -185,21 +185,23 @@ export function question(text: string, names: readonly RegExp[], people: readonl
   const all = typed(text);
   if (FOREIGN.test(all) || withoutEntry(all.replace(/請問/g, "")).held) return null;
   // Each home, room and time becomes one sign of ours with a blank on both sides, so that no later rule can take a part of it.
-  const kept: string[] = [], named: number[] = [], spans: { span: Span | null; sign: string; every: boolean; undated: boolean }[] = [];
+  const kept: string[] = [], named: number[] = [], spans: { span: Span | null; sign: string; whole: boolean; every: boolean; undated: boolean }[] = [];
   const sign = (shown: string) => String.fromCharCode(0xe100 + kept.push(shown) - 1);
   let view = all, lost = false;
   const rooms = new Map<number, string>();
   names.forEach((name, index) => { view = view.replace(name, whole => { const one = sign(""); rooms.set(one.charCodeAt(0) - 0xe100, whole.trim()); named.push(index); return ` ${one} `; }); });
   const order = [...view].filter(one => rooms.has(one.charCodeAt(0) - 0xe100)).map(one => one.charCodeAt(0) - 0xe100), first = [...new Set(order.map(one => named[one]))];
   for (const one of order) kept[one] = `[P${first.indexOf(named[one]) + 1}]`;
-  view = view.replace(TIME, (whole, ...rest) => { const kind = rest.at(-1) as Record<string, string | undefined>, got = spanOf(kind, today); if (got === undefined || (kind.list && names.some(name => kind.list!.search(name) >= 0))) lost = true; const one = sign(whole); spans.push({ span: got ?? null, sign: one, every: !!kind.every, undated: got?.month.length === 2 || (!!kind.half && !kind.halfYear) }); return ` ${one} `; });
-  const span = lost || (spans.some(one => one.every) && !spans.some(one => one.span?.until)) ? undefined : together(spans.filter(one => one.span) as { span: Span; sign: string }[], view);
+  // 「301到305」 is more than these two, and 「302-1」 one that isn't ours.
+  if (/[\ue100-\uefff]\s*(?:[-_~之]\s*[0-9零一二三四五六七八九十]|[-~到至]\s*[\ue100-\uefff])/.test(view)) return null;
+  view = view.replace(TIME, (whole, ...rest) => { const kind = rest.at(-1) as Record<string, string | undefined>, got = spanOf(kind, today); if (got === undefined || (kind.list && names.some(name => kind.list!.search(name) >= 0))) lost = true; const one = sign(whole); spans.push({ span: got ?? null, sign: one, whole: /月(?:\s?份)?$/.test(whole), every: !!kind.every, undated: got?.month.length === 2 || (!!kind.half && !kind.halfYear) }); return ` ${one} `; });
+  const span = lost || (spans.some(one => one.every) && !spans.some(one => one.span?.until)) ? undefined : together(spans.filter(one => one.span) as { span: Span; sign: string; whole: boolean }[], view);
   if (span === undefined) return null;
   // A room called 114 right before a month that says no year may be the year. 「114室」 is the room.
   for (const [one, whole] of rooms) if (new RegExp(`^${YEAR}$`).test(whole) && spans.some(time => time.undated && new RegExp(`${String.fromCharCode(0xe100 + one)}[\\s的,]*${time.sign}`).test(view))) return null;
   const { whole, given } = knownNames(people), without = whole.reduce((left, name) => left.replace(name, " "), view).replace(/(?<=^|[\s的])(?:大樓|社區)的?(?=管理費)/g, "");
   // 「那間繳了嗎」 without a room is about one that was named before, and nobody here knows which.
-  if ((!first.length && /[那這另]一?[間戶]|姓/.test(without)) || LOST.test(without) || ADDRESS.test(without) || PLACES.some(([place]) => without.search(place) >= 0)) return null;
+  if ((!first.length && /[那這另]一?[間戶]|姓|[他她它](?!們)/.test(without)) || LOST.test(without) || ADDRESS.test(without) || PLACES.some(([place]) => without.search(place) >= 0)) return null;
   let words = [...whole, ...given, LATIN_NAME, ...PEOPLE_AND_PLACES.map(([one]) => one), PAYER].reduce((left, rule) => left.replace(rule, HIDDEN), view);
   words = words.replace(/ ?([\ue100-\uefff]) ?/g, (_, one: string) => kept[one.charCodeAt(0) - 0xe100]).replace(/\s+/g, " ").trim();
   return /\p{L}/u.test(words.replaceAll(HIDDEN, "").replace(/\[P\d+\]/g, "")) ? { words, named: first, span } : null;
@@ -227,19 +229,21 @@ function spanOf(got: Record<string, string | undefined>, today: string): Span | 
   if (got.which) { const by = { this: 0, last: -1, next: 1 }[got.which.toLowerCase()]!, from = Number(now.slice(0, 4)) + by; return got.unit === "month" ? { month: moved(now, by) } : { month: `${from}-01`, until: `${from}-12` }; }
   return got.yesterday && today.endsWith("-01") ? undefined : null;
 }
-/** Several times in one message are one question only when they follow each other or say the same. */
-function together(times: readonly { span: Span; sign: string }[], view: string): Span | null | undefined {
-  let all: Span | null = null, end = 0;
-  for (const { span, sign } of times) {
-    const at = view.indexOf(sign), gap = view.slice(end, at), after = view.slice(at + 1), range = all && /^\s*(?:到|至|~|-)\s*$/.test(gap);
-    if ((!range && OPEN_BEFORE.test(view.slice(0, at))) || (OPEN_AFTER.test(after) && !new RegExp(`^\\s*(?:到|至|~|-)\\s*[${times.map(one => one.sign).join("")}]`).test(after))) return undefined;
+/** Several times in one message are one question only when they follow each other or say the same. `whole` = a month without a day: only two of them stand side by side with nothing between, 「8月9月」. */
+function together(times: readonly { span: Span; sign: string; whole: boolean }[], view: string): Span | null | undefined {
+  let all: Span | null = null, end = 0, before = false;
+  for (const { span, sign, whole } of times) {
+    const at = view.indexOf(sign), gap = view.slice(end, at), after = view.slice(at + 1), range = all && /^\s*(?:到|至|~|-|to)\s*$/i.test(gap), beside = /^\s*(?:[、,和跟與及&]|and)\s*$/i.test(gap) || (!gap.trim() && whole && before);
+    if ((!range && OPEN_BEFORE.test(view.slice(0, at))) || (OPEN_AFTER.test(after) && !new RegExp(`^\\s*(?:到|至|~|-|to)\\s*[${times.map(one => one.sign).join("")}]`, "i").test(after))) return undefined;
     const last = all && (all.until ?? all.month);
     if (!all) all = span;
     else if (range && !all.until && !span.until) all = { month: all.month, until: span.month };
     else if (!span.until && !range && last!.slice(-2) === span.month.slice(-2) && (span.month.length < 3 || span.month === last)) { /* Said twice. */ }
-    else if (!span.until && /^\s*[、,和跟與及]\s*$/.test(gap) && follows(last!, span.month)) all = { month: all.month, until: span.month };
+    else if (!span.until && beside && follows(last!, span.month)) all = { month: all.month, until: span.month };
+    // 「這個月和上個月」. Without their years nobody knows which January 「1月和12月」 means.
+    else if (!span.until && !all.until && beside && span.month.length > 2 && all.month.length > 2 && follows(span.month, all.month)) all = { month: span.month, until: all.month };
     else return undefined;
-    end = at + 1;
+    end = at + 1; before = whole;
   }
   return all;
 }

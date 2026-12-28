@@ -39,8 +39,8 @@ const unclear = (room: OwnerRoom) => room.state === "unclear" || (!room.day && r
 /** Names in one row, at most five. */
 const row = (names: readonly string[], more: string = copy.placesMore) => names.length > ROOMS_NAMED ? fill(more, { names: names.slice(0, ROOMS_NAMED).join("、"), n: String(names.length) }) : names.join("、");
 /** All rooms in one sentence: the paid ones as a number, the others with a name as long as there are few. It begins with the homes, so one home alone isn't said again. `more` = something is left for the signed-in page. */
-function summary(rooms: readonly OwnerRoom[], at: string, today: string, where: readonly string[]): { text: string; more: boolean } {
-  const month = monthName(at, today);
+function summary(rooms: readonly OwnerRoom[], at: string, today: string, where: readonly string[], asked: readonly string[] | null): { text: string; more: boolean } {
+  const month = monthName(at, today), about = asked ? row(asked, copy.roomsMore) : row(where);
   const of = (state: OwnerRoom["state"]) => rooms.filter(room => room.state === state && !unclear(room)), items: string[] = [];
   let left = ROOMS_NAMED, more = rooms.some(unclear);
   const named = (list: readonly OwnerRoom[], text: string, day: boolean) => {
@@ -56,8 +56,8 @@ function summary(rooms: readonly OwnerRoom[], at: string, today: string, where: 
   // Named first come the rooms where something is open, then the ones that wait for the company.
   named(of("partial"), copy.allPartial, true); named(of("open"), copy.allOpen, true); named(of("reported"), copy.allReported, false);
   const counted = rooms.filter(room => !unclear(room) && !["vacant", "no_bill", "none"].includes(room.state));
-  if (!counted.length) return { text: rooms.some(room => room.state === "no_bill") ? fill(copy.placed, { where: row(where), text: fill(copy.allNoBill, { month }) + (more ? copy.allMore : "") }) : "", more };
-  const head = counted.every(room => room.billed) ? fill(copy.all, { where: row(where), month, n: String(counted.length) }) : fill(copy.allMixed, { where: row(where), month });
+  if (!counted.length) return { text: rooms.some(room => room.state === "no_bill") ? fill(copy.placed, { where: about, text: fill(copy.allNoBill, { month }) + (more ? copy.allMore : "") }) : "", more };
+  const head = counted.every(room => room.billed) ? fill(copy.all, { where: about, month, n: String(counted.length) }) : fill(copy.allMixed, { where: about, month });
   return { text: `${head}${items.join("，")}。${more ? copy.allMore : ""}`, more };
 }
 
@@ -92,11 +92,11 @@ export function ownerAnswer(question: OwnerQuestion, month: string | null, asked
         const text = rooms.map(room => roomLine(room, month, today)).join("\n");
         return rooms.some(unclear) && onPage(month, today) ? card(text) : say(text);
       }
-      const { text, more } = summary(rooms, month, today, where);
+      const { text, more } = summary(rooms, month, today, where, asked);
       return !text ? button() : more ? card(text) : say(text);
     }
     case "span": {
-      const span = spanName(facts.month, facts.until, today), paid = !facts.paid ? [] : [facts.spaces === 1 ? fill(copy.spanRoom, { room: facts.name ?? "", span, n: String(facts.paid) }) : placed(fill(copy.spanAll, { span, n: String(facts.paid), rooms: String(facts.spaces) }))];
+      const span = spanName(facts.month, facts.until, today), paid = !facts.paid ? [] : [facts.spaces === 1 ? fill(copy.spanRoom, { room: facts.name ?? "", span, n: String(facts.paid) }) : placed(fill(copy.spanAll, { span, n: String(facts.paid), rooms: String(facts.spaces) }), asked?.filter(name => !facts.empty?.includes(name)))];
       // A report that waits stands for every open month alike, so it is said once, with all of them.
       const alike = (room: OwnerRoom) => facts.rooms.filter(one => one === room || (room.state === "reported" && one.state === "reported" && one.name === room.name && one.day === room.day));
       const lines = facts.rooms.filter(room => alike(room)[0] === room).map(room => roomLine(room, room.month!, today, alike(room).map(one => monthName(one.month!, today)).sort((a, b) => a.localeCompare(b, "en", { numeric: true })).join("、"))), left = facts.n - facts.rooms.length;
@@ -107,7 +107,7 @@ export function ownerAnswer(question: OwnerQuestion, month: string | null, asked
       const lines = facts.repairs.map(repair => repairLine(repair, today)), rest = facts.n - lines.length;
       if (lines.includes(null)) return button();
       // 「沒有進行中的報修」 would be untrue beside one that stands for no room.
-      const text = !lines.length && facts.loose ? placed(fill(copy.repairsOnlyLoose, { n: String(facts.loose) })) : [...lines.length ? lines : [placed(copy.repairsNone)], ...rest > 0 ? [fill(copy.repairsMore, { n: String(rest) })] : [], ...loose(facts.loose)].join("\n");
+      const text = (lines.length && facts.month ? `${fill(copy.repairsIn, { month: spanName(facts.month, facts.until, today) })}\n` : "") + (!lines.length && facts.loose ? placed(fill(copy.repairsOnlyLoose, { n: String(facts.loose) })) : [...lines.length ? lines : [placed(copy.repairsNone)], ...rest > 0 ? [fill(copy.repairsMore, { n: String(rest) })] : [], ...loose(facts.loose)].join("\n"));
       return rest > 0 ? card(text) : say(text);
     }
     case "no_repair": { if (facts.month) return say([placed(fill(copy.repairNoneIn, { month: spanName(facts.month, facts.until, today) }), asked), ...loose(facts.loose)].join("\n"));
