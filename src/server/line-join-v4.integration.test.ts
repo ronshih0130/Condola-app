@@ -15,7 +15,6 @@ import { handoffHash } from "./line/invite-handoff";
 import { createHandoffRedeemHandler } from "./line/invite-handoff-route";
 import { randomProof } from "./line/login-link";
 import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE } from "./line/login-routes";
-import { lineHash } from "./line/login-token";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const origin = "https://app.condola.app", previousEnv = { ...process.env };
@@ -39,7 +38,7 @@ async function code() {
   return { invitation, code: new URL(minted.handoffUrl).searchParams.get("handoff")! };
 }
 const open = async (value: string) => json(await redeem(post("/api/line/handoff/redeem", { code: value, idToken: jwt() })));
-const inside = async (flow: string) => json(await entry(post("/api/line/entry", { query: "?portal=tenant&flow=" + flow })));
+const inside = async (flow: string, persona = "tenant") => json(await entry(post("/api/line/entry", { query: `?portal=${persona}&flow=${flow}` })));
 const page = async (flow: string, persona: "tenant" | "owner" = "tenant") => (await createLiffBootstrap(persona)(new Request(`${origin}/${persona === "owner" ? "o" : "t"}/liff?flow=${flow}`, { headers: { Cookie: cookies() } }))).text();
 /** The look the panel and the page's own data have; they always agree. */
 const look = (panel: string) => panel.includes('class="b4 b4-line"') ? "4.0" : panel.includes("inv-v3") ? "3.0" : "none";
@@ -112,13 +111,13 @@ test("an owner whose company closed LINE for owners reads the company's sentence
   const owner = await seedPhoneOwner(db);
   for (const [switches, expected] of [[{ brand_v4: true }, "4.0"], [{}, "none"]] as const) {
     await company({ brand_v4: false, line_owner_portal: true });
-    const flow = randomProof();
-    const channel = (await db.query("SELECT id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0].id;
-    await db.query(`INSERT INTO app.b033_line_flows(flow_hash,browser_hash,csrf_hash,kind,persona,org_id,contact_id,invitation_id,invitation_hash,line_channel_id,expires_at)
-      VALUES($1,$2,$3,'invite','owner',$4,$5,$6,$7,$8,now()+interval '10 minutes')`, [lineHash(flow), lineHash(browser), lineHash(csrf), ORG_ID, owner.contact, owner.id, lineHash(owner.token), channel]);
+    const minted = await json(await handlers.flows(post("/api/line/flows", { purpose: "invite", inviteToken: owner.token, handoff: "true" })), 201);
+    const flow = (await open(new URL(minted.handoffUrl).searchParams.get("handoff")!)).flow as string;
     await company({ ...switches, line_owner_portal: false });
-    const html = await page(flow, "owner");
-    assert.match(html, /id="line-status"/);
-    assert.equal(look(html), expected);
+    const html = await page(flow, "owner"), answer = await inside(flow, "owner");
+    for (const panel of [html, answer.panel]) {
+      assert.match(panel, /id="line-status"/);
+      assert.equal(look(panel), expected);
+    }
   }
 });

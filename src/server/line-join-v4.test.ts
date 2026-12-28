@@ -43,11 +43,11 @@ test("Brand 4.0 changes the drawing only: the same elements, fields, order and s
     const old = inviteJoinPanel(config, locale)!, now = inviteJoinPanel({ ...config, brandV4: true }, locale)!, label = `${locale} ${name}`;
     assert.deepEqual(parts(now), parts(old), label);
     const before = words(old).map(text => text.replace(/^(租客|屋主)・/, "$1，").replace(/^(Tenant|Owner) · /, "$1, ")), after = words(now);
-    // One wordmark, and the line beside it in 3.0 only repeats who invites.
+    // The logo in place of the wordmark, said once, and the line beside it in 3.0 only repeats who invites.
     const context = locale === "en" ? `Invitation from ${config.company ? "安居&lt;b&gt;&amp;&quot;物業" : ""}`.trim() : `${config.company ? "安居&lt;b&gt;&amp;&quot;物業" : ""}邀請你`;
     const brand = locale === "en" ? "Condola" : "租多啦";
-    assert.deepEqual(after.filter(text => text !== brand), before.filter(text => text !== brand && text !== context), label);
-    assert.equal(after[0], brand, label);
+    assert.deepEqual(after, before.filter(text => text !== brand && text !== context), label);
+    assert.deepEqual([...now.matchAll(/<img [^>]*alt="([^"]*)"/g)].map(image => image[1]), [brand], label);
     assert.doesNotMatch(now, /inv-v3|plt59-join"|plt59-(note|error|text)"|brand\/v3|href="\/line-join\.css/, label);
     assert.doesNotMatch(now, / style=|<script/, `${label}: the page allows neither`);
   }

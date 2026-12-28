@@ -6,6 +6,7 @@ body:has(.b4-line) { background:var(--c-surface); }
 #line-panel:has(.b4-line) { padding:0; border:0; border-radius:0; background:transparent; }
 .b4.b4.b4.b4.b4-line { min-height:100dvh; overflow-wrap:anywhere; }
 .b4.b4.b4.b4.b4-line [hidden] { display:none !important; }
+.b4.b4.b4.b4.b4-line .wm img { display:block; }
 .b4.b4.b4.b4.b4-line .b4-facts dt { flex:none; }
 .b4.b4.b4.b4 .b4-line-card { display:grid; gap:18px; }
 .b4.b4.b4.b4 .b4-line-acts { display:grid; gap:4px; }

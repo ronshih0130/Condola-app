@@ -9,11 +9,15 @@ import { SHOWN_TERMS_FIELD } from "../../lib/shown-terms";
 import type { JoinView } from "./invite-join";
 import { phoneAlias } from "./phone-return";
 const escape = (value: string) => value.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+const logoV4 = (locale: Locale) => {
+ const [name, width] = locale === "zh-TW" ? ["zh", 89] : ["en", 112]; // The logo of the sign-in page (BrandImage), 28 px high.
+ return `<img src="/brand/v2/logo/lockup_${name}_color.svg" alt="${escape(inviteAcceptCopy(locale).brand)}" width="${width}" height="28">`;
+};
 /** Brand 4.0, for an invitation of a company with that switch: the frame of InviteFrameV4 (components/v4/invite.tsx) as text. Looks only: fields, ids,
  * ticks and sentences are the ones below, and the page's script finds them by id. `title` is for the eye only while the card has no heading of its own
  * (line-join.css). This page allows no style attribute, so the 4.0 values come from tokens.css through the class b4. */
 function frameV4(locale: Locale, parts: { id?: string; testId?: string; title?: string; card: string }) {
- return `<link rel="stylesheet" href="/brand/v4/tokens.css"><link rel="stylesheet" href="/brand/v4/components.css"><link rel="stylesheet" href="/brand/v4/line-join.css"><div${parts.id ? ` id="${parts.id}"` : ""} class="b4 b4-line"${parts.testId ? ` data-testid="${parts.testId}"` : ""}><div class="b4-region"><div class="b4-gate"><div><p class="wm">${escape(inviteAcceptCopy(locale).brand)}</p>${parts.title ? `<h1 class="b4-h1 b4-line-title">${escape(parts.title)}</h1>` : ""}${parts.card}</div></div></div></div>`;
+ return `<link rel="stylesheet" href="/brand/v4/tokens.css"><link rel="stylesheet" href="/brand/v4/components.css"><link rel="stylesheet" href="/brand/v4/line-join.css"><div${parts.id ? ` id="${parts.id}"` : ""} class="b4 b4-line"${parts.testId ? ` data-testid="${parts.testId}"` : ""}><div class="b4-region"><div class="b4-gate"><div><p class="wm">${logoV4(locale)}</p>${parts.title ? `<h1 class="b4-h1 b4-line-title">${escape(parts.title)}</h1>` : ""}${parts.card}</div></div></div></div>`;
 }
 const factsV4 = (name: string, value: string) => `<dl class="b4-facts"><div><dt>${escape(name)}</dt><dd>${escape(value)}</dd></div></dl>`;
 /** The box for the LINE account. In 4.0 its words stand beside it in one column. */
@@ -96,7 +100,7 @@ function emailJoinPanel(config: JoinView & { persona?: string; company?: string;
  if (config.joinExpired) card = `<h2 class="${css.lead}">${ec.expiredTitle}</h2><p>為了保護你的帳號，這次操作已失效，尚未加入${escape(company)}。</p>${button("plt59-restart",ec.restart)}`;
  else if (sending) card = `<h2 class="${css.lead}">${ec.sendTitle}</h2><p>為了確認是你本人，會寄 6 位數驗證碼到這個帳號的 Email：${escape(v!.maskedEmail)}。</p>${identity}<div id="plt59-send-actions" class="${css.acts}">${button("plt59-send",ec.send)}${button("plt59-not-mine",ec.notMine,false,false)}</div><p id="plt59-correct-email"${noteClass(v4)} hidden>請聯絡${escape(company)}更正邀請的 Email。</p>`;
  else card = `<h2 class="${css.lead}">${ec.codeTitle}</h2><p>驗證碼已寄到 ${escape(v!.maskedEmail)}，10 分鐘內有效。</p>${identity}`
-  + (locked ? `<p class="${css.err}">${ec[state]}</p>${resend}`
+  + (locked ? `<p class="${v4 ? "b4-note danger" : css.err}">${ec[state]}</p>${resend}`
    : `<form id="line-confirm" class="${css.stack}"><label${field}>${ec.codeLabel}<input ${input}name="emailCode" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>`
     + (v!.requiresTotp ? `<label${field}>${ec.totpLabel}<input ${input}name="secondFactor" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label><p${small}>${ec.totpHelp}</p>` : "")
     + `<p id="plt59-code-error" class="${css.err}" role="alert"${state === "code" ? " hidden" : ""}>${state === "code_wrong" || state === "code_expired" ? ec[state] : ""}</p><p${small}>${ec.spam}</p>${resend}${lineConsent(line.consent, v4)}${portalConsentCheckbox(locale, config.shownTerms)(v4)}<button id="line-submit" class="${priClass(v4)}" type="submit" disabled>${ec.confirm}</button></form>`);
