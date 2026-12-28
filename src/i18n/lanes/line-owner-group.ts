@@ -31,7 +31,7 @@ export const ownerGroupCopy = {
   roomPartial: "{room}：{month}已確認部分繳款，其餘{due}。", roomPartialSum: "{room}：{month}已確認部分繳款，{rest}。", rest: "還差 {sum}，{due}",
   roomOpen: "{room}：{month}尚未確認繳款，{due}。", due: " {day} 到期", dueToday: "今日到期",
   roomNoBill: "{room}：{month}帳單尚未產生。", roomVacant: "{room}：{month}待出租。", roomUnclear: "{room} 的 {month}繳款狀況請登入查看。", roomUnclearOld: "{room} 的 {month}繳款狀況請聯絡管理公司。", roomNone: "{room}：{month}目前沒有資料。",
-  spanRoom: "{room}：{span}，{n} 個月已確認繳款。", spanAll: "{span}，{rooms} 間合計 {n} 個月已確認繳款。", spanBlank: "另有 {n} 個月目前沒有資料。", spanMore: "其餘 {n} 筆，請再次 @我，並指定月份。",
+  spanRoom: "{room}：{span}，{n} 個月已確認繳款。", spanAll: "{span}，{rooms} 間都已確認繳款。", spanSome: "{span}，{text}", spanRest: "其餘有帳單的月份都已確認繳款。", spanBlank: "另有 {n} 個月目前沒有資料。", spanBlanks: "部分月份目前沒有資料。", spanMore: "其餘 {n} 筆，請再次 @我，並指定月份。",
   all: "{where} {month}繳款，有帳單的共 {n} 間：", allMixed: "{where} {month}繳款：", allPaid: "{n} 間已確認", allPartial: "{n} 間已確認部分", allOpen: "{n} 間尚未確認", allReported: "{n} 間已回報待確認", allNoBill: "{month}帳單尚未產生。",
   allMore: "其餘請登入查看。",
   // A repair: its kind and its state in the words of the owner's page, never its title.
