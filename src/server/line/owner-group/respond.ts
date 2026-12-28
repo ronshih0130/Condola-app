@@ -8,7 +8,7 @@ import type { LineReplyAction, LineReplyMessage } from "../transport";
 import { buildLiffUrl, LIFF_ID } from "../liff-url";
 import { createGroupLook, type GroupLook } from "./look";
 import { createGroupMembers, type GroupMembers } from "./members";
-import { askedNames, askedOf, choiceMessage, confirm, lost, mayList, nextStep, pressedOf, start, stillHere, type OwnerOption, type OwnerPick } from "./choice";
+import { askedNames, askedOf, choiceMessage, confirm, lost, mayList, nextStep, pressedOf, start, sealed, stillHere, type OwnerOption, type OwnerPick } from "./choice";
 import type { OwnerPlace } from "./places";
 import type { OwnerHeard, OwnerQuestion, OwnerReader } from "./read";
 import { ownerGroupStore, type OwnerAsked, type OwnerGroupStep, type OwnerGroupStore } from "./store";
@@ -20,6 +20,8 @@ export type OwnerGroupResponder = (event: HelperEvent, at: At, fresh: boolean) =
 const SILENT: HelperAnswer = { messages: [] };
 /** What an owner writes to end the answers about their homes. The notice names it. */
 export const OWNER_STOP = copy.stopSentence;
+/** No owner is known in this group, or all have stopped: a choice would lead nowhere. */
+const NO_HOME = { text: copy.noHome, options: [] };
 
 /**
  * PLT-60, a LINE group of owners. When the account joins it shows the button that starts the group: whoever is recognised starts it with the tap, everybody
@@ -67,8 +69,8 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     return uri ? { messages: [cardMessage([copy.signIn], [{ type: "uri", label: copy.signInButton, uri }])] } : SILENT;
   }
   /** One card, or one sentence without buttons. */
-  async function show(card: { text: string; options: OwnerOption[]; row?: number }, { channelId, group, person }: At, when: Date): Promise<HelperAnswer> {
-    const id = await store.card(channelId, group, person, when, card.text, card.options.map(one => one.pick));
+  async function show(card: { text: string; options: OwnerOption[]; row?: number }, places: readonly OwnerPlace[], { channelId, group, person }: At, when: Date): Promise<HelperAnswer> {
+    const id = await store.card(channelId, group, person, when, card.text, card.options.map(one => sealed(one.pick, places)));
     return id ? { messages: [choiceMessage(card, id)], still: () => store.cardHolds(id, channelId, group, person, when),
       accepted: async () => { await deps.keep(() => store.answered(id), "owner_group_answered_not_saved"); } } : SILENT;
   }
@@ -90,17 +92,18 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     await members({ channelId: at.channelId, group: at.group, groupId: lineGroup, pepper: at.pepper, readBy: at.readBy });
     const here = await store.choosing(groupId);
     if (!here) return SILENT;
-    if (!here.open || !places.length) return tell(question, null, places, pressed, at, when, today);
+    if (!here.open) return tell(question, null, places, pressed, at, when, today);
     const by = { places, today, lists: mayList(here.owners) }, step = "lost" in heard ? lost(heard.lost, question, by) : nextStep(heard.pick, by);
-    if (!("done" in step)) return show(step, at, when);
-    return pressed || ("sure" in heard && heard.sure) ? tell(question, step.done, places, pressed, at, when, today) : show(confirm(step.done, by), at, when);
+    if (!("done" in step)) return show(step, places, at, when);
+    return pressed || ("sure" in heard && heard.sure) ? tell(question, step.done, places, pressed, at, when, today) : show(confirm(step.done, by), places, at, when);
   }
   /** One message that calls the helper by @. The AI reads it; when nothing is understood, or nobody could read it, the choice opens. */
   async function reply(text: string, tagged: boolean, groupId: string, lineGroup: string, at: At, when: Date): Promise<HelperAnswer> {
     const today = (deps.today ?? taipeiToday)(), [places, people] = [await store.places(groupId), await store.people(groupId)];
     if (!places || !people) return SILENT;
+    if (!places.length) return show(NO_HOME, places, at, when);
     const heard = await deps.read({ text, tagged, today, readBy: at.readBy, places, people, mayRead: async () => { const free = await store.mayRead(groupId); if (!free) deps.log("owner_group_not_read"); return free; } });
-    return heard ? go(heard, false, places, groupId, lineGroup, at, when, today) : show(start(copy.called), at, when);
+    return heard ? go(heard, false, places, groupId, lineGroup, at, when, today) : show(start(copy.called), places, at, when);
   }
   /** A press. It carries a number and nothing else, nothing goes to the AI, and everything is checked anew. */
   async function press(data: string, groupId: string, lineGroup: string, at: At, when: Date): Promise<HelperAnswer> {
@@ -108,9 +111,10 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     if (!button) return SILENT;
     const pick = await store.pressed(groupId, button.card, button.button), places = await store.places(groupId);
     if (!places) return SILENT;
-    if (!pick || !stillHere(pick, places)) return show({ text: copy.expired, options: [] }, at, when);
+    if (!pick || !stillHere(pick, places)) return show({ text: copy.expired, options: [] }, places, at, when);
+    if (!places.length) return show(NO_HOME, places, at, when);
     const { question } = pick;
-    return question ? go({ pick: { ...pick, question }, sure: true }, true, places, groupId, lineGroup, at, when, (deps.today ?? taipeiToday)()) : show(start(), at, when);
+    return question ? go({ pick: { ...pick, question }, sure: true }, true, places, groupId, lineGroup, at, when, (deps.today ?? taipeiToday)()) : show(start(), places, at, when);
   }
   /** For every message of every group: twice at once, without the long waits, so a failure here doesn't hold anybody up for long. */
   const quick = async <T>(run: () => Promise<T>, code: string): Promise<T | null> => {

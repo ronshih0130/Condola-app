@@ -12,7 +12,7 @@ import { judgeOwner, OWNER_CHECK_LIST, OWNER_CHECK_PLACES, OWNER_CHECK_TODAY, ow
 import { createGroupLook } from "./look";
 import { createGroupMembers } from "./members";
 import { runOwnerCheck } from "../../assistant/check";
-import type { OwnerPick } from "./choice";
+import { sealed, type OwnerPick } from "./choice";
 import { monthsMeant, createOwnerReader, OWNER_TEXT_MAX, ownerChecked, ownerRequest, type OwnerHeard, type OwnerQuestion, type OwnerReader } from "./read";
 import { placeNames, placesMeant, type OwnerPlace } from "./places";
 import { createOwnerGroup, OWNER_STOP } from "./respond";
@@ -165,19 +165,21 @@ test("PLT-60 owners: a plain question gets one sentence and a button that names 
 test("PLT-84-AC4c owners: a question that isn't plain is shown first, without a word about how it stands, and the press gets the answer", async () => {
   const pick = { question: "paid", ...room302, month: "2026-08" } as const, s = setup(may(), undefined, reads("paid", pick, false)), shown = await s.answer(ask("302八月的有進來嗎"));
   assert.ok(said(shown).includes("你要問的是範例小屋 302 的 8 月繳款嗎？")); assert.deepEqual([...said(shown).matchAll(/"data":"([^"]+)"/g)].map(one => one[1]), [`og:${CARD}:0`, `og:${CARD}:1`]); assert.ok(!names(s).includes("reply"), "nothing is asked about the payment before the press");
-  assert.deepEqual(s.calls.at(-1)!.slice(4), [now, "你要問的是範例小屋 302 的 8 月繳款嗎？", [pick, {}]]); assert.doesNotMatch(JSON.stringify([s.calls, s.logs]), new RegExp(`有進來|${person}|${groupId}`)); assert.equal(await shown.still!(), true); await shown.accepted!(); assert.deepEqual(s.calls.slice(-2).map(call => call.slice(0, 2)), [["cardHolds", CARD], ["answered", CARD]]);
-  const facts: OwnerFacts = { kind: "rooms", month: "2026-08", rooms: [{ name: "範例小屋 302", state: "paid", billed: true, day: "2026-08-03" }], where: ["範例小屋"] }, p = setup({ ...may(facts), pressed: async () => pick }, undefined, async () => assert.fail("a press isn't for the AI")), answer = await p.answer(press());
+  assert.deepEqual(s.calls.at(-1)!.slice(4), [now, "你要問的是範例小屋 302 的 8 月繳款嗎？", [sealed(pick, HOME), {}]]); assert.doesNotMatch(JSON.stringify([s.calls, s.logs]), new RegExp(`有進來|${person}|${groupId}`)); assert.equal(await shown.still!(), true); await shown.accepted!(); assert.deepEqual(s.calls.slice(-2).map(call => call.slice(0, 2)), [["cardHolds", CARD], ["answered", CARD]]);
+  const facts: OwnerFacts = { kind: "rooms", month: "2026-08", rooms: [{ name: "範例小屋 302", state: "paid", billed: true, day: "2026-08-03" }], where: ["範例小屋"] }, p = setup({ ...may(facts), pressed: async () => sealed(pick, HOME) }, undefined, async () => assert.fail("a press isn't for the AI")), answer = await p.answer(press());
   assert.ok(said(answer).includes("範例小屋 302：8 月已確認繳款，8/3。")); assert.deepEqual(names(p), ["heard", "pressed", "places", "members", "choosing", "reply", "entry"]); assert.deepEqual(p.calls[1].slice(1), ["g", CARD, 0]); assert.deepEqual(p.calls[5].slice(5), [{ question: "paid", month: "2026-08", about: about302, broken: null }, true]); assert.equal(await answer.still!(), true);
 });
 test("PLT-84-AC4d owners: when nothing is understood, whatever the reason, the choice opens, and each press leads one step on", async () => {
   const first = ownerGroupCopy.called, off = async () => null;
   for (const [text, over, read] of [["", may(), off], ["你好", may(), off], ["月報好了嗎", { ...may(), mayRead: async () => false }, reads("report")]] as const) { const s = setup(over, undefined, read), answer = await s.answer(ask(text)); assert.ok(said(answer).includes(first), text); assert.deepEqual(s.calls.at(-1)!.slice(5), [first, [{ question: "report" }, { question: "paid" }, { question: "repair" }]]); assert.deepEqual(["月報", "繳款", "報修"].filter(one => !said(answer).includes(`"label":"${one}"`)), []); }
-  for (const [pick, text] of [[{}, "請選擇要查詢的項目。"], [{ question: "paid" }, "範例小屋，請選擇房號。"], [{ question: "paid", ...room302 }, "範例小屋 302，請選擇月份。"]] as [OwnerPick, string][]) { const s = setup({ ...may(), pressed: async () => pick }), answer = await s.answer(press(2)); assert.ok(said(answer).includes(text)); assert.ok(!names(s).includes("reply")); }
+  for (const [pick, text] of [[{}, "請選擇要查詢的項目。"], [{ question: "paid" }, "範例小屋，請選擇房號。"], [{ question: "paid", ...room302 }, "範例小屋 302，請選擇月份。"]] as [OwnerPick, string][]) { const s = setup({ ...may(), pressed: async () => sealed(pick, HOME) }), answer = await s.answer(press(2)); assert.ok(said(answer).includes(text)); assert.ok(!names(s).includes("reply")); }
 });
 test("PLT-84-AC4c owners: an old button, or one whose home isn't here any more, says so; a button that isn't ours says nothing", async () => {
-  const paid = { question: "paid", ...room302, month: "2026-08" } as const;
-  for (const over of [{ pressed: async () => null }, { pressed: async () => paid, places: async () => [place("安和樓", "302")] }, { pressed: async () => paid, places: async () => [place("範例小屋", "305")] }, { pressed: async () => paid, places: async () => [] }, { pressed: async () => ({}), places: async () => [] }] as Partial<OwnerGroupStore>[]) {
+  const paid = sealed({ question: "paid", ...room302, month: "2026-08" }, HOME);
+  for (const over of [{ pressed: async () => null }, { pressed: async () => paid, places: async () => [place("安和樓", "302")] }, { pressed: async () => paid, places: async () => [place("範例小屋", "305")] }, { pressed: async () => paid, places: async () => [] }, { pressed: async () => paid, places: async () => [...HOME.filter(one => one.unitLabel !== "302"), { ...HOME.find(one => one.unitLabel === "302")!, unitLabel: "306" }] }, { pressed: async () => ({ ...paid, seal: undefined }) }] as Partial<OwnerGroupStore>[]) {
     const s = setup({ ...may(), ...over }), answer = await s.answer(press()); assert.ok(said(answer).includes("這張卡片已失效，請再次 @我 詢問。")); assert.doesNotMatch(said(answer), /postback/); assert.ok(!names(s).includes("reply")); }
+  // No owner is known here, or all have stopped: neither a call nor an earlier card opens a choice that leads nowhere.
+  for (const raw of [ask("月報好了嗎"), ask(""), press()]) { const s = setup({ ...may(), places: async () => [], pressed: async () => ({}) }, undefined, async () => assert.fail("nothing to read")), answer = await s.answer(raw); assert.deepEqual(answer.messages, [{ type: "text", text: "此群組目前沒有可以查詢的物件，請直接聯絡管理公司。" }]); assert.ok(names(s).includes("card"), "it counts"); }
   for (const [raw, over] of [[event("postback", { postback: { data: "x" } }), may()], [press(), { ...may(), places: async () => null }], [press(), { ...may(), heard: step({ do: "silent" }) }], [press(), { ...may(), heard: step({ do: "unread" }) }], [press(), { ...may(), card: async () => null }]] as [WebhookEvent, Partial<OwnerGroupStore>][]) assert.deepEqual((await setup(over).answer(raw)).messages, []);
   const twice = setup(may()); assert.deepEqual(await twice.answer(press(), false), { messages: [] }); assert.deepEqual(twice.calls, [], "delivered twice");
   assert.ok(said(await setup({ ...may(), heard: step({ do: "tell", round: 1 }) }).answer(press())).includes(JSON.stringify(ownerGroupCopy.notice).slice(1, -1)), "the notice comes first");
@@ -186,7 +188,7 @@ test("PLT-84-AC4c owners: with several owners no home is listed; with a tenant i
   const two = [place("安和樓", "302"), ...HOME], several = { ...may(), places: async () => two, choosing: async () => ({ owners: 2, open: true }) };
   const listed = await setup(several, undefined, reads("paid", { homes: null, month: "2026-12" })).answer(ask("還有誰沒繳")); assert.ok(said(listed).includes("有多個物件符合。請再次 @我，並加上物件名稱。")); assert.doesNotMatch(said(listed), /安和樓|範例小屋|postback/);
   const one = await setup({ ...several, choosing: async () => ({ owners: 1, open: true }) }, undefined, reads("paid", { homes: null, month: "2026-12" })).answer(ask("還有誰沒繳")); assert.match(said(one), /請登入查看/, "one owner: about all of their homes");
-  for (const raw of [ask("302繳了嗎"), press()]) { const s = setup({ ...several, choosing: async () => ({ owners: 1, open: false }), pressed: async () => ({ question: "paid", ...room302, month: "2026-08" }) }, undefined, reads("paid", { ...room302, month: "2026-08" }, false)), answer = await s.answer(raw); assert.match(said(answer), /請登入查看各房的繳款狀況。/); assert.doesNotMatch(said(answer), /安和樓|範例小屋|302/); assert.deepEqual((s.calls.find(call => call[0] === "reply")![5] as { about: unknown }).about, { units: [], rooms: [] }); assert.ok(!names(s).includes("card")); }
+  for (const raw of [ask("302繳了嗎"), press()]) { const s = setup({ ...several, choosing: async () => ({ owners: 1, open: false }), pressed: async () => sealed({ question: "paid", ...room302, month: "2026-08" }, two) }, undefined, reads("paid", { ...room302, month: "2026-08" }, false)), answer = await s.answer(raw); assert.match(said(answer), /請登入查看各房的繳款狀況。/); assert.doesNotMatch(said(answer), /安和樓|範例小屋|302/); assert.deepEqual((s.calls.find(call => call[0] === "reply")![5] as { about: unknown }).about, { units: [], rooms: [] }); assert.ok(!names(s).includes("card")); }
   assert.deepEqual((await setup({ ...may(), choosing: async () => null }, undefined, reads("paid")).answer(ask("302繳了嗎"))).messages, [], "it has just ended");
   const lost: OwnerReader = async () => ({ lost: "nowhere", question: "paid" }); assert.ok(said(await setup(several, undefined, lost).answer(ask("安和樓305繳了嗎"))).includes("在此群組查不到這一間，請確認物件名稱和房號。"));
 });
@@ -384,6 +386,17 @@ test("PLT-60 the owners' list: 249 messages, and one wrong answer at once is eno
   assert.deepEqual(but(quiet.id, judgeOwner(quiet, expected)).wrong, [quiet.id]); assert.deepEqual(but(loose.id, judgeOwner(loose, { ...ownerExpected(loose) as typeof expected, sure: true })).wrong, [loose.id], "at once, and not on the list");
   const shown = but(quiet.id, judgeOwner(quiet, { ...expected, sure: false })); assert.deepEqual([shown.passed, shown.wrong, shown.other.right], [true, [], shown.other.of - 1], "a card that offers something nobody asked for is allowed one time in ten"); const unsure = but(plain.id, judgeOwner(plain, { ...expected, sure: false })); assert.deepEqual([unsure.passed, unsure.agreed], [true, 71], "and one press more is counted by itself");
   const names = placeNames(OWNER_CHECK_PLACES); for (const one of OWNER_CHECK_LIST) if (typeof one.about === "object") { const got = cleaned(one.text, names.map(name => name.pattern), []); assert.ok(got?.named.length, one.text); }
+});
+test("PLT-60 owners: a name typed with blanks in it, a small sum, and an account with a room's number in it stay here; a date or a second room beside a room goes on", () => {
+  const marks = placeNames([place("範例小屋", "302"), place("範例小屋", "305")]).map(one => one.pattern), sent = (text: string) => cleaned(text, marks, ["王明", "林大文", "陳小美"])?.words ?? null;
+  for (const text of ["王  明繳了嗎", "王\n明繳了嗎", "林  大文繳了嗎", "陳  小美繳了嗎", "林大  文繳了嗎", "302的大  文繳了嗎"]) assert.doesNotMatch(sent(text) ?? "", /[王明林大文陳小美]/, text);
+  for (const text of ["帳號 12.302.34.56", "帳號 45-302-67", "帳號45 302 67", "帳號末碼 55 66", "302 12 34", "欠50元", "302欠 5 塊"]) assert.doesNotMatch((sent(text) ?? "").replace(/\[P[0-9]+\]/g, ""), /[0-9]/, text);
+  for (const [text, words] of [["302 305 繳了嗎", "[P1][P2]繳了嗎"], ["302 8月繳了嗎", "[P1]8月繳了嗎"], ["2025/8 305繳了沒", "2025/8[P1]繳了沒"], ["305 8/5繳了沒", "[P1]8/5繳了沒"], ["302 2025年8月繳了嗎", "[P1]2025年8月繳了嗎"], ["302 1月到3月繳了嗎", "[P1]1月到3月繳了嗎"]]) assert.equal(sent(text), words, text);
+});
+test("PLT-84-AC4c owners: several months are said back as the ones that will be answered", async () => {
+  const when = async (wish: string, month: string, until: string) => { const got = pickOf(await read({ wish, month, until }, "都好了嗎"))!; return [got.month, got.until, got.months]; };
+  assert.deepEqual(await when("paid", "2025-01", "2026-12"), ["2026-01", "2026-12", undefined]); assert.deepEqual(await when("paid", "2026-01", "2027-06"), ["2026-01", "2026-12", undefined]); assert.deepEqual(await when("paid", "2026-12", "2027-03"), ["2026-12", undefined, undefined]);
+  assert.deepEqual(await when("report", "2026-09", "2026-12"), [undefined, undefined, ["2026-11", "2026-10", "2026-09"]]); assert.deepEqual(await when("report", "2026-11", "2026-12"), ["2026-11", undefined, undefined]);
 });
 test("PLT-60 owners: a failure here is tried once more, and then nobody looks at the words, but the tenants' helper still hears everything that has none", async () => {
   const broken = async () => { throw new Error("no database"); }, s = setup({ heard: broken });

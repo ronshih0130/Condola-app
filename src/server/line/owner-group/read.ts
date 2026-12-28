@@ -102,8 +102,16 @@ function whenMeant(question: OwnerQuestion, month: string | null, until: string 
   const when = monthsMeant(month, until, today), now = today.slice(0, 7);
   if (!when) return question === "repair" ? { month: null } : {};
   if (when.open && question !== "repair") return { months: [when.month!, monthBy(when.month!, 12)] };
+  if (when.until && when.month! <= now) {
+    // As app.owner_group_facts has it: no month that is still to come, and the last twelve. So the card names the months that will be answered.
+    const until = when.until < now ? when.until : now, first = monthBy(until, -11), month = when.month! > first ? when.month! : first;
+    if (question !== "report") return { month, ...month < until && { until } };
+    // A report is one month's. Each that has ended can be chosen, the newest first.
+    const months = Array.from({ length: 12 }, (_, n) => monthBy(until, -n)).filter(one => one >= month && one < now);
+    return months.length > 1 ? { months } : { month: months[0] ?? now };
+  }
   if (question === "report" && when.month === now && !when.until && month!.length > 2) return { months: [now, monthBy(now, -1)] };
-  return { month: when.month ?? usualMonth(question, today), ...when.until && { until: when.until } };
+  return { month: when.month ?? usualMonth(question, today) };
 }
 /** What the AI's reading stands for in this group. */
 export function understood(read: OwnerReading, names: readonly PlaceName[], { text, places, today, tagged }: Pick<OwnerReadInput, "text" | "places" | "today" | "tagged">): OwnerHeard | null {

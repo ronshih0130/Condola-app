@@ -1,5 +1,5 @@
 -- PLT-60: a question in a group of owners that isn't plain is shown first and answered when somebody presses its button. A card keeps what each of its buttons stands for:
--- the question, the ids of the homes and rooms, the months. No name, no word of anybody and not who asked or pressed. The button carries the card's number and its place on it.
+-- the question, the ids of the homes and rooms, the months, and a checksum that shows whether they are still the same. No name, no word of anybody and not who asked or pressed. The button carries the card's number and its place on it.
 -- After a day a button does nothing any more, and the next daily clean-up takes away what it stood for. Whatever is pressed is checked and read anew.
 -- Cards and answers count together, 60 a day in a group instead of 30 answers. Off with platform_settings.owner_group.
 -- One new column on app.owner_group_answers and two wider checks, new functions, new bodies for app.owner_group_reply and app.owner_group_purge. No row is seeded and no data changes.
@@ -12,7 +12,7 @@ ALTER TABLE app.owner_group_answers ADD COLUMN options jsonb CHECK (jsonb_typeof
  ADD CONSTRAINT owner_group_answers_options_card CHECK (question='card' OR options IS NULL);
 ALTER TABLE app.owner_group_days DROP CONSTRAINT owner_group_days_answer_count_check, ADD CONSTRAINT owner_group_days_answer_count_check CHECK (answer_count BETWEEN 0 AND 60);
 
--- Private. THE ONE PLACE that counts what the helper says: 60 a day in a group, and the same about the same not again within p_window, unless the answer has changed. One that is just on its way counts for a minute at most.
+-- Private. THE ONE PLACE that counts what the helper says (the functions of the version before, app.owner_group_answer and app.owner_group_called, keep their own 30 and aren't used any more): 60 a day in a group, and the same about the same not again within p_window, unless the answer has changed. One that is just on its way counts for a minute at most.
 -- The caller holds the group's row. NULL = say nothing.
 CREATE FUNCTION app.owner_group_say(p_group uuid,p_question text,p_about text,p_said text,p_window interval,p_options jsonb) RETURNS uuid
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$

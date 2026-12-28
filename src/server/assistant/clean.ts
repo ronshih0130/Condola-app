@@ -147,10 +147,19 @@ export const lengthOf = (text: string) => [...typed(text).replace(/\s+/g, " ").t
 function knownNames(people: readonly string[]): RegExp[] {
   const whole = new Set<string>(), given = new Set<string>();
   for (const one of people) {
-    for (const [name] of plain(one).matchAll(/\p{Script=Han}{2,}/gu)) { whole.add([...name].join("\\s?")); const own = name.replace(/^(?:歐陽|司馬|上官|諸葛|張簡|范姜|.)/u, ""); for (const word of [own, [...name].slice(-2).join("")]) if ([...word].length > 1 && word !== name) given.add(word); }
+    for (const [name] of plain(one).matchAll(/\p{Script=Han}{2,}/gu)) { whole.add([...name].join("\\s*")); const own = name.replace(/^(?:歐陽|司馬|上官|諸葛|張簡|范姜|.)/u, ""); for (const word of [own, [...name].slice(-2).join("")]) if ([...word].length > 1 && word !== name) given.add([...word].join("\\s*")); }
     for (const [name] of plain(one).matchAll(/\p{Script=Latin}[\p{Script=Latin}'-]+(?: \p{Script=Latin}[\p{Script=Latin}'-]*)*/gu)) { const alone = (word: string) => `(?<!\\p{Script=Latin})${word}(?!\\p{Script=Latin})`; whole.add(alone(name)); for (const word of name.split(" ")) if (word.length > 2) given.add(alone(word)); }
   }
   return [whole, given].flatMap(names => [...names].sort((a, b) => b.length - a.length).map(name => new RegExp(name, "giu")));
+}
+/** Numbers and our rooms one after the other, 「12.302.34.56」. */
+const RUN = /(?:[0-9]+|[\ue100-\uf8ff])(?:[\s.,_/-]*(?:[0-9]+|[\ue100-\uf8ff]))+/g, SMALL_SUM = /(?<![0-9])[0-9]{1,2}\s*[元塊]/g;
+/** 「2025/8」 and 「8/5」 are a date beside a room. */
+const DATE = /(?<![0-9/.-])(?:20[0-9]{2}[/.-](?:0?[1-9]|1[0-2])|(?:1[0-9]{2}\/)?(?:0?[1-9]|1[0-2])\/(?:0?[1-9]|[12][0-9]|3[01]))(?![0-9/.-])/g;
+/** Is each number in it a thing of its own? 「302 305」 and 「302 8月」 are, 「帳號 45-302-67」 and 「末碼 55 66」 aren't: only the last number may say what it counts. */
+function apart(run: string, after: string): boolean {
+  const numbers = run.replace(DATE, "").match(/[0-9]+/g) ?? [], counts = /[0-9]$/.test(run) && /^\s*[年月日號元塊萬千百樓Ff個間天次]/.test(after) ? 1 : 0;
+  return /[\ue100-\uf8ff]/.test(run) ? numbers.length === counts : counts > 0 || !/^[0-9]+(?: [0-9]+)+$/.test(run);
 }
 /**
  * The words of a question that may leave. Each of our homes and rooms becomes a mark, [P1], and `named` says which names they are; the names our server knows go, and then
@@ -159,10 +168,10 @@ function knownNames(people: readonly string[]): RegExp[] {
  */
 export function question(text: string, names: readonly RegExp[], people: readonly string[]): { words: string; named: number[] } | null {
   // An account or a phone number written in groups is one number, also when one of the groups looks like a room of ours.
-  const all = typed(text).replace(/請問/g, "").replace(/[0-9](?:[\s-]?[0-9]){7,}/g, one => one.replace(/[\s-]/g, "")), found: number[] = [];
+  const all = typed(text).replace(/\s+/g, " ").replace(/請問/g, "").replace(/[0-9](?:[\s-]?[0-9]){7,}/g, one => one.replace(/[\s-]/g, "")), found: number[] = [];
   if (withoutEntry(all).held) return null;
   const marked = names.reduce((left, name, index) => left.replace(name, () => ` ${String.fromCharCode(0xe100 + found.push(index) - 1)} `), all);
-  const left = scrub(knownNames(people).reduce((rest, name) => rest.replace(name, GONE), marked));
+  const left = scrub(knownNames(people).reduce((rest, name) => rest.replace(name, GONE), marked).replace(RUN, (run, at: number, whole: string) => apart(run, whole.slice(at + run.length)) ? run : GONE).replace(SMALL_SUM, GONE));
   if (left.status !== "ok" || left.held) return null;
   const named = [...new Set([...left.words].map(one => found[one.charCodeAt(0) - 0xe100]).filter(one => one !== undefined))];
   return { named, words: left.words.replace(/ ?([\ue100-\uf8ff]) ?/g, (_, one: string) => `[P${named.indexOf(found[one.charCodeAt(0) - 0xe100]) + 1}]`) };

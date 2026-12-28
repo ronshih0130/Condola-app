@@ -86,7 +86,7 @@ export type OwnerFacts = { kind: "button"; month?: string } | ({ kind: "none"; m
 /** The database can also ask back about a year and about a room that fits several. Here that is settled before, so both are false. */
 const askedAs = ({ question, month, until, about, broken }: OwnerAsked) => [question, month && `${month}-01`, until ? `${until}-01` : null, false, about.units, about.rooms, false, broken, OWNER_GROUP_NOTICE_SUMS];
 const value = <T>(sql: string, params: unknown[]): Promise<T> => svc(null, async c => (await c.query<{ value: T }>(sql, params)).rows[0].value);
-/** The database gateways (20261231235985, 20261231235990, 20270101000020, 20270101000030, 20270101000040, 20270101000060). Each one checks both switches, the company, the channel and the group itself. */
+/** The database gateways (20261231235985, 20261231235990, 20270101000020, 20270101000030, 20270101000040, 20270101000060). Each one that reads a home's data or lets something be said checks the switches, the company, the channel and the group itself. */
 export const ownerGroupStore: OwnerGroupStore = {
   invite: (channel, group, token, at) => value("SELECT app.owner_group_invite($1,$2,$3,$4) AS value", [channel, group, token, at]),
   tappable: token => value("SELECT app.owner_group_tappable($1) AS value", [token]),

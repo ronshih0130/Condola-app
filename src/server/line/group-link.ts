@@ -7,6 +7,8 @@ export const START_TOKEN = /^[A-Za-z0-9_-]{43}$/;
 export const startTokenOf = (pepper: string, channelId: string, group: string, joined: Date) =>
   createHmac("sha256", pepper).update(JSON.stringify(["condola-owner-group-button-v1", channelId, group, joined.getTime()])).digest("base64url");
 export const startTokenHash = (token: string) => createHash("sha256").update(`condola-owner-group-start-v1:${token}`).digest("hex");
+/** What a card's button was about when it was shown, as a checksum: our ids and the names on the card, never the names themselves. */
+export const cardSeal = (about: unknown) => createHash("sha256").update(`condola-owner-group-card-v1:${JSON.stringify(about)}`).digest("hex").slice(0, 32);
 export const startPage = (token: string) => `/m/owner-groups?start=${token}`;
 
 /** This server's own address, or null when it doesn't know it. */
