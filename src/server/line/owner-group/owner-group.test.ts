@@ -410,17 +410,10 @@ test("PLT-60 the owners' list: 273 messages, and one wrong answer at once is eno
   const shown = but(quiet.id, judgeOwner(quiet, { ...expected, sure: false })); assert.deepEqual([shown.passed, shown.wrong, shown.other.right], [true, [], shown.other.of - 1], "a card that offers something nobody asked for is allowed one time in ten"); const unsure = but(plain.id, judgeOwner(plain, { ...expected, sure: false })); assert.deepEqual([unsure.passed, unsure.agreed], [true, 71], "and one press more is counted by itself");
   const names = placeNames(OWNER_CHECK_PLACES); for (const one of OWNER_CHECK_LIST) if (typeof one.about === "object") { const got = cleaned(one.text, names.map(name => name.pattern), []); assert.ok(got?.named.length, one.text); }
 });
-test("PLT-84-AC4 the owners' list says how many names would reach the AI: none that our server knows, but most nicknames", () => {
+test("PLT-84-AC4 the owners' list says how many names would reach the AI: none that our server knows, but every nickname", () => {
   const marks = placeNames(OWNER_CHECK_PLACES).map(one => one.pattern), row = (kind: string) => { const all = OWNER_CHECK_NAMES.filter(one => one[0] === kind); return [all.filter(([, name, , , text]) => cleaned(text, marks, OWNER_CHECK_PEOPLE)?.words.toLowerCase().includes(name.toLowerCase())).length, all.length]; };
   // Not a wish: what Ron is told before a real group. A better filter makes these smaller.
-  assert.deepEqual([row("known"), row("nickname"), row("spelling"), row("unknown")], [[0, 4], [6, 8], [3, 4], [4, 8]]);
-});
-test("PLT-84-AC4 owners: 阿 before one sign of a known name goes, and words that only look like a nickname stay", () => {
-  const marks = placeNames(OWNER_CHECK_PLACES).map(one => one.pattern), words = (text: string, people = ["王大明", "許心怡", "李時雨", "陳師賢", "上官月", "王五"]) => cleaned(text, marks, people)?.words;
-  for (const [text, left] of [["阿明繳了嗎", "〇繳了嗎"], ["305的阿王繳了嗎", "[P1]的〇繳了嗎"], ["阿怡那間修好了嗎", "〇那間修好了嗎"]] as const) assert.equal(words(text), left, text);
-  // 小, 老, 哥, 姐 and a doubled sign are everyday words too often. Neither may a month go, nor a numeral that begins an account.
-  for (const text of ["小心起見問一下,都繳了嗎", "等兩小時了,月報好了嗎", "老師傅來過了嗎", "大哥,月報好了嗎", "明明都繳了嗎", "阿上個月都繳了嗎", "阿明年的月報好了嗎", "阿五月都繳了嗎", "阿姨繳了嗎", "阿冷氣修好了嗎"]) assert.equal(words(text), text, text);
-  assert.equal(words("阿明繳了嗎", ["安心物業有限公司", "Kevin"]), "阿明繳了嗎", "only signs of a person's name");
+  assert.deepEqual([row("known"), row("nickname"), row("spelling"), row("unknown")], [[0, 4], [8, 8], [3, 4], [4, 8]]);
 });
 test("PLT-60 owners: a name typed with blanks in it, a small sum, and an account with a room's number in it stay here; a date or a second room beside a room goes on", () => {
   const marks = placeNames([place("範例小屋", "302"), place("範例小屋", "305")]).map(one => one.pattern), sent = (text: string) => cleaned(text, marks, ["王明", "林大文", "陳小美"])?.words ?? null;

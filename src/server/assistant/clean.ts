@@ -143,17 +143,14 @@ export const MARK = /\[#\d+ (?:amount|code|\d+ digits)\]/g;
 
 /** How long a message is without the blanks nobody reads. */
 export const lengthOf = (text: string) => [...typed(text).replace(/\s+/g, " ").trim()].length;
-/**
- * The names our server knows, whole ones first, then without the family name. A family name alone is also a word. Last 阿 before one sign of a name, but no numeral, so that no account is cut in two, and not in 「阿上個月」 or 「阿明年」.
- * 小 and 老 before a sign, 哥 and 姐 after it and a doubled sign were measured and left out (2026-12-28): they are everyday words too often. Those nicknames still go to the AI.
- */
+/** The names our server knows, whole ones first, then without the family name. A family name alone is also a word. */
 function knownNames(people: readonly string[]): RegExp[] {
-  const whole = new Set<string>(), given = new Set<string>(), signs = new Set<string>(), person = new RegExp(`^${SURNAME}\\p{Script=Han}{1,3}$`, "u");
+  const whole = new Set<string>(), given = new Set<string>();
   for (const one of people) {
-    for (const [name] of plain(one).matchAll(/\p{Script=Han}{2,}/gu)) { if (person.test(name)) for (const sign of name) if (!(sign in DIGIT)) signs.add(sign); whole.add([...name].join("\\s*")); const own = name.replace(/^(?:歐陽|司馬|上官|諸葛|張簡|范姜|.)/u, ""); for (const word of [own, [...name].slice(-2).join("")]) if ([...word].length > 1 && word !== name) given.add([...word].join("\\s*")); }
+    for (const [name] of plain(one).matchAll(/\p{Script=Han}{2,}/gu)) { whole.add([...name].join("\\s*")); const own = name.replace(/^(?:歐陽|司馬|上官|諸葛|張簡|范姜|.)/u, ""); for (const word of [own, [...name].slice(-2).join("")]) if ([...word].length > 1 && word !== name) given.add([...word].join("\\s*")); }
     for (const [name] of plain(one).matchAll(/\p{Script=Latin}[\p{Script=Latin}'-]+(?: \p{Script=Latin}[\p{Script=Latin}'-]*)*/gu)) { const alone = (word: string) => `(?<!\\p{Script=Latin})${word}(?!\\p{Script=Latin})`; whole.add(alone(name)); for (const word of name.split(" ")) if (word.length > 2) given.add(alone(word)); }
   }
-  return [whole, given].flatMap(names => [...names].sort((a, b) => b.length - a.length).map(name => new RegExp(name, "giu"))).concat(signs.size ? [new RegExp(`阿[${[...signs].join("")}](?!個|月|年)`, "gu")] : []);
+  return [whole, given].flatMap(names => [...names].sort((a, b) => b.length - a.length).map(name => new RegExp(name, "giu")));
 }
 const COUNTED = "\\s*(?:[年月號塊樓Ff個間天次點週周時]|期(?!貨)|日(?!盛)|元(?!大)|台(?![新銀灣北中企])|分(?!行)|小時)", SHORT_GROUP = "[0-9]{1,2}", HAN_SMALL = "[一二兩三四五六七八九十壹貳參肆伍陸柒捌玖拾]{1,4}";
 /** 「3樓」, 「2台」, 「3、4、5號」: numbers that say what they count. Dates, lists of months and hours are known to NUMBER. */
