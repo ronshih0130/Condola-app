@@ -50,8 +50,8 @@ export interface OwnerGroupStore {
   places(groupId: string): Promise<OwnerPlace[] | null>;
   /** The names of the people around these homes, to take them out of one message. Never logged, never kept. */
   people(groupId: string): Promise<string[] | null>;
-  /** How many owners the helper knows here now, and whether a home may be named at all: not with a tenant or vendor in the group, nor before LINE has been asked who is there. Null = the group has ended. */
-  choosing(groupId: string): Promise<{ owners: number; open: boolean } | null>;
+  /** How many owners the helper knows here now, and whether a home may be named at all: not with a tenant or vendor in the group, nor before LINE has been asked who is there. `none` = it is certain that no home is left. Null = the group has ended. */
+  choosing(groupId: string): Promise<{ owners: number; open: boolean; none: boolean } | null>;
   /** Checks everything again and counts the answer. Null = say nothing. `pressed` = a button asked, and not a message. */
   reply(channelId: string, group: string, person: string | null, at: Date, asked: OwnerAsked, pressed: boolean): Promise<{ id: string; orgId: string; facts: OwnerFacts } | null>;
   /** Would the same be said now? Asked right before LINE is called. */

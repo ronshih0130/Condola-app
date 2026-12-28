@@ -53,9 +53,15 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 $$;
 
 -- What the next card depends on. owners = how many are known here now, without those who stopped. NULL = the group has ended or is switched off.
+-- none = it is certain that this group has no home now. Not while a tenant or vendor is known here, whose home then exists, nor while anybody is left whom LINE should be asked about,
+-- nor while a connected owner of the company is left whom LINE hasn't told us about today, also when it can't be asked about them: they may be here.
 CREATE FUNCTION app.owner_group_choosing(p_group uuid,p_version text) RETURNS jsonb
 LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- SELECT CASE WHEN g.ended_at IS NULL AND app.owner_group_silent(g.id) IS NULL THEN jsonb_build_object('owners',(SELECT count(*) FROM app.owner_group_linked(g.id)),'open',app.owner_group_open(g.id,p_version)) END
+ SELECT CASE WHEN g.ended_at IS NULL AND app.owner_group_silent(g.id) IS NULL THEN jsonb_build_object('owners',(SELECT count(*) FROM app.owner_group_linked(g.id)),'open',app.owner_group_open(g.id,p_version),
+  'none',NOT EXISTS (SELECT 1 FROM app.owner_group_homes(g.id)) AND app.owner_group_others(g.id) IS FALSE AND NOT EXISTS (SELECT 1 FROM app.owner_group_to_ask(g.line_channel_id,g.group_hash,p_version))
+   AND NOT EXISTS (SELECT 1 FROM public.line_account_links k WHERE k.org_id=g.org_id AND k.line_channel_id=g.line_channel_id AND k.persona='owner' AND k.status::text='linked' AND app.owner_group_owner_now(g.org_id,k.contact_id)
+    AND NOT app.owner_group_ended_by(g.line_channel_id,g.group_hash,g.org_id,k.contact_id)
+    AND NOT EXISTS (SELECT 1 FROM app.owner_group_people p WHERE p.group_id=g.id AND p.identity_id=k.login_identity_id AND greatest(p.seen_at,p.left_at,p.asked_at)>clock_timestamp()-interval '1 day'))) END
  FROM app.owner_groups g WHERE g.id=p_group
 $$;
 

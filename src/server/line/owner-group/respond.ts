@@ -104,11 +104,19 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     await members({ channelId: at.channelId, group: at.group, groupId: lineGroup, pepper: at.pepper, readBy: at.readBy });
     return store.places(groupId);
   }
+  /** A call in a group without any home. It is said only when that is certain, asked again right before it is sent; otherwise nothing, as for a group with a tenant in it. Nobody reads the message. */
+  async function empty(groupId: string, at: At, when: Date): Promise<HelperAnswer> {
+    const certain = async () => (await store.choosing(groupId))?.none === true;
+    if (!await certain()) return SILENT;
+    const answer = await show(NO_HOME, [], at, when), holds = answer.still;
+    return holds ? { ...answer, still: async () => await certain() && await holds() } : answer;
+  }
   /** One message that calls the helper by @. The AI reads it; when nothing is understood, or nobody could read it, the choice opens. */
   async function reply(text: string, tagged: boolean, groupId: string, lineGroup: string, at: At, when: Date): Promise<HelperAnswer> {
-    const today = (deps.today ?? taipeiToday)(), places = await homes(groupId, lineGroup, at), people = places && await store.people(groupId);
+    const today = (deps.today ?? taipeiToday)(), places = await homes(groupId, lineGroup, at);
+    if (places && !places.length) return empty(groupId, at, when);
+    const people = places && await store.people(groupId);
     if (!places || !people) return SILENT;
-    if (!places.length) return show(NO_HOME, places, at, when);
     const heard = await deps.read({ text, tagged, today, readBy: at.readBy, places, people, mayRead: async () => { const free = await store.mayRead(groupId); if (!free) deps.log("owner_group_not_read"); return free; } });
     return heard ? go(heard, false, places, groupId, lineGroup, at, when, today) : show(start(copy.called), places, at, when);
   }
@@ -118,8 +126,8 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     if (!button) return SILENT;
     const pick = await store.pressed(groupId, button.card, button.button), places = await homes(groupId, lineGroup, at);
     if (!places) return SILENT;
-    if (!pick || !stillHere(pick, places)) return show({ text: copy.expired, options: [] }, places, at, when);
-    if (!places.length) return show(NO_HOME, places, at, when);
+    // Without any home it is an old button, too: it sends the person to the @, and only a call is told that there is none.
+    if (!pick || !places.length || !stillHere(pick, places)) return show({ text: copy.expired, options: [] }, places, at, when);
     const { question } = pick;
     return question ? go({ pick: { ...pick, question }, sure: true }, true, places, groupId, lineGroup, at, when, (deps.today ?? taipeiToday)()) : show(start(), places, at, when);
   }
