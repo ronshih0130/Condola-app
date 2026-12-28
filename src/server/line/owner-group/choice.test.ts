@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { askedNames, askedOf, choiceMessage, confirm, lost, mayList, monthBy, nextStep, pressedOf, sealed, start, stillHere, type OwnerOption, type OwnerPick, type OwnerStep } from "./choice";
+import { alike, askedNames, askedOf, choiceMessage, confirm, lost, mayList, monthBy, nextStep, pressedOf, sealed, start, stillHere, type OwnerOption, type OwnerPick, type OwnerStep } from "./choice";
 import type { OwnerPlace, OwnerSpace } from "./places";
 
 const place = (name: string, unitLabel: string, roomLabel: string | null = null, home = name): OwnerPlace => ({ home, name, unit: `${home}/${unitLabel}`, unitLabel, room: roomLabel, roomLabel });
@@ -15,7 +15,7 @@ const at302 = [space("安和樓", "302"), space("範例小屋", "302")];
 test("PLT-84-AC4c what was understood is said back whole, with 「是」 and 「選其他」", () => {
   for (const [pick, text] of [[paid(), "範例小屋 302 的 8 月繳款"], [paid({ spaces: null }), "範例小屋全部房間的 8 月繳款"], [paid({ homes: null, spaces: null }), "全部物件的 8 月繳款"], [paid({ spaces: [space("範例小屋", "302"), space("範例小屋", "305")] }), "範例小屋 302、305 的 8 月繳款"],
     [paid({ homes: ["安和樓", "範例小屋"], spaces: at302 }), "安和樓 302、範例小屋 302 的 8 月繳款"], [paid({ month: "2026-01", until: "2026-03" }), "範例小屋 302 的 1 月到 3 月繳款"], [paid({ month: "2025-08" }), "範例小屋 302 的 2025 年 8 月繳款"], [paid({ month: "2025-11", until: "2026-02" }), "範例小屋 302 的 2025 年 11 月到 2026 年 2 月繳款"],
-    [{ question: "report", homes: ["範例小屋"], spaces: null, month: "2026-11" }, "範例小屋的 11 月月報"], [{ question: "report", homes: ["安和樓", "範例小屋"], spaces: null, month: "2026-11" }, "安和樓、範例小屋的 11 月月報"], [{ question: "report", homes: null, spaces: null, month: "2026-11" }, "全部物件的 11 月月報"],
+    [{ question: "report", homes: ["範例小屋"], spaces: null, month: "2026-11" }, "範例小屋的 11 月月報"], [{ question: "report", homes: ["安和樓", "範例小屋"], spaces: null, month: "2026-11" }, "安和樓、範例小屋的 11 月月報"], [{ question: "report", homes: null, spaces: null, month: "2026-11" }, "全部物件的 11 月月報"], [{ question: "report", homes: ["範例小屋"], spaces: [space("範例小屋", "305")], month: "2026-11" }, "範例小屋 305 屋主的 11 月月報"],
     [paid({ question: "repair", month: null }), "範例小屋 302 的報修"], [paid({ question: "repair", month: null, broken: "hvac" }), "範例小屋 302 的冷氣報修"], [paid({ question: "repair", month: null, broken: "heater" }), "範例小屋 302 的熱水器報修"], [paid({ question: "repair", month: null, broken: "quote" }), "範例小屋 302 的報修"], [paid({ question: "repair", month: "2026-11" }), "範例小屋 302 的 11 月報修"]] as [OwnerPick, string][]) {
     assert.deepEqual(nextStep(pick, at()), { done: pick }); assert.equal(stillHere(sealed(pick, places), places), true); const got = confirm(pick, at()); assert.equal(got.text, `你要問的是${text}嗎？`); assert.deepEqual(got.options, [{ label: "是", pick }, { label: "選其他", pick: {} }]);
   }
@@ -30,6 +30,9 @@ test("PLT-84-AC4c several fit: only that step is asked, with what is understood 
   const rooms = [place("安和樓", "3F", "A"), place("安和樓", "3F", "B")], one = nextStep({ ...open, among: rooms.map(one => space("安和樓", "3F", one.room)) }, at({ places: rooms })); assert.equal(card(one).text, "安和樓的 8 月繳款，請選擇房號。"); assert.deepEqual(labels(one), ["3F A", "3F B", "選其他"]);
   // 「302」 is a room in one home and a flat with rooms in the other: each one stands there in full, and none is asked about under the other one's name.
   const mixed = [place("安和樓", "302", "B"), place("範例小屋", "302")], unlike = nextStep({ ...open, among: [space("安和樓", "302", "B"), space("範例小屋", "302")] }, at({ places: mixed })); assert.equal(card(unlike).text, "8 月繳款，請選擇房號。"); assert.deepEqual(labels(unlike), ["安和樓 302 B", "範例小屋 302", "選其他"]);
+  // Two homes of one name, each with a 302: one card, and one room in it.
+  const same = [place("範例小屋", "302", null, "a"), place("範例小屋", "302", null, "b"), place("範例小屋", "305", null, "b")], pair = nextStep({ ...open, among: [space("a", "302"), space("b", "302")].map((one, n) => ({ ...one, unit: same[n].unit })) }, at({ places: same })); assert.ok("done" in pair);
+  assert.equal(confirm(pair.done, at({ places: same })).text, "你要問的是範例小屋 302 的 8 月繳款嗎？"); assert.deepEqual([alike(pair.done, same), alike({ question: "paid", homes: null }, same), alike({ question: "paid", homes: ["b"] }, same), alike(paid(), places)], [true, true, false, false]); assert.deepEqual(askedNames(pair.done, same), ["範例小屋 302"]);
   // First the home, then the month, and then the answer.
   const both = nextStep({ question: "paid", among: at302, months: ["2026-01", "2027-01"] }, at()); assert.equal(card(both).text, "302 的繳款，請選擇物件。"); assert.deepEqual(labels(nextStep(press(both, "安和樓"), at())), ["2026 年 1 月", "2027 年 1 月", "選其他"]);
 });

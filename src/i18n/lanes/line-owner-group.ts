@@ -22,7 +22,7 @@ export const ownerGroupCopy = {
   // S2: a call by @ in which nothing was understood, with the three buttons.
   called: "我可以回覆已加入的屋主的月報、各房繳款和報修進度，請選擇要查詢的項目。其他事項請直接聯絡管理公司。",
   // What was understood, and the choice (PLT-84-AC4c, AC4d). No card says anything about how something stands, nor whether there is anything.
-  askThis: "你要問的是{what}嗎？", yes: "是", other: "選其他", choose: "請選擇要查詢的項目。", kinds: { report: "月報", paid: "繳款", repair: "報修" },
+  askThis: "你要問的是{what}嗎？", /** A report is its owner's, also when one room was named. */ ownerOf: "{room} 屋主", yes: "是", other: "選其他", choose: "請選擇要查詢的項目。", kinds: { report: "月報", paid: "繳款", repair: "報修" },
   chooseHome: "請選擇要查詢{what}的物件。", chooseRoom: "{home}，請選擇房號。", chooseMonth: "{where}，請選擇月份。", pickHome: "{what}，請選擇物件。", pickRoom: "{what}，請選擇房號。", pickMonth: "{what}，請選擇月份。",
   allHomes: "全部物件", allRooms: "全部房間", more: "顯示更多", older: "更早的月份", expired: "這張卡片已失效，請再次 @我 詢問。",
   reportMonth: "請登入查看 {month} 月月報的進度。", reportAny: "請登入查看月報。", paid: "請登入查看各房的繳款狀況。", repair: "請登入查看報修進度和待核准的項目。",

@@ -72,8 +72,8 @@ function repairLine({ name, what, state, day }: OwnerRepair, today: string): str
 
 /** One sentence, the same for whoever asks. A button stands only where the sentence can't answer: it opens the owner's sign-in and shows nothing to others.
  * `asked` = the rooms that were named. Each answer begins with its homes or rooms and says its month, so everybody sees what it is about.
- * `link` null = no page can be opened, and then nothing that needs one is said. */
-export function ownerAnswer(question: OwnerQuestion, month: string | null, asked: readonly string[] | null, facts: OwnerFacts, link: ((next: string) => string) | null, today: string): LineReplyMessage | null {
+ * `link` null = no page can be opened, and then nothing that needs one is said. `twins` = two rooms of these have the same name, and so have their homes. */
+export function ownerAnswer(question: OwnerQuestion, month: string | null, asked: readonly string[] | null, facts: OwnerFacts, link: ((next: string) => string) | null, today: string, twins = false): LineReplyMessage | null {
   const say = (text: string) => textMessage(text), homes = "where" in facts ? facts.where ?? [] : [], placed = (text: string, names?: readonly string[] | null) => fill(copy.placed, { where: names ? roomRow(names, homes) : row(homes), text }), at = (value: string) => monthName(value, today);
   const card = (text: string) => { if (!link) return null; const report = question === "report";
     return cardMessage([text], [{ type: "uri", label: report ? copy.report : copy.homes, uri: link(!report ? "/o" : month ? `/o/statements?month=${month}` : "/o/statements") }]); };
@@ -89,7 +89,7 @@ export function ownerAnswer(question: OwnerQuestion, month: string | null, asked
     case "report": return facts.state === "not_yet" ? say(placed(fill(copy.reportNotYet, { month: at(facts.month) })))
       : say(placed(fill(copy.reportReady, { month: at(facts.month), day: dayName(facts.day, facts.month) }) + (facts.sum && facts.currency ? fill(copy.reportSum, { sum: sumName(facts.sum, facts.currency) }) : "")));
     case "rooms": {
-      const { rooms, month, where } = facts;
+      const { month, where } = facts, names = facts.rooms.map(room => room.name), rooms = facts.rooms.filter((room, n) => names.indexOf(room.name) === n).map(room => names.indexOf(room.name) === names.lastIndexOf(room.name) ? room : { name: room.name, state: "unclear" as const });
       if (rooms.length === 1 || (asked && rooms.length <= ROOMS_NAMED)) {
         const text = rooms.map(room => roomLine(room, month, today)).join("\n");
         return rooms.some(unclear) && onPage(month, today) ? card(text) : say(text);
@@ -98,7 +98,10 @@ export function ownerAnswer(question: OwnerQuestion, month: string | null, asked
       return !text ? button() : more ? card(text) : say(text);
     }
     case "span": {
-      const span = spanName(facts.month, facts.until, today), one = facts.spaces === 1, all = !facts.n && !facts.blank && !facts.empty?.length;
+      const span = spanName(facts.month, facts.until, today);
+      // Over several months nothing is counted then: a number would mix the two.
+      if (twins) { const near = onPage(facts.month, today), text = fill(near ? copy.roomUnclear : copy.roomUnclearOld, { room: asked ? roomRow(asked, homes) : row(homes), month: span }); return near ? card(text) : say(text); }
+      const one = facts.spaces === 1, all = !facts.n && !facts.blank && !facts.empty?.length;
       // A report that waits stands for every open month alike, so it is said once, with all of them.
       const alike = (room: OwnerRoom) => facts.rooms.filter(one => one === room || (room.state === "reported" && one.state === "reported" && one.name === room.name && one.day === room.day));
       const lines = facts.rooms.filter(room => alike(room)[0] === room).map(room => roomLine(room, room.month!, today, alike(room).map(one => monthName(one.month!, today)).sort((a, b) => a.localeCompare(b, "en", { numeric: true })).join("、"))), left = facts.n - facts.rooms.length;

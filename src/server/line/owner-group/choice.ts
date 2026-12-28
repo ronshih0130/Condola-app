@@ -34,7 +34,7 @@ const wide = (text: string) => [...text].reduce((sum, sign) => sum + (/[\u0000-\
 
 /** The homes or rooms by name, so that everybody sees what a button is about: every one of them. */
 function whereName({ question, homes, spaces }: OwnerPick, places: readonly OwnerPlace[]): string {
-  if (spaces) return roomRow(placesIn(places, spaces).map(fullName), distinct(places.map(one => one.name)), Infinity);
+  if (spaces) { const room = roomRow(distinct(placesIn(places, spaces).map(fullName)), distinct(places.map(one => one.name)), Infinity); return question === "report" ? fill(copy.ownerOf, { room }) : room; }
   if (!homes) return copy.allHomes;
   const here = inHomes(places, homes), names = distinct(here.map(one => one.name)).join("、");
   return question === "report" ? names : here.length === 1 ? fullName(here[0]) : `${names}${copy.allRooms}`;
@@ -65,6 +65,8 @@ export function nextStep(asked: OwnerPick, at: OwnerChoosing): OwnerStep {
   const names = distinct(places.map(one => one.name)), only = distinct(places.map(one => one.home)).length === 1, homesOf = (name: string) => distinct(places.filter(one => one.name === name).map(one => one.home)).sort();
   if (pick.among) {
     const fit = placesIn(places, pick.among), own = distinct(fit.map(one => one.name)), { among: _, ...rest } = pick;
+    // Two homes of one name with the same room: nobody can choose between them, so it is asked about as one, and the answer says that these words can't tell.
+    if (lists && fit.length > 1 && distinct(fit.map(fullName)).length === 1) return nextStep({ ...rest, homes: distinct(fit.map(one => one.home)).sort(), spaces: spacesOf(fit) }, at);
     // Only the same room in every home is a question about the home. 「302」 can also be 302 B in one of them, and then each stands there in full.
     const byHome = own.length === fit.length && distinct(fit.map(labelOf)).length === 1, labels = fit.map(byHome ? one => one.name : own.length === 1 ? labelOf : fullName);
     if (!lists || fit.length > ROWS || distinct(labels).length < fit.length) return say(copy.which);
@@ -112,8 +114,10 @@ export function askedOf(pick: OwnerPick, places: readonly OwnerPlace[]): OwnerAs
   const every = !pick.homes && !pick.spaces && !(pick.question === "repair" && pick.broken), here = every ? [] : pick.spaces ? placesIn(places, pick.spaces) : inHomes(places, pick.homes ?? null), spaces = spacesOf(here);
   return { question: pick.question!, month: pick.month ?? null, ...pick.until && { until: pick.until }, broken: pick.broken ?? null, about: every ? { units: null, rooms: null } : { units: spaces.map(one => one.unit), rooms: spaces.map(one => one.room) } };
 }
+/** Is a room asked about that another home of the same name has as well? Nobody could tell the two apart in an answer. */
+export const alike = ({ homes, spaces }: OwnerPick, places: readonly OwnerPlace[]) => { const names = (spaces ? placesIn(places, spaces) : inHomes(places, homes ?? null)).map(fullName); return names.length > distinct(names).length; };
 /** The rooms that were chosen one by one, as the answer names them. */
-export const askedNames = ({ spaces }: OwnerPick, places: readonly OwnerPlace[]) => spaces ? placesIn(places, spaces).map(fullName) : null;
+export const askedNames = ({ spaces }: OwnerPick, places: readonly OwnerPlace[]) => spaces ? distinct(placesIn(places, spaces).map(fullName)) : null;
 
 const DATA = /^og:([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}):([0-9]{1,2})$/;
 /** Which button of which card. Null = none of ours. */
