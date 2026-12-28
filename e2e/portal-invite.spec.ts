@@ -280,6 +280,7 @@ async function clientGo(page: Page, href: string) {
 }
 
 test("copying owner B after owner A opens B's email and binds only B", async ({ page, browser }) => {
+  const begun = Date.now();
   await resetDemo(page);
   const emailB = `owner.b.${Date.now().toString(36)}@example.com`;
   const ownerB = await insertOwner("隔離屋主乙", emailB);
@@ -337,7 +338,24 @@ test("copying owner B after owner A opens B's email and binds only B", async ({ 
   await expect(pageB.locator("body")).not.toContainText("morgan.lee@owner.demo");
   await pageB.getByTestId("new-password").fill("Owner1234");
   await pageB.getByTestId("portal-submit").click();
-  await waitPastConsent(pageB, "owner-property");
+  // Ends 15 s before the test's limit, each case on a line of its own: the nightly keeps only the line of a failure.
+  let timer: NodeJS.Timeout | undefined;
+  const came = await Promise.race([
+    waitPastConsent(pageB, "owner-property").then(() => true),
+    new Promise<false>((done) => { timer = setTimeout(() => done(false), test.info().timeout - 15_000 - (Date.now() - begun)); }),
+  ]);
+  clearTimeout(timer);
+  if (!came) {
+    const at = new URL(pageB.url()).pathname.replace(/^\/accept\/.+/, "/accept/*");
+    const content = await pageB.evaluate(() => {
+      const body = document.body.cloneNode(true) as HTMLElement;
+      body.querySelectorAll("header.top, footer.site-foot, script, style").forEach((part) => part.remove());
+      return Boolean(body.textContent?.trim());
+    });
+    if (at === "/accept/*") throw new Error("timed out: still on the invitation");
+    if (!content) throw new Error(`timed out: ${at}, the page has no content`);
+    throw new Error(`timed out: ${at}, the page has content`);
+  }
   await expect(pageB.getByTestId("owner-property")).toHaveText("物件乙");
   await expect(pageB.getByTestId("owner-properties")).not.toContainText("物件甲");
   await expect(pageB.getByTestId("owner-properties")).not.toContainText("Oakland");
