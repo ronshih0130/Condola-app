@@ -151,6 +151,13 @@ test("PLT-60 one tap: whoever also works for a company that hasn't got the group
     await q("UPDATE org_members SET status='removed' WHERE user_id=$1 AND org_id=$2", [who.userId, ORG2_ID]); assert.equal((await staffLine(who, env))!.several, false); assert.ok(isNotice(await send(says(line, tap, where)))); assert.equal(await groupOf(where), ORG_ID);
   } finally { await groups(ORG_ID, ORG2_ID); }
 });
+test("PLT-60 one tap: one LINE account with two sign-ins in two companies opens the page, also where the second company hasn't got the groups", async () => {
+  const groups = (...orgs: string[]) => setting("owner_group", { enabled: true, allowed_org_ids: orgs }), who = await staff(), line = await connect(who), other = await staff("manager", ORG2_ID); assert.equal((await staffLine(who, env))!.several, false);
+  await connect(other, line); await groups(ORG_ID); try {
+    const { where } = await added(); assert.deepEqual([(await staffLine(who, env))!.several, isCard(await send(says(line, tap, where))), await groupOf(where)], [true, true, null]); await q("UPDATE app.owner_group_invites SET shown_at=NULL WHERE group_hash=$1", [hash(where)]);
+    await q("DELETE FROM app.staff_line_accounts WHERE user_id=$1", [other.userId]); assert.equal((await staffLine(who, env))!.several, false); assert.ok(isNotice(await send(says(line, tap, where)))); assert.equal(await groupOf(where), ORG_ID);
+  } finally { await groups(ORG_ID, ORG2_ID); }
+});
 test("PLT-60 one tap: whoever isn't clearly one manager of one company gets the way to our page, the same words, at most once in ten minutes", async () => {
   const later = (where: string) => q("UPDATE app.owner_group_invites SET shown_at=shown_at-interval '601 seconds' WHERE group_hash=$1", [hash(where)]), { where, token } = await added(), stranger = lineId(); tokens = [];
   const first = await send(says(stranger, tap, where)); assert.ok(isCard(first)); assert.deepEqual(tokens, [token], "the same button as before, not a second one"); assert.deepEqual(await send(says(lineId(), tap, where)), []); await later(where);

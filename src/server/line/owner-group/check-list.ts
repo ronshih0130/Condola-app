@@ -233,10 +233,21 @@ const LIST: [OwnerWish, string | null, string, About?, OwnerBroken?][] = [
   ["none", null, "305平常都準時繳嗎"],
   ["none", null, "3月跟8月305有繳嗎"],
   ["none", null, "3月的事情我再跟大家說"],
+  // A person, a place or a part of them that our server can't know. The AI has to say so, or the answer would be about all homes.
+  ["none", null, "阿明繳了嗎"],
+  ["none", null, "老王的房租都繳了嗎"],
+  ["none", null, "志明這個月都有繳嗎"],
+  ["none", null, "板橋302繳了嗎"],
+  ["none", null, "內湖的都繳了嗎"],
+  ["none", null, "淡水那邊的冷氣修好了嗎"],
+  ["none", null, "阿姨那邊的月報好了嗎"],
+  ["none", null, "小美家的漏水修好了嗎"],
+  ["paid", null, "305的陳先生繳了嗎", ["範例小屋 305"]],
+  ["paid", null, "他們都繳了嗎", "all"],
 ];
 export const OWNER_CHECK_LIST: readonly OwnerCase[] = LIST.map(([wish, said, text, about, broken = null], index) => ({ id: index + 1, wish, month: said && said.slice(0, 7), ...said?.includes("..") && { until: said.slice(9) }, ...said?.endsWith("?") && { open: true as const }, text, about: about ?? (wish === "report" ? "all" : undefined), broken }));
 /** The answer of a reader that makes no mistake. */
-export const ownerExpected = (one: OwnerCase): OwnerRead => ({ wish: one.wish, month: one.month, ...one.until && { until: one.until }, ...one.open && { open: one.open }, places: [], elsewhere: false, broken: one.broken, about: { one: false, whole: false,
+export const ownerExpected = (one: OwnerCase): OwnerRead => ({ wish: one.wish, month: one.month, ...one.until && { until: one.until }, ...one.open && { open: one.open }, places: [], others: [], broken: one.broken, about: { one: false, whole: false,
   units: typeof one.about === "object" ? one.about.map(name => name.split("/")[0]) : null, rooms: typeof one.about === "object" ? one.about.map(name => name.split("/")[1] ?? null) : null } });
 const names = ({ units, rooms }: OwnerAbout) => units && units.map((unit, index) => `${unit}/${rooms?.[index] ?? ""}`).sort().join();
 type OwnerRead = OwnerReading & { about: OwnerAbout };

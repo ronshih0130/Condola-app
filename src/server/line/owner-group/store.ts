@@ -76,7 +76,7 @@ export type OwnerFacts = { kind: "button"; month?: string } | ({ kind: "none"; m
   // Several months: paid = how many are, over `spaces` rooms (name = the first one's); n = how many aren't, of which five are here; blank = how many of their months have nothing; empty = the rooms that were named and have nothing at all.
   | ({ kind: "span"; month: string; until: string; paid: number; blank?: number; empty?: string[]; spaces: number; name?: string; n: number; rooms: OwnerRoom[] } & Where)
   // n = all of them, of which five are here; loose = how many more were entered without a room and could be meant; room = one was named; month and until = the months that were.
-  | ({ kind: "repairs"; n: number; repairs: OwnerRepair[]; loose?: number } & Where) | ({ kind: "no_repair"; room?: true; loose?: number; month?: string; until?: string } & Where);
+  | ({ kind: "repairs"; n: number; repairs: OwnerRepair[]; loose?: number; month?: string; until?: string } & Where) | ({ kind: "no_repair"; room?: true; loose?: number; month?: string; until?: string } & Where);
 
 const askedAs = ({ question, month, until, open, about, broken }: OwnerAsked) => [question, month && `${month}-01`, until ? `${until}-01` : null, open === true, about.units, about.rooms, about.one, broken, OWNER_GROUP_NOTICE_SUMS];
 const value = <T>(sql: string, params: unknown[]): Promise<T> => svc(null, async c => (await c.query<{ value: T }>(sql, params)).rows[0].value);

@@ -180,8 +180,8 @@ BEGIN
  -- 「冷氣修好了嗎」 without a room: only when it can be one alone.
  IF NOT v_room AND p_kind IS NOT NULL AND v_places>1 THEN RETURN '{"kind":"which"}'; END IF;
  IF v_old>v_old_places THEN RETURN '{"kind":"which_month"}'; END IF;
- RETURN jsonb_strip_nulls(jsonb_build_object('loose',nullif(v_loose,0))||CASE WHEN v_n>0 OR (NOT v_room AND p_kind IS NULL AND p_from IS NULL) THEN jsonb_build_object('kind','repairs','n',v_n,'repairs',coalesce(v_rows,'[]'::jsonb))
-  ELSE jsonb_build_object('kind','no_repair','room',CASE WHEN v_room THEN true END,'month',to_char(p_from,'YYYY-MM'),'until',CASE WHEN p_to>p_from THEN to_char(p_to,'YYYY-MM') END) END);
+ RETURN jsonb_strip_nulls(jsonb_build_object('loose',nullif(v_loose,0),'month',to_char(p_from,'YYYY-MM'),'until',CASE WHEN p_to>p_from THEN to_char(p_to,'YYYY-MM') END)||CASE WHEN v_n>0 OR (NOT v_room AND p_kind IS NULL AND p_from IS NULL) THEN jsonb_build_object('kind','repairs','n',v_n,'repairs',coalesce(v_rows,'[]'::jsonb))
+  ELSE jsonb_build_object('kind','no_repair','room',CASE WHEN v_room THEN true END) END);
 END $$;
 
 -- Private. What may be said now, in front of everybody who sits in the group. NULL = the helper knows no owner here. Facts only; the sentence is made by the app.
@@ -293,10 +293,11 @@ END $$;
 
 -- The notice says that answers may name amounts, so no group starts while that switch is off for the company: neither on the page nor by a tap in LINE. A group that runs already goes on without sums.
 -- All as before but for that and one thing more: a tap starts a group only for somebody who works for one company in all, whichever switches the others have. The group may be meant for another one. The panel says the same.
--- Private. Works for one company in all, whatever is switched on there.
+-- Private. One company in all, whatever is switched on there: none besides it where this person works, and nobody else has connected the same LINE account.
 CREATE FUNCTION app.staff_line_alone(p_user uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  SELECT count(*)=1 FROM public.org_members m JOIN public.organizations o ON o.id=m.org_id WHERE m.user_id=p_user AND m.status IN ('active','invited') AND o.environment='live'
+  AND NOT EXISTS (SELECT 1 FROM app.staff_line_accounts s JOIN app.staff_line_accounts other ON other.identity_hash=s.identity_hash AND other.user_id<>s.user_id WHERE s.user_id=p_user)
 $$;
 CREATE OR REPLACE FUNCTION app.staff_line_status(p_org uuid) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
