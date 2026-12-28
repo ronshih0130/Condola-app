@@ -3,8 +3,8 @@ export const staffLineCopy = {
   "zh-TW": {
     section: "LINE 群組", row: "我的 LINE", none: "尚未連結", on: "已連結", close: "關閉",
     title: "連結我的 LINE", direct: "連結後，在屋主群組按「啟用屋主群組」就會直接啟用，不必再開啟網頁。",
-    // For somebody who runs several companies with owners' groups, in place of `direct` and `again`.
-    several: "你管理多家使用屋主群組的公司，因此啟用時仍需開啟網頁，確認是哪一家公司。",
+    // For somebody who works for several companies, whatever is switched on there, in place of `direct` and `again`.
+    several: "你管理多家公司，因此啟用時仍需開啟網頁，確認是哪一家公司。",
     limits: "連結只用來確認是你本人。你不會因此收到 LINE 通知，也無法用 LINE 登入租多啦。", kept: "租多啦會保存由你的 LINE 帳號產生的識別碼，只用來確認是誰啟用群組，不會保存 LINE 名稱和大頭貼。取消連結、離開公司或刪除租多啦帳號後，識別碼也會刪除。",
     connect: "連結 LINE", working: "處理中…", cancel: "取消",
     since: "已連結，{date}", again: "在新的屋主群組按「啟用屋主群組」，就會直接啟用。", role: "你目前的角色無法啟用屋主群組。如不再需要，可以取消連結。", end: "取消連結",
@@ -16,7 +16,7 @@ export const staffLineCopy = {
   en: {
     section: "LINE groups", row: "My LINE", none: "Not linked", on: "Linked", close: "Close",
     title: "Link my LINE", direct: "Once linked, tapping 「啟用屋主群組」 in an owner group turns it on right away. You don't need to open a page.",
-    several: "You manage more than one company that uses owner groups. So you still open a page to confirm which company it is.",
+    several: "You manage more than one company. So you still open a page to confirm which company it is.",
     limits: "Linking only confirms that it's you. It doesn't send you LINE notifications, and you can't use LINE to sign in to Condola.", kept: "Condola stores an identifier made from your LINE account, only to confirm who turns on a group. It doesn't store your LINE name or picture. The identifier is deleted when you unlink, leave the company or delete your Condola account.",
     connect: "Link LINE", working: "Working…", cancel: "Cancel",
     since: "Linked, {date}", again: "Tap 「啟用屋主群組」 in a new owner group to turn it on right away.", role: "Your current role can't turn on owner groups. If you no longer need the link, you can remove it.", end: "Unlink",

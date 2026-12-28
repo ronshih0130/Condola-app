@@ -192,7 +192,7 @@ test("PLT-60 owners: a report's own sentences, and what its page leads with only
 const room = (name: string, state: OwnerRoom["state"], more: Partial<OwnerRoom> = {}): OwnerRoom => ({ name, state, billed: true, ...["paid", "reported", "partial", "open"].includes(state) && { day: "2026-12-05" }, ...more });
 const rooms = (...list: OwnerRoom[]): Extract<Facts, { kind: "rooms" }> => ({ kind: "rooms", month: "2026-12", rooms: list });
 test("PLT-60 owners: how one room stands, never as something that is missing", () => {
-  for (const [one, text] of [[room("302", "paid", { day: "2026-12-03" }), "302：12 月已確認繳款，12/3。"], [room("302", "reported", { day: "2026-12-26" }), "302：12 月待確認，已回報 12/26 繳款。"], [room("302", "partial"), "302：12 月已確認部分繳款，其餘 12/5 到期。"],
+  for (const [one, text] of [[room("302", "paid", { day: "2026-12-03" }), "302：12 月已確認繳款，12/3。"], [room("302", "reported", { day: "2026-12-26" }), "302：12 月已回報 12/26 繳款，待確認。"], [room("302", "partial"), "302：12 月已確認部分繳款，其餘 12/5 到期。"],
     [room("302", "partial", { rest: "400000", currency: "TWD" }), "302：12 月已確認部分繳款，還差 4,000 元，12/5 到期。"], [room("302", "partial", { today: true }), "302：12 月已確認部分繳款，其餘今日到期。"], [room("302", "open"), "302：12 月尚未確認繳款，12/5 到期。"], [room("302", "open", { today: true }), "302：12 月尚未確認繳款，今日到期。"],
     [room("302", "no_bill"), "302：12 月帳單尚未產生。"], [room("範例小屋 302", "vacant"), "範例小屋 302：12 月待出租。"]] as [OwnerRoom, string][]) { const got = told("paid", rooms(one)); assert.equal(words(got), text); assert.doesNotMatch(words(got), /未繳|未收到|逾期|\{/); assert.doesNotMatch(JSON.stringify(got), /uri/); }
   for (const odd of [room("302", "unclear"), room("302", "open", { day: undefined })]) { const got = told("paid", rooms(odd)); assert.equal(words(got), "302 的 12 月繳款狀況請登入查看。"); assert.match(JSON.stringify(got), /uri/); }
@@ -201,7 +201,7 @@ test("PLT-60 owners: how one room stands, never as something that is missing", (
 test("PLT-60 owners: several months are one short answer: how many are confirmed, and what isn't, each with its month", () => {
   const span = (over: Partial<Extract<Facts, { kind: "span" }>>): Facts => ({ kind: "span", month: "2026-01", until: "2026-12", paid: 12, spaces: 1, name: "302", n: 0, rooms: [], ...over }), at = (month: string, state: OwnerRoom["state"], more: Partial<OwnerRoom> = {}) => room("302", state, { month, ...more });
   for (const [over, text] of [[{}, "302：1 月到 12 月，12 個月已確認繳款。"], [{ paid: 10, blank: 2 }, "302：1 月到 12 月，10 個月已確認繳款。\n另有 2 個月目前沒有資料。"], [{ paid: 11, n: 1, rooms: [at("2026-08", "open", { day: "2026-08-05" })] }, "302：1 月到 12 月，11 個月已確認繳款。\n302：8 月尚未確認繳款，8/5 到期。"],
-    [{ paid: 10, n: 2, rooms: [at("2026-12", "reported", { day: "2026-12-26" }), at("2026-11", "reported", { day: "2026-12-26" })] }, "302：1 月到 12 月，10 個月已確認繳款。\n302：11 月、12 月待確認，已回報 12/26 繳款。"],
+    [{ paid: 10, n: 2, rooms: [at("2026-12", "reported", { day: "2026-12-26" }), at("2026-11", "reported", { day: "2026-12-26" })] }, "302：1 月到 12 月，10 個月已確認繳款。\n302：11 月、12 月已回報 12/26 繳款，待確認。"],
     [{ month: "2025-11", until: "2026-02", paid: 0, n: 1, rooms: [at("2025-11", "open", { day: "2026-01-05" })] }, "302：2025 年 11 月尚未確認繳款，2026/1/5 到期。"], [{ paid: 30, spaces: 3, blank: 4, n: 7, rooms: Array.from({ length: 5 }, (_, i) => at(`2026-0${i + 1}`, "open", { day: `2026-0${i + 1}-05` })) }, `範例小屋：1 月到 12 月，3 間合計 30 個月已確認繳款。\n${[1, 2, 3, 4, 5].map(n => `302：${n} 月尚未確認繳款，${n}/5 到期。`).join("\n")}\n另有 4 個月目前沒有資料。\n其餘 2 筆，請再次 @我，並指定月份。`],
     [{ until: "2026-03", paid: 3, empty: ["305", "309"] }, "302：1 月到 3 月，3 個月已確認繳款。\n305、309：1 月到 3 月目前沒有資料。"]] as [Parameters<typeof span>[0], string][]) { const got = told("paid", span(over)); assert.equal(words(got).replaceAll("\\n", "\n"), text); assert.doesNotMatch(JSON.stringify(got), /uri|未繳|逾期/); }
   // The owner's page has six months. What these words can't tell about an older one, it can't show either.
@@ -210,13 +210,13 @@ test("PLT-60 owners: several months are one short answer: how many are confirmed
 });
 test("PLT-60 owners: 「還有誰沒繳？」 is one sentence with at most five rooms by name, the rest as a number and the button", () => {
   const paid = (n: number) => Array.from({ length: n }, (_, i) => room(`1${i}`, "paid")), say = (...list: OwnerRoom[]) => { const got = told("paid", rooms(...list)); return [words(got), /uri/.test(JSON.stringify(got))]; };
-  assert.deepEqual(say(...paid(6), room("302", "reported"), room("305", "open")), ["範例小屋：12 月繳款狀況（有帳單的 8 間）：6 間已確認，1 間尚未確認（305，12/5 到期），1 間已回報待確認（302）。", false]);
-  assert.deepEqual(say(...paid(2)), ["範例小屋：12 月繳款狀況（有帳單的 2 間）：2 間已確認。", false]); assert.deepEqual(say(room("A", "vacant"), room("B", "no_bill")), ["範例小屋：12 月帳單尚未產生。", false]);
-  assert.deepEqual(say(room("201", "open"), room("202", "open", { day: "2026-12-10" }), room("203", "open"), room("A", "vacant")), ["範例小屋：12 月繳款狀況（有帳單的 3 間）：3 間尚未確認（201、203，12/5 到期；202，12/10 到期）。", false]);
-  assert.deepEqual(say(room("201", "partial", { rest: "400000", currency: "TWD" }), room("202", "open"), room("203", "partial")), ["範例小屋：12 月繳款狀況（有帳單的 3 間）：2 間已確認部分（201，還差 4,000 元，12/5 到期；203，12/5 到期），1 間尚未確認（202，12/5 到期）。", false]);
-  const many = Array.from({ length: 20 }, (_, i) => room(`${201 + i}`, i < 10 ? "open" : "reported")), [text, button] = say(...many); assert.equal(text, "範例小屋：12 月繳款狀況（有帳單的 20 間）：10 間尚未確認（201、202、203、204、205，12/5 到期），10 間已回報待確認。其餘請登入查看。"); assert.equal(button, true);
-  assert.deepEqual(say(room("201", "paid"), room("202", "unclear")), ["範例小屋：12 月繳款狀況（有帳單的 1 間）：1 間已確認。其餘請登入查看。", true]); assert.deepEqual(say(room("201", "unclear"), room("202", "unclear")), ["請登入查看各房的繳款狀況。", true], "nothing to count"); assert.deepEqual(say(room("201", "vacant"), room("202", "vacant")), ["請登入查看各房的繳款狀況。", true]);
-  assert.equal(say(room("201", "paid"), room("202", "reported", { billed: undefined }))[0], "範例小屋：12 月繳款狀況：1 間已確認，1 間已回報待確認（202）。", "a report without a bill isn't counted as one");
+  assert.deepEqual(say(...paid(6), room("302", "reported"), room("305", "open")), ["範例小屋 12 月繳款，有帳單的共 8 間：6 間已確認，1 間尚未確認（305，12/5 到期），1 間已回報待確認（302）。", false]);
+  assert.deepEqual(say(...paid(2)), ["範例小屋 12 月繳款，有帳單的共 2 間：2 間已確認。", false]); assert.deepEqual(say(room("A", "vacant"), room("B", "no_bill")), ["範例小屋：12 月帳單尚未產生。", false]);
+  assert.deepEqual(say(room("201", "open"), room("202", "open", { day: "2026-12-10" }), room("203", "open"), room("A", "vacant")), ["範例小屋 12 月繳款，有帳單的共 3 間：3 間尚未確認（201、203，12/5 到期；202，12/10 到期）。", false]);
+  assert.deepEqual(say(room("201", "partial", { rest: "400000", currency: "TWD" }), room("202", "open"), room("203", "partial")), ["範例小屋 12 月繳款，有帳單的共 3 間：2 間已確認部分（201，還差 4,000 元，12/5 到期；203，12/5 到期），1 間尚未確認（202，12/5 到期）。", false]);
+  const many = Array.from({ length: 20 }, (_, i) => room(`${201 + i}`, i < 10 ? "open" : "reported")), [text, button] = say(...many); assert.equal(text, "範例小屋 12 月繳款，有帳單的共 20 間：10 間尚未確認（201、202、203、204、205，12/5 到期），10 間已回報待確認。其餘請登入查看。"); assert.equal(button, true);
+  assert.deepEqual(say(room("201", "paid"), room("202", "unclear")), ["範例小屋 12 月繳款，有帳單的共 1 間：1 間已確認。其餘請登入查看。", true]); assert.deepEqual(say(room("201", "unclear"), room("202", "unclear")), ["請登入查看各房的繳款狀況。", true], "nothing to count"); assert.deepEqual(say(room("201", "vacant"), room("202", "vacant")), ["請登入查看各房的繳款狀況。", true]);
+  assert.equal(say(room("201", "paid"), room("202", "reported", { billed: undefined }))[0], "範例小屋 12 月繳款：1 間已確認，1 間已回報待確認（202）。", "a report without a bill isn't counted as one");
   assert.equal(told("paid", rooms(...many), { page: null }), null); assert.equal(words(told("paid", rooms(...many.slice(0, 6)), { named: ["範例小屋 302"] })).split("\n").length, 1, "six named ones are a list too");
 });
 test("PLT-60 owners: a repair in the words of the owner's page: its kind, its state and a day, never a title", () => {
@@ -235,8 +235,8 @@ test("PLT-60 owners: every answer says which homes or rooms it is about, and its
   const month = "2026-12", two = ["安和樓", "範例小屋"], asked = ["範例小屋 302"], at = (question: "report" | "paid" | "repair", facts: Facts, named: string[] | null = null) => words(told(question, facts, { named })).replaceAll("\\n", "\n");
   assert.equal(at("paid", { kind: "none", month }, asked), "範例小屋 302：12 月目前沒有資料。"); assert.equal(at("repair", { kind: "no_repair", month }, asked), "範例小屋 302：12 月查不到符合的報修。"); assert.match(at("repair", { kind: "no_repair", room: true }, asked), /^範例小屋 302：查不到/);
   assert.equal(at("report", { kind: "report", state: "not_yet", month, where: two }, asked), "安和樓、範例小屋：12 月月報尚未完成。", "a report is about all homes of its owner"); assert.equal(at("report", { kind: "running", month, where: Array.from({ length: 7 }, (_, n) => `範例${n}`) }), "範例0、範例1、範例2、範例3、範例4 等 7 處：12 月尚未結束，目前沒有月報。");
-  const list = (home: string) => [room(`${home} 302`, "open"), room(`${home} 305`, "paid")]; assert.equal(at("paid", rooms(...list("範例小屋"))), "範例小屋：12 月繳款狀況（有帳單的 2 間）：1 間已確認，1 間尚未確認（302，12/5 到期）。");
-  assert.equal(at("paid", { ...rooms(...list("範例小屋"), ...list("安和樓")), where: two }), "安和樓、範例小屋：12 月繳款狀況（有帳單的 4 間）：2 間已確認，2 間尚未確認（範例小屋 302、安和樓 302，12/5 到期）。");
+  const list = (home: string) => [room(`${home} 302`, "open"), room(`${home} 305`, "paid")]; assert.equal(at("paid", rooms(...list("範例小屋"))), "範例小屋 12 月繳款，有帳單的共 2 間：1 間已確認，1 間尚未確認（302，12/5 到期）。");
+  assert.equal(at("paid", { ...rooms(...list("範例小屋"), ...list("安和樓")), where: two }), "安和樓、範例小屋 12 月繳款，有帳單的共 4 間：2 間已確認，2 間尚未確認（範例小屋 302、安和樓 302，12/5 到期）。");
 });
 const place = (home: string, unitLabel: string, roomLabel: string | null = null): OwnerPlace => ({ home, name: home, unit: `${home}/${unitLabel}`, unitLabel, room: roomLabel, roomLabel });
 test("PLT-60 owners: names of homes and rooms become marks on our server, as people write them", () => {

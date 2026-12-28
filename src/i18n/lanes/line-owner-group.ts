@@ -22,15 +22,15 @@ export const ownerGroupCopy = {
   reportMonth: "請登入查看 {month} 月月報的進度。", reportAny: "請登入查看月報。", paid: "請登入查看各房的繳款狀況。", repair: "請登入查看報修進度和待核准的項目。",
   report: "查看月報", homes: "查看我的物件",
   // The answers themselves. Drafts (hub: owner-group-answers-design), for building and staging only. {month} = 「11 月」, {room} = 「範例小屋 302」, always with its home. Whatever names no room begins with its homes, {where}.
-  placed: "{where}：{text}", placesMore: "{names} 等 {n} 處",
+  placed: "{where}：{text}", placesMore: "{names} 等 {n} 處", roomsMore: "{names} 等 {n} 間",
   reportReady: "{month}月報已完成，{day} 提供。", /** What the report's own page leads with. */ reportSum: "應匯 {sum}。",
   reportNotYet: "{month}月報尚未完成。", reportRunning: "{month}尚未結束，目前沒有月報。",
-  roomPaid: "{room}：{month}已確認繳款，{day}。", roomReported: "{room}：{month}待確認，已回報 {day} 繳款。",
+  roomPaid: "{room}：{month}已確認繳款，{day}。", roomReported: "{room}：{month}已回報 {day} 繳款，待確認。",
   roomPartial: "{room}：{month}已確認部分繳款，其餘{due}。", roomPartialSum: "{room}：{month}已確認部分繳款，{rest}。", rest: "還差 {sum}，{due}",
   roomOpen: "{room}：{month}尚未確認繳款，{due}。", due: " {day} 到期", dueToday: "今日到期",
   roomNoBill: "{room}：{month}帳單尚未產生。", roomVacant: "{room}：{month}待出租。", roomUnclear: "{room} 的 {month}繳款狀況請登入查看。", roomUnclearOld: "{room} 的 {month}繳款狀況請聯絡管理公司。", roomNone: "{room}：{month}目前沒有資料。",
   spanRoom: "{room}：{span}，{n} 個月已確認繳款。", spanAll: "{span}，{rooms} 間合計 {n} 個月已確認繳款。", spanBlank: "另有 {n} 個月目前沒有資料。", spanMore: "其餘 {n} 筆，請再次 @我，並指定月份。",
-  all: "{month}繳款狀況（有帳單的 {n} 間）：", allMixed: "{month}繳款狀況：", allPaid: "{n} 間已確認", allPartial: "{n} 間已確認部分", allOpen: "{n} 間尚未確認", allReported: "{n} 間已回報待確認", allNoBill: "{month}帳單尚未產生。",
+  all: "{where} {month}繳款，有帳單的共 {n} 間：", allMixed: "{where} {month}繳款：", allPaid: "{n} 間已確認", allPartial: "{n} 間已確認部分", allOpen: "{n} 間尚未確認", allReported: "{n} 間已回報待確認", allNoBill: "{month}帳單尚未產生。",
   allMore: "其餘請登入查看。",
   // A repair: its kind and its state in the words of the owner's page, never its title.
   repairOpen: "{room} {what}：{state}，{day} 報修。", repairDone: "{room} {what}：{day} {state}。", repairsNone: "目前沒有進行中的報修。", repairsMore: "其餘 {n} 件請登入查看。",
