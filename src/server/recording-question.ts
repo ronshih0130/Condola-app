@@ -2,7 +2,7 @@ import type { Client } from "pg";
 import { dictionary, type Locale } from "../i18n";
 import { mgt226Copy } from "../i18n/lanes/brand-v3-mgt226";
 import { asService } from "./b109b-run-split";
-import { guardEffectiveSession, withEffectiveAuthority, withEffectiveReadAuthority } from "./b017-custom-role-governance";
+import { assertCustomAuthorityOn, guardEffectiveSession, withEffectiveAuthority, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { tx } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { formatDate, moneyLabel } from "./format";
@@ -44,6 +44,16 @@ export async function recordingQuestion(input: Session, body: unknown, locale: L
   if (!session || !typed) return null;
   const { entry, payments } = await tx(session.userId, client => withEffectiveReadAuthority(client, session, "pay.record", () => recordedOn(client, session, typed)),
     requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
+  return inWords(session, typed, entry, payments, locale);
+}
+/** The same question inside a transaction that saves, about the bills as they are there (MGT-245). */
+export async function questionOn(client: Client, session: Session, typed: TypedPayment, locale: Locale): Promise<RecordingQuestion | null> {
+  await assertCustomAuthorityOn(client, session, "pay.record");
+  const { entry, payments } = await recordedOn(client, session, typed);
+  return inWords(session, typed, entry, payments, locale);
+}
+type Recorded = Awaited<ReturnType<typeof recordedOn>>;
+function inWords(session: Session, typed: TypedPayment, entry: Recorded["entry"], payments: Recorded["payments"], locale: Locale): RecordingQuestion | null {
   if (!payments.length) return null;
   const c = mgt226Copy(locale), rows = paymentsToShow(payments);
   const money = (minor: string) => moneyLabel(minor, entry.currency, locale), date = (day: string) => formatDate(day, locale, session.calendar, dictionary(locale));

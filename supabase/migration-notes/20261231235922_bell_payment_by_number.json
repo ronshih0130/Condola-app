@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "Speed only (TEN-53-AC7): app.occupant_payment_result looks the entry up first and then the one payment by its number, so that an occupant's list no longer goes through the company's payments while the database's statistics are from the time of few payments. The same conditions and answers; signature, owner, grants and settings stay. The text is checked before and after. Function review required. No table, policy, right, flag or data change. Undo: scripts/rollback/20261231235922_bell_payment_by_number.sql"
+}

@@ -111,11 +111,19 @@ export type TenantHomeHeadline =
   | { kind: "total_due"; amountMinor: number }
   | { kind: "due"; month: string; amountMinor: number; dueOn: string }
   | { kind: "reported"; amountMinor: number }
-  | { kind: "paid"; month: string }
+  /** ahead: later than next month (MGT-245-AC11), so the sentence names the year. */
+  | { kind: "paid"; month: string; ahead?: true }
   | { kind: "overdue"; month: string; days: number }
   | { kind: "partial"; month: string; restMinor: number }
   /** Nothing to pay and nothing confirmed to celebrate: the bill's own state label shows, never a tick. */
   | { kind: "none"; state: BillState };
+
+/** MGT-245-AC11: rent paid several months ahead. `today` is the day of the reader's page. */
+export function withPaidAhead(headline: TenantHomeHeadline, today: string): TenantHomeHeadline {
+  if (headline.kind !== "paid" || !DATE.test(today)) return headline;
+  const at = (ym: string) => Number(ym.slice(0, 4)) * 12 + Number(ym.slice(5, 7));
+  return at(headline.month) > at(today) + 1 ? { ...headline, ahead: true } : headline;
+}
 
 /** Only beside a sentence about that one bill: nothing to add while a report waits, or when only a total is known. */
 export function lateBillNote(headline: TenantHomeHeadline, facts: TenantHomeFacts): number | undefined {

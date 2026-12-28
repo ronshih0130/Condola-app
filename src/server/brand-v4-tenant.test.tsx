@@ -131,7 +131,10 @@ test("pay: while a report waits, 「修改」 and 「撤回」 stand beside it, 
   assert.match(html, /href="\/t\/pay\?edit=p1"[^>]*>修改</);
   assert.match(html, /href="\/t\/pay\?withdraw=p1"[^>]*>撤回</);
   assert.equal(solids(html), 0);
-  assert.match(payHtml(sent({ account: { ...account, payee: "owner" } })), /等待屋主確認。.*直接匯給屋主/);
+  assert.match(payHtml(sent({ account: { ...account, payee: "owner" }, ownerConfirms: true })), /等待屋主確認。.*直接匯給屋主/);
+  // The owner's account, but staff confirm: the page names the company, and still says where the money goes.
+  const byStaff = payHtml(sent({ account: { ...account, payee: "owner" } }));
+  assert.match(byStaff, /等待示範物業確認。.*直接匯給屋主/); assert.doesNotMatch(byStaff, /屋主確認/);
   const rent = payHtml(sent({ detail: undefined }));
   assert.match(rent, /已回報 NT\$9,960，等示範物業確認。/);
   assert.doesNotMatch(rent, /tenant-pay-wait/, "the same thing is not said twice");

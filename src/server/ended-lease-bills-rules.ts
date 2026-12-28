@@ -2,7 +2,7 @@ import { unreportedRest } from "./b087-report-guard";
 
 /** TEN-64: what is open on one ended lease, for the people who signed it (main tenant, co-tenant). */
 export type EndedLeaseBill = { leaseId: string; place: string; company: string; currency: string; balanceMinor: number; pendingMinor: number;
-  /** The payment account is the owner's, so the owner confirms, as on the lease's own page. */ payee?: "owner" };
+  /** The payment account is the owner's and the owner confirms payments themselves, as on the lease's own page. */ confirmer?: "owner" };
 export type EndedLeaseBills = { state: "ready"; bills: EndedLeaseBill[]; hasEnded: boolean; /** Another ended lease couldn't be read. */ unreadable?: boolean } | { state: "unavailable" };
 
 /**

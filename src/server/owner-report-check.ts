@@ -1,14 +1,15 @@
 import type { Client } from "pg";
-import { assertCustomAuthorityOn, withEffectiveReadAuthority, guardEffectiveSession } from "./b017-custom-role-governance";
+import { assertCustomAuthorityOn, customAuthorityAllowsOn, withEffectiveReadAuthority, guardEffectiveSession } from "./b017-custom-role-governance";
 import { effectiveBrand } from "./b3-month-close";
 import { many, tx } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { STATEMENT_EXPENSE_SQL } from "./expenses";
 import { requireOrgScope } from "./org-guard";
 import { feeRuleInForceSql } from "./owner-fee-rules";
-import { correctionReceipts } from "./owner-net-ledger";
+import { correctionReceipts, isStatementWriter } from "./owner-net-ledger";
 import { ownerNetLedgerEnabled } from "./owner-net-ledger-flags";
 import { holdsClose, missingKey, toConfirm, unreadKey, type ReportProblem } from "./owner-report-problem";
+import { currentOwnerTransferStaff } from "./owner-transfer-period-lock";
 import { latePaymentOwnerSql, ownedInMonthSql } from "./payment-report-month";
 import { assertPerm, can } from "./perms";
 import type { Session } from "./types";
@@ -78,6 +79,7 @@ type Changed = { ownerId: string; owner: string; month: string; statementId: str
 const CHANGED = `SELECT r.owner_contact_id::text AS "ownerId", c.display_name AS owner, to_char(r.period_start,'YYYY-MM') AS month,
     r.statement_id::text AS "statementId", r.problem AS kind, r.currency, r.corrected, r.receipts
   FROM app.owner_report_changes($1, $2::date) r JOIN public.contacts c ON c.org_id=$1 AND c.id=r.owner_contact_id
+ WHERE ($3::uuid IS NULL OR r.owner_contact_id=$3)
  ORDER BY r.period_start, c.display_name, c.id`;
 
 /** Whether every payment the report counts still pays for the same things. */
@@ -101,6 +103,18 @@ async function unreadableReports(client: Client, orgId: string, changed: Changed
   return found;
 }
 
+/** A reversed payment on the same bill need not change what this report counts. */
+async function changedReportProblem(client: Client, orgId: string, item: Changed, corrections: boolean,
+  unreadable: Map<string, Unreadable>, by: "me" | "colleague"): Promise<ReportProblem | null> {
+  const { ownerId, owner, month, statementId } = item;
+  const found = { ownerId, owner, month, statementId, kind: item.kind === "recheck" ? "payment" as const : item.kind };
+  if (item.kind === "unreadable") return { ...found, by: unreadable.get(statementId)?.fixable ? by : "nobody" };
+  const receipts = corrections || item.receipts ? await correctionReceipts(client, orgId, statementId) : null;
+  if (item.receipts && receipts && sameReceipts(item.receipts, receipts)) return null;
+  const why = !corrections ? "off" : receipts ? null : "amounts";
+  return why ? { ...found, by: "nobody", why } : { ...found, by };
+}
+
 /**
  * Per owner the first thing to do, in the order of the months: putting an earlier report right changes what the later ones start from.
  * What nobody can put right never hides something that somebody can. `may` and the right to see reports are the caller's to check.
@@ -108,7 +122,7 @@ async function unreadableReports(client: Client, orgId: string, changed: Changed
 export async function ownerReportCheck(client: Client, orgId: string, month: string, may: { make: boolean; setFee: boolean }): Promise<ReportCheck> {
   const args = [orgId, `${month}-01`];
   const missing = await many<Missing>(client, MISSING(true), [...args, null]);
-  const changed = await many<Changed>(client, CHANGED, args);
+  const changed = await many<Changed>(client, CHANGED, [...args, null]);
   const corrections = await ownerNetLedgerEnabled(client, orgId);
   const unreadable = await unreadableReports(client, orgId, changed, corrections);
   // Nobody can make a report that starts from one nobody can read or correct (CoS 2026-12-23). It is no line of its own: the one about that
@@ -122,8 +136,8 @@ export async function ownerReportCheck(client: Client, orgId: string, month: str
     items.sort((a, b) => a.month < b.month ? -1 : a.month > b.month ? 1 : 0);
     let saidMixed = false;
     for (const item of items) {
-      const place = { ownerId: item.ownerId, owner: item.owner, month: item.month };
       if ("mixed" in item) {
+        const place = { ownerId: item.ownerId, owner: item.owner, month: item.month };
         if (item.mixed) {
           if (!saidMixed) problems.push({ ...place, kind: "mixed", by: "nobody", statementId: null });
           saidMixed = true;
@@ -140,19 +154,10 @@ export async function ownerReportCheck(client: Client, orgId: string, month: str
         // With the fee set it is only counted: 「{n} 份屋主報表尚未製作」.
         break;
       }
-      const found = { ...place, kind: item.kind === "recheck" ? "payment" as const : item.kind, statementId: item.statementId };
-      if (item.kind === "unreadable") {
-        const fixable = unreadable.get(item.statementId)?.fixable;
-        problems.push({ ...found, by: fixable ? by : "nobody" });
-        if (fixable) break;
-        continue;
-      }
-      const receipts = corrections || item.receipts ? await correctionReceipts(client, orgId, item.statementId) : null;
-      if (item.receipts && receipts && sameReceipts(item.receipts, receipts)) continue;
-      const why = !corrections ? "off" as const : receipts ? null : "amounts" as const;
-      if (why) { problems.push({ ...found, by: "nobody", why }); continue; }
-      problems.push({ ...found, by });
-      break;
+      const problem = await changedReportProblem(client, orgId, item, corrections, unreadable, by);
+      if (!problem) continue;
+      problems.push(problem);
+      if (holdsClose(problem)) break;
     }
   }
   return { missing: missing.filter(item => item.month === month && !item.mixed && !stuck(item)).length,
@@ -161,18 +166,20 @@ export async function ownerReportCheck(client: Client, orgId: string, month: str
 
 /** What comes before this month's report: an earlier month without one, or the report it starts from, which nobody can read now. */
 export type EarlierReport = { month: string; unreadable: { statementId: string; fixable: boolean } | null };
+type ChangedReportWarning = { month: string; currency: string; correctionId: string | null; why?: ReportProblem["why"] };
 
 /**
  * MGT-182-AC6: the first thing to do before this owner's report can be made, or null. The closing balance of the report before is what it starts
  * from. An earlier month whose report nobody can make (two currencies, or it starts from a report nobody can read) doesn't count, or the owner
  * would never get a report again.
  */
-async function earlierReportFirst(client: Client, session: Session, ownerId: string, month: string): Promise<EarlierReport | null> {
+async function earlierReportFirst(client: Client, session: Session, ownerId: string, month: string, preview = false): Promise<EarlierReport | ChangedReportWarning | null> {
   const missing = (await many<Missing>(client, MISSING(true), [session.orgId, `${month}-01`, ownerId])).filter(row => !row.mixed);
   // A role that may make reports and not see them can't ask which ones are unreadable: the calculation then refuses by itself.
   const changed = can(session, "stmt.view") && missing.some(row => row.previous)
-    ? (await many<Changed>(client, CHANGED, [session.orgId, `${month}-01`])).filter(row => row.ownerId === ownerId) : [];
-  const unreadable = await unreadableReports(client, session.orgId, changed, await ownerNetLedgerEnabled(client, session.orgId));
+    ? await many<Changed>(client, CHANGED, [session.orgId, `${month}-01`, ownerId]) : [];
+  const corrections = await ownerNetLedgerEnabled(client, session.orgId);
+  const unreadable = await unreadableReports(client, session.orgId, changed, corrections);
   for (const row of missing) {
     const before = unreadable.get(row.previous ?? "");
     // The first report of the owner that can be put right comes first; the ones after it start from it.
@@ -180,7 +187,23 @@ async function earlierReportFirst(client: Client, session: Session, ownerId: str
     if (first && (first.fixable || row.month === month)) return { month: first.month, unreadable: { statementId: first.statementId, fixable: first.fixable } };
     if (!first && row.month < month) return { month: row.month, unreadable: null };
   }
-  return null;
+  // MGT-182-AC11: only the preview warns. A changed report never prevents issue.
+  if (!preview) return null;
+  const pending = missing.find(row => row.month === month);
+  if (!pending?.previous) return null;
+  const by = isStatementWriter(session) ? "me" : "colleague";
+  // As in 月結: what nobody can put right never hides a later report that somebody can.
+  let blocked: ChangedReportWarning | null = null;
+  for (const item of changed) {
+    if (item.month >= month || item.currency !== pending.currency || item.kind === "unreadable") continue;
+    const problem = await changedReportProblem(client, session.orgId, item, corrections, unreadable, by);
+    if (!problem) continue;
+    if (problem.by === "nobody") { blocked ??= { month: item.month, currency: item.currency, correctionId: null, why: problem.why }; continue; }
+    const may = problem.by === "me" && await customAuthorityAllowsOn(client, session, "stmt.generate")
+      && await currentOwnerTransferStaff(client, session);
+    return { month: item.month, currency: item.currency, correctionId: may ? item.statementId : null };
+  }
+  return blocked;
 }
 
 /** For making a report, in its transaction. */
@@ -189,12 +212,12 @@ export async function earlierReportForIssue(client: Client, session: Session, ow
   return earlierReportFirst(client, session, ownerId, month);
 }
 
-/** The same answer for the preview page. A failed read says nothing there: generateStatement asks again and refuses by itself. */
-export async function previewEarlierReport(session: Session, ownerId: string, month: string): Promise<EarlierReport | null> {
+/** The preview also warns about changed reports. A failed read leaves the notes out. */
+export async function previewEarlierReport(session: Session, ownerId: string, month: string) {
   const s = await guardEffectiveSession(session, "stmt.view");
   assertPerm(s, "stmt.view");
   return tx(s.userId, client => withEffectiveReadAuthority(client, s, "stmt.view", async () =>
-    await effectiveBrand(client, s.orgId) && await statementCheckOn(client, s.orgId) ? earlierReportFirst(client, s, ownerId, month) : null),
+    await effectiveBrand(client, s.orgId) && await statementCheckOn(client, s.orgId) ? earlierReportFirst(client, s, ownerId, month, true) : null),
   requireOrgScope(s), { isolation: "repeatable read", readOnly: true })
     .catch(error => { logServerError("earlier_report_missing", error); return null; });
 }
@@ -218,7 +241,7 @@ export async function blockedReports(session: Session, month: string): Promise<B
   assertPerm(s, "stmt.view");
   return tx(s.userId, client => withEffectiveReadAuthority(client, s, "stmt.view", async () => {
     if (!await effectiveBrand(client, s.orgId) || !await statementCheckOn(client, s.orgId)) return [];
-    const args = [s.orgId, `${month}-01`], changed = await many<Changed>(client, CHANGED, args);
+    const args = [s.orgId, `${month}-01`], changed = await many<Changed>(client, CHANGED, [...args, null]);
     const unreadable = await unreadableReports(client, s.orgId, changed, await ownerNetLedgerEnabled(client, s.orgId));
     if (![...unreadable.values()].some(report => !report.fixable)) return [];
     return (await many<Missing>(client, MISSING(true), [...args, null])).flatMap(({ ownerId, currency, previous, month: due, mixed }) => {

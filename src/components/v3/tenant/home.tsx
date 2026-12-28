@@ -3,6 +3,7 @@ import Link from "@/components/link";
 import type { Locale } from "../../../i18n";
 import { brandV3TenantPayCopy } from "../../../i18n/lanes/brand-v3-tenant-pay";
 import { signedHomeCopy3, signerCopy3, type SignedWait3 } from "../../../i18n/lanes/brand-v3-signer";
+import { paidThrough } from "../../../i18n/lanes/brand-v3-prepaid-rent";
 import { brandV3TenantHomeCopy } from "../../../i18n/lanes/brand-v3-tenant-home";
 import { brandV3TenantVisitCopy, fill } from "../../../i18n/lanes/brand-v3-tenant-visit";
 import { brandV4TenantCopy } from "../../../i18n/lanes/brand-v4-tenant";
@@ -58,7 +59,7 @@ export function tenantHomeSentence(headline: TenantHomeHeadline, currency: strin
     case "due": return (name.trim() ? copy.due : copy.dueNoName).replace("{name}", name.trim()).replace("{month}", copy.month(headline.month))
       .replace("{amount}", money(headline.amountMinor)).replace("{date}", copy.date(headline.dueOn));
     case "reported": return copy.reported.replace("{amount}", money(headline.amountMinor)).replace("{company}", company);
-    case "paid": return copy.paid.replace("{month}", copy.month(headline.month));
+    case "paid": return headline.ahead ? paidThrough(locale, headline.month) : copy.paid.replace("{month}", copy.month(headline.month));
     case "overdue": return copy.overdue.replace("{month}", copy.month(headline.month)).replace("{days}", copy.days(headline.days));
     case "partial": return copy.partial.replace("{month}", copy.month(headline.month)).replace("{amount}", money(headline.restMinor));
     case "none": {

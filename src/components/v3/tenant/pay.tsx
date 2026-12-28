@@ -67,10 +67,10 @@ export function singleOwnPending(view: Ready): OwnPendingReport | null {
 }
 
 function waitingParty(view: Ready, locale: Locale, company: string) {
-  return view.account?.kind === "account" && view.account.payee === "owner" ? brandV3TenantPayCopy(locale).payeeOwner : company;
+  return view.ownerConfirms ? brandV3TenantPayCopy(locale).payeeOwner : company;
 }
 
-/** TEN-51-AC5 / TEN-53-AC4: the clock line follows the current payee. */
+/** TEN-51-AC5 / TEN-53-AC4: the clock line names who confirms. */
 export function TenantPayWaiting({ view, locale, company, openFirst }: { view: Ready; locale: Locale; company: string; openFirst?: string }) {
   const w = view.pay.waiting;
   if (!w) return null;
