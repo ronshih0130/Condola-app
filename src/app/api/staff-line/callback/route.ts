@@ -1,4 +1,4 @@
-import { cookieFrom, cookieName, STAFF_LINE_COOKIE } from "@/lib/cookie-names";
+import { cookieFrom, cookieName, STAFF_LINK_COOKIE } from "@/lib/cookie-names";
 import { requireCurrentConsent, resolveEntryLocation } from "@/server/consent-gate";
 import { logServerError } from "@/server/errors";
 import { finishStaffLine, type StaffLineResult } from "@/server/line/staff-connect";
@@ -19,7 +19,7 @@ export async function GET(request: Request): Promise<Response> {
   const terms = await requireCurrentConsent(session, "api");
   if (terms) return leave(await resolveEntryLocation(page("failed"), session));
   const query = new URL(request.url).searchParams;
-  return leave(page(await finishStaffLine(session, { state: query.get("state"), code: query.get("code"), keep: cookieFrom(request, STAFF_LINE_COOKIE) })
+  return leave(page(await finishStaffLine(session, { state: query.get("state"), code: query.get("code"), keep: cookieFrom(request, STAFF_LINK_COOKIE) })
     .catch(error => { logServerError("staff-line-callback", error); return "failed" as const; })));
 }
 
@@ -27,6 +27,6 @@ export async function GET(request: Request): Promise<Response> {
 const page = (result: StaffLineResult) => result === "ok" ? "/m/account?line=ok" : `/m/account?panel=line&line=${result}`;
 function leave(to: string): Response {
   const response = new NextResponse(null, { status: 303, headers: { Location: to, "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer" } });
-  response.cookies.set(cookieName(STAFF_LINE_COOKIE), "", { httpOnly: true, secure: true, sameSite: "lax", path: "/api/staff-line", maxAge: 0 });
+  response.cookies.set(cookieName(STAFF_LINK_COOKIE), "", { httpOnly: true, secure: true, sameSite: "lax", path: "/api/staff-line", maxAge: 0 });
   return response;
 }
