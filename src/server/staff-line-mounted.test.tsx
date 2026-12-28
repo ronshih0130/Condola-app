@@ -8,12 +8,12 @@ import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mount
 /** PLT-82-AC18 in a browser: 「LINE 群組」 on 我的帳號 and its panel, with stand-ins for the two actions. STAFF_LINE_PICTURES=<folder> keeps a picture of every state. */
 const pictures = process.env.STAFF_LINE_PICTURES, c = staffLineCopy["zh-TW"];
 const source = `
-  import React, { useState } from "react"; import { createRoot } from "react-dom/client"; import { makeT } from "./src/i18n"; import { AccountLayoutV4, StaffLinePanelV4, StaffLineSectionV4 } from "./src/components/v4/account";
+  import React, { useState } from "react"; import { createRoot } from "react-dom/client"; import { makeT } from "./src/i18n"; import { AccountLayoutV4, StaffLineNoticeV4, StaffLinePanelV4, StaffLineSectionV4 } from "./src/components/v4/account";
   window.calls = []; const act = what => async () => { window.calls.push(what); };
   function App() { const [view, set] = useState({ locale: "zh-TW", line: { may: true, open: true, connected: null, several: false } }); window.show = next => set(old => ({ panel: undefined, said: undefined, locale: old.locale, line: old.line, ...next }));
     const { locale, line, panel, said } = view, t = makeT(locale);
     return <AccountLayoutV4 {...{ locale, t, name: "範例經理", email: "manager@example.invalid", phone: "09xx-•••-123", line: null, mfaOn: false, deviceCount: 2, nameEdit: <p />, basicsNote: null, password: <p />, mfa: <p />, devices: <p />, footer: true, panel: null, mfaTitle: "", codesTitle: "", codes: null, notice: null }}
-      staffLine={{ section: <StaffLineSectionV4 locale={locale} line={line} />, panel: <StaffLinePanelV4 key={panel + said + !!line.connected} {...{ locale, line, panel, said }} connect={act("connect")} disconnect={act("disconnect")} /> }} />; }
+      staffLine={{ notice: <StaffLineNoticeV4 {...{ locale, line, said }} />, section: <StaffLineSectionV4 locale={locale} line={line} />, panel: <StaffLinePanelV4 key={panel + said + !!line.connected} {...{ locale, line, panel, said }} connect={act("connect")} disconnect={act("disconnect")} /> }} />; }
   createRoot(document.getElementById("root")).render(<App />);
 `;
 
@@ -39,8 +39,8 @@ test("PLT-82-AC18 我的帳號 › LINE 群組: every state of the panel, on a p
   await show("02-link", { panel: "line" }, [c.title, c.direct, c.limits, c.kept]); await page.getByTestId("staff-line-connect").click(); await page.waitForFunction("window.calls.length === 1"); assert.deepEqual(await page.evaluate("window.calls"), ["connect"]);
   await page.getByRole("link", { name: c.cancel, exact: true }).click(); assert.equal(await page.evaluate("window.address"), "/m/account");
   await show("03-several", { panel: "line", line: { ...none, several: true } }, [c.several]); await show("04-not-linked", { panel: "line", said: "failed", line: none }, [c.failed]); await show("05-taken", { panel: "line", said: "taken" }, [c.taken]); await show("06-off", { panel: "line", said: "off" }, [c.off]);
-  await show("07-linked", { panel: "line", said: "ok", line: on }, [c.linked, "已連結，2026/12/27", c.again]); await page.getByTestId("staff-line-end").click(); assert.equal(await page.evaluate("window.address"), "/m/account?panel=line-end");
-  await show("08-role", { panel: "line", line: { ...on, may: false, open: false } }, [c.role]); await show("09-ask", { panel: "line-end", line: on }, [c.ask, c.askWhy, c.keep]); await page.getByTestId("staff-line-end-yes").click(); await page.waitForFunction("window.calls.length === 2"); assert.deepEqual(await page.evaluate("window.calls"), ["connect", "disconnect"]);
-  await show("10-ended", { panel: "line", said: "ended", line: none }, [c.unlinked, c.none]); const en = staffLineCopy.en; await show("11-en-link", { locale: "en", panel: "line" }, [en.title, en.limits]); await show("12-en-ask", { panel: "line-end", line: on }, [en.ask, en.askWhy]); await show("13-en-page", { line: on }, [en.section, en.on]);
+  await show("07-linked", { said: "ok", line: on }, [c.linked, c.on]); await show("08-panel", { panel: "line" }, ["已連結，2026/12/27", c.again]); await page.getByTestId("staff-line-end").click(); assert.equal(await page.evaluate("window.address"), "/m/account?panel=line-end");
+  await show("09-role", { panel: "line", line: { ...on, may: false, open: false } }, [c.role]); await show("10-ask", { panel: "line-end", line: on }, [c.ask, c.askWhy, c.keep]); await page.getByTestId("staff-line-end-yes").click(); await page.waitForFunction("window.calls.length === 2"); assert.deepEqual(await page.evaluate("window.calls"), ["connect", "disconnect"]);
+  await show("11-ended", { said: "ended", line: none }, [c.unlinked, c.none]); const en = staffLineCopy.en; await show("12-en-link", { locale: "en", panel: "line" }, [en.title, en.limits]); await show("13-en-ask", { panel: "line-end", line: on }, [en.ask, en.askWhy]); await show("14-en-page", { line: on }, [en.section, en.on]);
   assert.deepEqual(broken, []);
 });

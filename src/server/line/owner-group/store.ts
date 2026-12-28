@@ -8,7 +8,8 @@ export const OWNER_GROUP_NOTICE_VERSION = "owner-group-notice-3";
 export const OWNER_GROUP_POLICIES: readonly string[] = [];
 
 /** What may be done with this event. look = the button waits (`name` = LINE's name for the group is missing, `tap` = our own sentence in the button starts it, `text` = a tenants' code may be posted here, so the text goes on to it), tell = the notice is due, read = this person's words may be read, unread = they may not, but whoever calls the helper by @ gets the one fixed reply. */
-export type OwnerGroupStep = { do: "silent" } | { do: "unread" } | { do: "look"; name?: boolean; tap?: boolean; text?: boolean } | { do: "tell"; round: number } | { do: "read"; groupId: string };
+/** unknown = nobody has set this group up, neither for owners nor for tenants. */
+export type OwnerGroupStep = { do: "silent"; unknown?: boolean } | { do: "unread" } | { do: "look"; name?: boolean; tap?: boolean; text?: boolean } | { do: "tell"; round: number } | { do: "read"; groupId: string };
 /** Everywhere null = this is not a group of owners; hashes only, never LINE's own numbers. */
 export interface OwnerGroupStore {
   /** The account was added. True = show the button with this token. `at` = LINE's time. */

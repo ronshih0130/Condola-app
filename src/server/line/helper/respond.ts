@@ -18,7 +18,8 @@ import { helperStore, type HelperStore } from "./store";
 export const FORGET_WAITS_MS = [0, 500, 2000, 5000];
 export type HelperChannel = { channelId: string; providerId: string; identityPepper: string; destination: string };
 /** What to reply with. `still` is asked right before it is sent: anything but true sends nothing. `accepted` runs only after LINE took that reply. */
-export type HelperAnswer = { messages: readonly LineReplyMessage[]; still?: () => Promise<boolean>; accepted?: () => Promise<void> };
+/** unread = we couldn't ask whose group this is, so nobody looks at the words. */
+export type HelperAnswer = { unread?: true; messages: readonly LineReplyMessage[]; still?: () => Promise<boolean>; accepted?: () => Promise<void> };
 /** It has no way to send anything: the webhook owns the one reply. */
 export type HelperResponder = {
   /** `readBy` = until when words may still be read, shared by all events of one delivery. */
@@ -65,6 +66,9 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
     const at: Where = { channelId: channel.channelId, pepper: channel.identityPepper, group, person, readBy, onAccepted };
     const people = event.kind === "joined" || event.kind === "parted" ? event.people.map(one => providerUserHash(channel.providerId, one, channel.identityPepper)) : [];
     const owned = await owners(event, { channelId: channel.channelId, group, person, pepper: channel.identityPepper, readBy }, fresh);
+    // LINE tells it once: the draft from the old words goes, and an outsider pauses the group. Neither needs the words.
+    if (owned?.unread && event.kind === "edit") await forget(event.messageId, true, at);
+    if (owned?.unread && event.kind === "message" && person) await seen(channel, group, person, event.at);
     if (owned) { if (owned.accepted) onAccepted(owned.accepted); if (owned.still) onStill(owned.still); return owned.messages; }
     if (!open && (event.kind === "joined" || event.kind === "parted")) return [];
     if (event.kind === "leave") { await store.left(channel.channelId, group, event.at); return []; }

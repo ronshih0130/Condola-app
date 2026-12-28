@@ -9,7 +9,7 @@ import { NextResponse } from "next/server";
 export const dynamic = "force-dynamic";
 
 /**
- * LINE sends an admin or manager back here after 「綁定 LINE」. It always leads on to 我的帳號, which says how it went. LINE may open another browser than
+ * LINE sends an admin or manager back here after 「連結 LINE」. It always leads on to 我的帳號, which says how it went. LINE may open another browser than
  * the one the person came from: there nobody is signed in, or the browser doesn't have its half of the proof, and nothing is saved.
  */
 export async function GET(request: Request): Promise<Response> {
@@ -23,7 +23,8 @@ export async function GET(request: Request): Promise<Response> {
     .catch(error => { logServerError("staff-line-callback", error); return "failed" as const; })));
 }
 
-const page = (result: StaffLineResult) => `/m/account?panel=line&line=${result}`;
+/** Linked: the page says so. Anything else: the panel is open again. */
+const page = (result: StaffLineResult) => result === "ok" ? "/m/account?line=ok" : `/m/account?panel=line&line=${result}`;
 function leave(to: string): Response {
   const response = new NextResponse(null, { status: 303, headers: { Location: to, "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer" } });
   response.cookies.set(cookieName(STAFF_LINE_COOKIE), "", { httpOnly: true, secure: true, sameSite: "lax", path: "/api/staff-line", maxAge: 0 });

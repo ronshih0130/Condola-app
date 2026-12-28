@@ -39,9 +39,10 @@ ALTER TABLE app.staff_line_accounts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app.staff_line_flows ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON app.staff_line_accounts, app.staff_line_flows FROM PUBLIC,anon,authenticated,service_role;
 
--- tappable = the card in this group carried the button that posts our sentence, and the words that say it is looked for. Never for an older card.
+-- tap_token = the card with this token_hash carried the button that posts our sentence, and the words that say it is looked for. Never an older card, nor the
+-- next one that an older app sends.
 -- shown_at = when somebody we didn't recognise was last shown the way to our page.
-ALTER TABLE app.owner_group_invites ADD COLUMN tappable boolean NOT NULL DEFAULT false, ADD COLUMN shown_at timestamptz;
+ALTER TABLE app.owner_group_invites ADD COLUMN tap_token text, ADD COLUMN shown_at timestamptz;
 
 -- The one switch of this file. Anything missing or odd is off.
 CREATE FUNCTION app.staff_line_on() RETURNS boolean
@@ -173,7 +174,7 @@ $$;
 -- Which button does the card get that goes to this group now? Written down before the card is sent, and each time the account is added.
 CREATE FUNCTION app.owner_group_tappable(p_token_hash text) RETURNS boolean
 LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
- UPDATE app.owner_group_invites i SET tappable=app.staff_line_on(),shown_at=NULL WHERE i.token_hash=p_token_hash RETURNING i.tappable
+ UPDATE app.owner_group_invites i SET tap_token=CASE WHEN app.staff_line_on() THEN i.token_hash END,shown_at=NULL WHERE i.token_hash=p_token_hash RETURNING i.tap_token IS NOT NULL
 $$;
 
 -- Somebody tapped the button in a group that waits: our own sentence stands there in their name. NULL = nothing waits here for a tap.
@@ -185,7 +186,7 @@ DECLARE i app.owner_group_invites; v_orgs uuid[]:='{}'; v_users uuid[]; v_id uui
 BEGIN
  PERFORM app.owner_group_lock(p_group_hash);
  SELECT x.* INTO i FROM app.owner_group_invites x WHERE x.line_channel_id=p_channel AND x.group_hash=p_group_hash AND x.expires_at>clock_timestamp() AND x.joined_at<=p_at FOR UPDATE;
- IF i.token_hash IS NULL OR i.tappable IS NOT TRUE OR app.staff_line_on() IS NOT TRUE OR app.owner_group_startable(p_channel) IS NOT TRUE THEN RETURN NULL; END IF;
+ IF i.token_hash IS NULL OR i.tap_token IS DISTINCT FROM i.token_hash OR app.staff_line_on() IS NOT TRUE OR app.owner_group_startable(p_channel) IS NOT TRUE THEN RETURN NULL; END IF;
  SELECT array_agg(DISTINCT s.user_id) INTO v_users FROM app.staff_line_accounts s
   WHERE s.identity_hash=p_identity_hash AND app.staff_line_may(s.org_id,s.user_id) AND app.staff_line_channel(s.org_id)=p_channel;
  -- All companies of the person count, also one where they haven't connected: the group may be meant for that one.
@@ -203,7 +204,8 @@ BEGIN
 END $$;
 
 -- As before for a group in use. For any other group the answer now also says whether its words may be looked at at all. NULL = go on as if there were no
--- owners' groups: it is a tenants' group, or a code for one waits and may be posted here. silent = nobody has set this group up: no text is looked at.
+-- owners' groups: it is a tenants' group, or a code for one waits and may be posted here. silent and unknown = nobody has set this group up: no text is looked at, and
+-- the server's log says only that.
 -- look = a button waits here: name = LINE's name for the group is missing, tap = our own sentence starts it, text = a tenants' code waits.
 CREATE OR REPLACE FUNCTION app.owner_group_heard(p_channel uuid,p_group_hash text,p_identity_hash text,p_at timestamptz,p_version text,p_policies text[]) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
@@ -214,8 +216,8 @@ BEGIN
   v_code:=EXISTS (SELECT 1 FROM app.helper_group_setups s WHERE s.line_channel_id=p_channel AND s.used_at IS NULL AND s.ended_at IS NULL AND s.expires_at>clock_timestamp());
   SELECT x.* INTO i FROM app.owner_group_invites x WHERE x.line_channel_id=p_channel AND x.group_hash=p_group_hash AND x.expires_at>clock_timestamp();
   IF i.token_hash IS NOT NULL AND app.owner_group_startable(p_channel) THEN
-   RETURN jsonb_build_object('do','look','name',i.shown_name IS NULL,'tap',i.tappable AND app.staff_line_on(),'text',v_code); END IF;
-  RETURN CASE WHEN v_code OR EXISTS (SELECT 1 FROM app.helper_group_setups s WHERE s.line_channel_id=p_channel AND s.group_hash=p_group_hash AND s.ended_at IS NULL) THEN NULL ELSE '{"do":"silent"}'::jsonb END;
+   RETURN jsonb_build_object('do','look','name',i.shown_name IS NULL,'tap',i.tap_token IS NOT DISTINCT FROM i.token_hash AND app.staff_line_on(),'text',v_code); END IF;
+  RETURN CASE WHEN v_code OR EXISTS (SELECT 1 FROM app.helper_group_setups s WHERE s.line_channel_id=p_channel AND s.group_hash=p_group_hash AND s.ended_at IS NULL) THEN NULL ELSE '{"do":"silent","unknown":true}'::jsonb END;
  END IF;
  IF app.owner_group_silent(g.id) IS NOT NULL THEN RETURN '{"do":"silent"}'; END IF;
  -- The message that brings the notice isn't read either.

@@ -33,7 +33,7 @@ test("PLT-60 back from LINE: always on to the account page, with nothing of the 
   });
   const go = () => GET(new Request("https://local.invalid/api/staff-line/callback?state=made-up-state&code=made-up-code", { headers: { cookie: "condola_staff_line=made-up-half; other=1" } }));
   for (const said of ["ok", "taken", "off", "failed"]) {
-    result = said; const answer = await go(); assert.deepEqual([answer.status, answer.headers.get("location"), answer.headers.get("cache-control"), answer.headers.get("referrer-policy")], [303, page(said), "private, no-store", "no-referrer"]);
+    result = said; const answer = await go(); assert.deepEqual([answer.status, answer.headers.get("location"), answer.headers.get("cache-control"), answer.headers.get("referrer-policy")], [303, said === "ok" ? "/m/account?line=ok" : page(said), "private, no-store", "no-referrer"]);
     assert.match(answer.headers.get("set-cookie")!, /condola_staff_line=;(?=.*Max-Age=0)(?=.*Path=\/api\/staff-line)(?=.*HttpOnly)(?=.*Secure)/i);
   }
   assert.deepEqual(asked[0], { state: "made-up-state", code: "made-up-code", keep: "made-up-half" });
@@ -50,12 +50,12 @@ test("PLT-60 the two buttons: to LINE with a cookie only this path gets, and the
   });
   assert.equal(await sentTo(connect), "https://access.line.me/made-up"); assert.deepEqual(jar, [["condola_staff_line", "half", { httpOnly: true, secure: true, sameSite: "lax", path: "/api/staff-line", maxAge: 600 }]]);
   begun = null; assert.equal(await sentTo(connect), page("off")); begun = new Error("no database"); assert.equal(await sentTo(connect), page("failed")); assert.equal(jar.length, 1);
-  assert.equal(await sentTo(end), page("ended")); assert.deepEqual(sql, [["SELECT app.staff_line_end($1)", ["o"]]]);
-  ends = [new Error("lost")]; assert.equal(await sentTo(end), page("ended"), "asked again"); ends = [new Error("lost"), new Error("lost")]; assert.equal(await sentTo(end), page("failed", "line-end"));
+  assert.equal(await sentTo(end), "/m/account?line=ended"); assert.deepEqual(sql, [["SELECT app.staff_line_end($1)", ["o"]]]);
+  ends = [new Error("lost")]; assert.equal(await sentTo(end), "/m/account?line=ended", "asked again"); ends = [new Error("lost"), new Error("lost")]; assert.equal(await sentTo(end), page("failed", "line-end"));
   sql.length = 0; for (const other of [{ ...session, kind: "owner" }, { ...session, environment: "sandbox" }]) { session = other; assert.equal(await sentTo(end), page("failed", "line-end")); } assert.deepEqual(sql, []);
 });
 test("PLT-82-AC18 the panel: the state comes from the database, whatever the address says", () => {
-  const { StaffLineSectionV4: Section, StaffLinePanelV4: Panel } = load<typeof import("../components/v4/staff-line")>("src/components/v4/staff-line.tsx", {
+  const { StaffLineSectionV4: Section, StaffLinePanelV4: Panel, StaffLineNoticeV4: Notice } = load<typeof import("../components/v4/staff-line")>("src/components/v4/staff-line.tsx", {
     "@/components/link": { __esModule: true, default: ({ href, children }: { href: string; children: ReactNode }) => <a href={href}>{children}</a> },
     "./sheet": { SheetV4: ({ title, children }: { title: string; children: ReactNode }) => <dialog aria-label={title}>{children}</dialog> } });
   const c = staffLineCopy["zh-TW"], none: StaffLine = { may: true, open: true, connected: null, several: false }, on: StaffLine = { ...none, connected: "2026-12-27T17:00:00+00:00" };
@@ -65,11 +65,13 @@ test("PLT-82-AC18 the panel: the state comes from the database, whatever the add
   for (const panel of [undefined, "name", "x"]) assert.equal(draw(on, panel), "");
   has(draw(none, "line"), [c.title, c.direct, c.limits, c.kept, "staff-line-connect", c.cancel], [c.several, 'role="alert"', 'role="status"']); has(draw({ ...none, several: true }, "line"), [c.several, c.limits], [c.direct]);
   for (const [said, words] of [["failed", c.failed], ["off", c.off], ["taken", c.taken]] as const) has(draw(none, "line", said), ['role="alert"', words, "staff-line-connect"], [], said);
-  has(draw(none, "line", "ended"), [c.unlinked], []); has(draw(none, "line", "ok"), [], [c.linked], "an address alone claims nothing");
-  has(draw(on, "line", "ok"), [c.linked, "已連結，2026/12/28", c.again, c.end], ["staff-line-connect", c.role, c.several]); for (const said of ["failed", "off", "ended", "x", undefined]) has(draw(on, "line", said), [], ["role="], said);
+  const told = (line: StaffLine, said?: string) => renderToStaticMarkup(<Notice locale="zh-TW" line={line} said={said} />); has(told(on, "ok"), ['role="status"', c.linked], []); has(told(none, "ended"), [c.unlinked], []);
+  for (const [line, said] of [[none, "ok"], [on, "ended"], [on, "failed"], [none, "x"], [none, undefined]] as const) assert.equal(told(line, said), "", "an address alone claims nothing");
+  has(draw(on, "line"), ["已連結，2026/12/28", c.again, c.end], ["staff-line-connect", c.role, c.several]); for (const said of ["ok", "failed", "off", "ended", "x", undefined]) has(draw(on, "line", said), [], ["role="], said);
   has(draw({ ...on, several: true }, "line"), [c.several], [c.again]); has(draw({ ...on, may: false, open: false }, "line"), [c.role, c.end], [c.again]); has(draw({ ...on, open: false }, "line"), [c.end], [c.again, c.role, c.several], "a switch is off");
   has(draw(on, "line-end"), [c.ask, c.askWhy, c.keep, "staff-line-end-yes"], ['role="alert"']); has(draw(on, "line-end", "failed"), [c.endFailed], []); has(draw(none, "line-end"), [], ["staff-line-end-yes"], "nothing to end");
-  has(draw({ ...none, open: false }, "line"), [c.off], ["staff-line-connect"]);
+  const gone = { ...none, may: false, open: false }; assert.deepEqual([row(gone), draw(gone, "line"), draw(gone, "line-end")], ["", "", ""], "no row for them"); assert.ok(told(gone, "ended").includes(c.unlinked), "what they just did is said");
+  for (const said of ["off", "failed"]) has(draw(gone, "line", said), [c.off], ["staff-line-connect", c.failed], said);
 });
 test("PLT-82-AC18 the sentences: both languages complete, and the button's name is the one in the group", () => {
   const { "zh-TW": zh, en } = staffLineCopy; assert.deepEqual(Object.keys(zh), Object.keys(en)); assert.doesNotMatch(JSON.stringify(staffLineCopy), /119|您|輪到|還沒|綁定/);

@@ -29,14 +29,13 @@ const PROOF = /^[\w-]{43}$/;
 const random = () => randomBytes(32).toString("base64url");
 const callbackOf = (env: LineEnv) => { const origin = siteOrigin(env); return origin && readLineConfig(env).platformEnabled ? origin + STAFF_LINE_CALLBACK : null; };
 
-/** Null = there is no row: another kind of person, the 3.0 page, or neither connected nor possible. A failed read leaves it out, too.
+/** Null = another kind of person, the 3.0 page, or a failed read. Neither open nor connected = there is no row.
  * Nobody is refused here, also not with a custom role: it stands on everybody's own page, and the database says what this person may do now. */
 export async function staffLine(session: Session, env: LineEnv = process.env): Promise<StaffLine | null> {
   if (session.kind !== "staff" || session.environment !== "live" || !await pageBrandV4(session.orgId)) return null;
   const said = await tx(session.userId, async client => (await client.query<{ said: StaffLine }>("SELECT app.staff_line_status($1) AS said", [session.orgId])).rows[0].said, session, { readOnly: true }).catch(() => null);
   if (!said) return null;
-  const line = { ...said, open: said.open && mayOwnerGroups(session) && callbackOf(env) !== null };
-  return line.open || line.connected ? line : null;
+  return { ...said, open: said.open && mayOwnerGroups(session) && callbackOf(env) !== null };
 }
 
 /** LINE's sign-in page for this person, and what only this browser may know (`keep`). Null = not available. */

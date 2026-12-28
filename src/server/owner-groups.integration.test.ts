@@ -219,7 +219,7 @@ test("PLT-60 owners: a switch that goes off, a removed account, and the daily cl
   await off("UPDATE platform_settings SET value=value||'{\"enabled\":false}' WHERE key='owner_group'", "UPDATE platform_settings SET value=value||'{\"enabled\":true}' WHERE key='owner_group'", "off");
   await off("UPDATE platform_settings SET value=value||'{\"allowed_org_ids\":[]}' WHERE key='owner_group'", `UPDATE platform_settings SET value=value||'{"allowed_org_ids":["${ORG_ID}","${ORG2_ID}"]}' WHERE key='owner_group'`, "off");
   await off(`UPDATE organizations SET feature_flags=feature_flags||'{"owner_group":"true"}' WHERE id='${ORG_ID}'`, `UPDATE organizations SET feature_flags=feature_flags||'{"owner_group":true}' WHERE id='${ORG_ID}'`, "off");
-  await send(event("leave", g.where)); assert.deepEqual(await heard(g.where, a.line), { do: "silent" }, "nobody's group any more"); assert.equal(await toLeave(g.where), true);
+  await send(event("leave", g.where)); assert.deepEqual(await heard(g.where, a.line), { do: "silent", unknown: true }, "nobody's group any more"); assert.equal(await toLeave(g.where), true);
   const [old, kept] = [await added(), await added()]; await q("UPDATE app.owner_group_invites SET expires_at=now()-interval '1 second' WHERE group_hash=$1", [hash(old.where)]); await q("UPDATE app.owner_groups SET ended_at=now()-interval '91 days' WHERE id=$1", [g.id]);
   await as("service_role", "SELECT app.owner_group_purge() v"); assert.deepEqual(await q("SELECT group_hash FROM app.owner_group_invites WHERE group_hash=ANY($1)", [[hash(old.where), hash(kept.where)]]), [{ group_hash: hash(kept.where) }]); assert.equal(await one<number>("SELECT count(*)::int FROM app.owner_groups WHERE id=$1", [g.id]), 0);
 });

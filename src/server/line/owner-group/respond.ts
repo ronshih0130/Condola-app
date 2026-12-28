@@ -97,12 +97,15 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     let known = false;
     const step = await quick(async () => { const said = await store.heard(channelId, group, at.person, event.at); known = true; return said; }, "owner_group_heard_not_saved");
     // We couldn't ask whose group this is, so nobody looks at the words, the tenants' helper neither.
-    if (!known) return event.kind === "message" || event.kind === "edit" ? SILENT : null;
+    if (!known) return event.kind === "message" || event.kind === "edit" ? { messages: [], unread: true } : null;
+    // The one trace of such a message: that one came. No words, no numbers.
+    const unknown = (): HelperAnswer => { deps.log("group_not_set_up"); return SILENT; };
+    if (step?.do === "silent" && step.unknown) return unknown();
     if (step?.do === "look") {
       if (step.name !== false) await name(channelId, group, event.groupId);
       // Nothing but this one sentence of our own is compared, and the whole message has to be it.
       if (step.tap && event.kind === "message" && event.raw === copy.startButton) return tapped(at, event.at);
-      return step.text === false ? SILENT : null;
+      return step.text === false ? unknown() : null;
     }
     if (event.kind !== "message") return act(step);
     // Tapped once more after the start: no answer, and not for the AI.

@@ -35,6 +35,6 @@ DROP FUNCTION app.owner_group_tap(uuid,text,text,timestamptz),
  app.staff_line_may(uuid,uuid),
  app.staff_line_channel(uuid),
  app.staff_line_on();
-ALTER TABLE app.owner_group_invites DROP COLUMN shown_at, DROP COLUMN tappable;
+ALTER TABLE app.owner_group_invites DROP COLUMN shown_at, DROP COLUMN tap_token;
 DROP TABLE app.staff_line_flows, app.staff_line_accounts;
 COMMIT;

@@ -13,7 +13,7 @@ import { SheetV4 } from "./sheet";
 export { AccountFieldV4 } from "./account-field";
 export { BackupCodesV4 } from "./backup-codes";
 export { PasswordFieldsV4 } from "./password";
-export { StaffLinePanelV4, StaffLineSectionV4 } from "./staff-line";
+export { StaffLineNoticeV4, StaffLinePanelV4, StaffLineSectionV4 } from "./staff-line";
 export { TwoStepKeyV4 } from "./two-step";
 
 export type AccountPanel = "name" | "password" | "mfa" | "devices" | "codes";
@@ -57,7 +57,7 @@ export function AccountLayoutV4(props: AccountLayoutProps & {
   panel: AccountPanel | null; mfaTitle: string; codesTitle: string; codes: ReactNode;
   notice: ReactNode;
   /** null = this person has no LINE account to connect here. */
-  staffLine?: { section: ReactNode; panel: ReactNode } | null;
+  staffLine?: { notice: ReactNode; section: ReactNode; panel: ReactNode } | null;
 }) {
   const { locale, t, panel } = props;
   const copy = brandV3AcctCopy(locale), moved = brandV3NotifyCopy(locale);
@@ -66,7 +66,7 @@ export function AccountLayoutV4(props: AccountLayoutProps & {
     mfa: [props.mfaTitle, props.mfa], devices: [copy.devices, props.devices], codes: [props.codesTitle, props.codes] } as const;
   const active = panel && sheets[panel];
   return <AccountFrameV4 locale={locale}>
-    {props.notice}
+    {props.notice}{props.staffLine?.notice}
     <div className="b4-account-sections" data-testid="account-v4">
       <section aria-labelledby="account-basics-v4">
         <h2 className="b4-h2" id="account-basics-v4">{copy.basics}</h2>

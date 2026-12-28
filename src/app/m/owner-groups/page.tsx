@@ -22,5 +22,5 @@ export default withPageFlagGate({
   const page = mayOwnerGroups(session) ? await ownerGroupPage(session, token) : null;
   if (!page && (token === null || !await pageBrandV4(session.orgId))) notFound();
   const line = page?.on && token === null ? await staffLine(session) : null;
-  return <OwnerGroupsV4 key={`${session.orgId} ${token}`} locale={session.locale} org={session.orgId} page={page} token={token} linkLine={!!line?.open && !line.connected} startGroup={startOwnerGroup} stopGroup={stopOwnerGroup} />;
+  return <OwnerGroupsV4 key={`${session.orgId} ${token}`} locale={session.locale} org={session.orgId} page={page} token={token} linkLine={!!line?.open && !line.connected && !line.several} startGroup={startOwnerGroup} stopGroup={stopOwnerGroup} />;
 });

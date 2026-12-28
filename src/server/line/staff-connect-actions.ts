@@ -10,7 +10,7 @@ import { beginStaffLine } from "./staff-connect";
 
 const page = (result: string, panel = "line") => `/m/account?panel=${panel}&line=${result}`;
 
-/** 「綁定 LINE」: on to LINE's own sign-in page. */
+/** 「連結 LINE」: on to LINE's own sign-in page. */
 export async function actionConnectStaffLine(): Promise<void> {
   await requireCurrentConsent();
   let to: string;
@@ -22,7 +22,7 @@ export async function actionConnectStaffLine(): Promise<void> {
   redirect(to);
 }
 
-/** 「解除綁定」: only the person's own, in the company they are working in. Always possible. */
+/** 「取消連結」: only the person's own, in the company they are working in. Always possible. */
 export async function actionDisconnectStaffLine(): Promise<void> {
   await requireCurrentConsent();
   const session = await getSession();
@@ -31,5 +31,5 @@ export async function actionDisconnectStaffLine(): Promise<void> {
     const run = () => tx(session.userId, client => client.query("SELECT app.staff_line_end($1)", [session.orgId]), session);
     result = await run().catch(run).then(() => "ended", () => "failed");
   }
-  redirect(result === "failed" ? page(result, "line-end") : page(result));
+  redirect(result === "failed" ? page(result, "line-end") : "/m/account?line=ended");
 }
