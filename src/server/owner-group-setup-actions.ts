@@ -56,13 +56,13 @@ export async function addGroupOwner(input: { org: string; group: string; owner: 
   const said = await run().catch(run).catch(() => "failed");
   return said === "ok" ? "ok" : said === "stopped" ? "ownerStopped" : said === "known" ? "ownerKnown" : said === "missing" || said === "paused" ? "changed" : "failed";
 }
-/** 「仍在群組中」 (keep) and 「移除」 for an owner who was added like this. */
-export async function keepGroupOwner(input: { org: string; group: string; owner: string; keep: boolean }): Promise<OwnerGroupResult> {
+/** 「仍在群組中」 (keep) and 「移除」 for an owner who was added like this. `seen` = how the entry stood on the page: when somebody has left or asked for the end since, it is read again first. */
+export async function keepGroupOwner(input: { org: string; group: string; owner: string; keep: boolean; seen: string }): Promise<OwnerGroupResult> {
   await requireCurrentConsent();
   const session = await staff();
   if (input?.org !== session.orgId) return "changed";
-  if (typeof input.group !== "string" || !isUuid(input.group) || typeof input.owner !== "string" || !isUuid(input.owner) || typeof input.keep !== "boolean") return "failed";
-  const run = () => tx(session.userId, async client => (await client.query<{ said: string }>("SELECT app.owner_group_hand_keep($1,$2,$3,$4) AS said", [session.orgId, input.group, input.owner, input.keep])).rows[0].said, session);
+  if (typeof input.group !== "string" || !isUuid(input.group) || typeof input.owner !== "string" || !isUuid(input.owner) || typeof input.keep !== "boolean" || typeof input.seen !== "string") return "failed";
+  const run = () => tx(session.userId, async client => (await client.query<{ said: string }>("SELECT app.owner_group_hand_keep($1,$2,$3,$4,$5) AS said", [session.orgId, input.group, input.owner, input.keep, input.seen])).rows[0].said, session);
   const said = await run().catch(run).catch(() => "failed");
-  return said === "ok" ? "ok" : said === "missing" ? "changed" : "failed";
+  return said === "ok" ? "ok" : said === "missing" || said === "changed" ? "changed" : "failed";
 }

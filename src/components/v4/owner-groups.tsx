@@ -40,7 +40,7 @@ export function OwnerGroupsV4({ locale, org, page, token, linkLine, startGroup, 
   const trouble = <Trouble problem={problem} c={c} />, start = page?.start;
   return <div className="b4"><div className="b4-region"><section className="b4-set b4-set-groups" aria-busy={busy || undefined} data-testid="owner-groups-v4">
     {page && start === undefined ? <List {...{ c, locale, page, busy, linkLine }} stop={group => { setProblem(null); setStopping(group); }} add={group => { setProblem(null); setAdding(group); }} trouble={stopping || adding ? null : trouble}
-        keep={(group, owner, keep) => void press(() => keepOwner({ org, group: group.id, owner: owner.id, keep }), () => router.refresh(), "unsureStop")} />
+        keep={(group, owner, keep) => void press(() => keepOwner({ org, group: group.id, owner: owner.id, keep, seen: owner.seen }), () => router.refresh(), "unsureStop")} />
       : <Start {...{ c, page, busy, trouble }} press={() => void press(() => startGroup({ org, token: token ?? "" }), () => router.refresh(), "unsure")} />}
     {stopping ? <SheetV4 title={c.askStop} close={c.close} back={{ cancel: () => { if (!busy) setStopping(null); }, busy }}><p><b><bdi>{stopping.name}</bdi></b></p><p>{c.askStopWhy}</p>{trouble}
       <div className="b4-acts"><button type="button" className="b4-btn del wide" disabled={busy} aria-busy={busy || undefined} data-testid="owner-group-stop-yes"

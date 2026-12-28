@@ -2,7 +2,7 @@
 -- LINE says nothing about such an owner, so nobody sees them leave. When anybody leaves who isn't surely somebody else, every owner added by hand pauses until the manager
 -- says that they are still there. The same when somebody we can't name writes the sentence that ends the answers: it may be one of them. After each adding the group is told anew, and nothing is answered there before.
 -- An owner's own end is stronger: whoever stopped it can't be added. Off with platform_settings.owner_group.
--- One new table (RLS on, no policy, no direct grants), new functions, and new bodies for app.owner_group_linked, app.owner_group_moved, app.owner_group_can_stop, app.owner_group_stop_said, app.owner_group_finish and app.owner_group_list.
+-- One new table (RLS on, no policy, no direct grants), new functions, and new bodies for app.owner_group_linked, app.owner_group_homes, app.owner_group_own, app.owner_group_own_save, app.owner_group_moved, app.owner_group_can_stop, app.owner_group_stop_said, app.owner_group_finish and app.owner_group_list.
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
@@ -39,7 +39,14 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  FROM app.owner_group_hand h JOIN app.owner_groups g ON g.id=h.group_id AND g.org_id=h.org_id WHERE h.group_id=p_group AND h.contact_id=p_contact
 $$;
 
+-- Private. One entry as the page shows it, so that a press can be compared with it: why it doesn't count, and since when. A later leaving or asking makes it another one.
+CREATE FUNCTION app.owner_group_hand_seen(p_group uuid,p_contact uuid) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT coalesce(app.owner_group_hand_off(h.group_id,h.contact_id),'')||' '||coalesce(extract(epoch FROM h.paused_at)::text,'') FROM app.owner_group_hand h WHERE h.group_id=p_group AND h.contact_id=p_contact
+$$;
+
 -- As before, and the owners whom the manager added. LINE can't be asked about them, so they are fresh as long as they count.
+-- Whoever may have asked for the end stays out until the manager or they themselves say otherwise, also when they connect LINE meanwhile.
 CREATE OR REPLACE FUNCTION app.owner_group_linked(p_group uuid) RETURNS TABLE(contact_id uuid,fresh boolean)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  SELECT a.id,bool_or(a.fresh) FROM (
@@ -47,11 +54,59 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
    CROSS JOIN LATERAL app.owner_group_owner_of(g.org_id,g.line_channel_id,p.identity_id) AS o(id)
   WHERE g.id=p_group AND g.ended_at IS NULL
    AND NOT app.owner_group_ended_by(g.line_channel_id,g.group_hash,g.org_id,o.id)
+   AND NOT EXISTS (SELECT 1 FROM app.owner_group_hand h JOIN public.contacts a ON a.org_id=h.org_id AND a.id=h.contact_id JOIN public.contacts b ON b.org_id=g.org_id AND b.id=o.id
+    WHERE h.group_id=g.id AND h.paused_why='stop' AND (a.id=b.id OR a.user_id=b.user_id))
   UNION ALL
   SELECT h.contact_id,true FROM app.owner_groups g JOIN app.owner_group_hand h ON h.group_id=g.id AND h.org_id=g.org_id
   WHERE g.id=p_group AND g.ended_at IS NULL AND app.owner_group_hand_off(g.id,h.contact_id) IS NULL) a
  GROUP BY a.id
 $$;
+
+-- As before, and a home with several owners is also out while one of them, added by hand, may have asked for the end.
+CREATE OR REPLACE FUNCTION app.owner_group_homes(p_group uuid) RETURNS TABLE(property_id uuid,fresh boolean)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT po.property_id,bool_or(l.fresh) FROM app.owner_groups g JOIN public.organizations o ON o.id=g.org_id CROSS JOIN LATERAL (SELECT (now() AT TIME ZONE o.timezone)::date AS day) t
+  CROSS JOIN LATERAL app.owner_group_linked(g.id) l
+  JOIN public.property_owners po ON po.org_id=g.org_id AND po.owner_contact_id=l.contact_id AND po.effective_from<=t.day AND (po.effective_to IS NULL OR po.effective_to>t.day)
+  JOIN public.properties p ON p.org_id=po.org_id AND p.id=po.property_id AND p.archived_at IS NULL
+ WHERE g.id=p_group AND NOT EXISTS (SELECT 1 FROM public.property_owners x WHERE x.org_id=g.org_id AND x.property_id=po.property_id
+   AND x.effective_from<=t.day AND (x.effective_to IS NULL OR x.effective_to>t.day) AND (app.owner_group_ended_by(g.line_channel_id,g.group_hash,g.org_id,x.owner_contact_id)
+    OR EXISTS (SELECT 1 FROM app.owner_group_hand h WHERE h.group_id=g.id AND h.contact_id=x.owner_contact_id AND h.paused_why='stop')))
+ GROUP BY po.property_id
+$$;
+
+-- As before, and the group stands on the page also while the owner's entry by hand is paused, so that they can end it for good.
+CREATE OR REPLACE FUNCTION app.owner_group_own() RETURNS jsonb
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE uid uuid:=auth.uid(); v_org uuid:=nullif(current_setting('app.active_org_id',true),'')::uuid;
+BEGIN
+ IF uid IS NULL OR v_org IS NULL OR current_setting('app.env',true) IS DISTINCT FROM 'live' THEN RETURN '[]'; END IF;
+ RETURN coalesce((SELECT jsonb_agg(jsonb_build_object('id',g.id,'name',CASE WHEN x.inside THEN g.shown_name END,'stopped',x.stopped,'homes',h.names)||CASE WHEN x.paused AND NOT x.stopped AND h.names='[]'::jsonb THEN '{"paused":true}'::jsonb ELSE '{}'::jsonb END ORDER BY g.started_at,g.id)
+  FROM app.owner_groups g
+   CROSS JOIN LATERAL (SELECT coalesce(bool_or(app.owner_group_ended_by(g.line_channel_id,g.group_hash,g.org_id,c.id)),false) AS stopped,
+     coalesce(bool_or(app.owner_group_hand_off(g.id,c.id) IN ('asked','paused')),false) AS paused,
+     EXISTS (SELECT 1 FROM app.owner_group_people p JOIN app.b033_line_identities i ON i.id=p.identity_id AND i.user_id=uid AND i.status='linked' WHERE p.group_id=g.id AND p.seen_at>p.left_at) AS inside
+    FROM public.contacts c WHERE c.org_id=g.org_id AND c.user_id=uid AND c.is_owner AND c.archived_at IS NULL) x
+   CROSS JOIN LATERAL (SELECT coalesce(jsonb_agg(p.name ORDER BY p.name,p.id),'[]'::jsonb) AS names FROM public.properties p WHERE p.org_id=g.org_id AND p.id IN (SELECT o.property_id FROM app.owner_group_homes(g.id) o)
+     AND EXISTS (SELECT 1 FROM public.property_owners po JOIN public.contacts c ON c.org_id=po.org_id AND c.id=po.owner_contact_id JOIN public.organizations o ON o.id=po.org_id WHERE po.org_id=p.org_id AND po.property_id=p.id
+      AND c.user_id=uid AND c.is_owner AND c.archived_at IS NULL AND po.effective_from<=(now() AT TIME ZONE o.timezone)::date AND (po.effective_to IS NULL OR po.effective_to>(now() AT TIME ZONE o.timezone)::date))) h
+  WHERE g.org_id=v_org AND g.ended_at IS NULL AND (x.stopped OR x.paused OR h.names<>'[]'::jsonb)),'[]'::jsonb);
+END $$;
+
+-- As before, and an owner who says themselves that it goes on needs no manager to say so.
+CREATE OR REPLACE FUNCTION app.owner_group_own_save(p_group uuid,p_stop boolean) RETURNS boolean
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
+DECLARE v_contact uuid;
+BEGIN
+ IF p_stop IS NULL THEN RETURN false; END IF;
+ PERFORM 1 FROM app.owner_groups g WHERE g.id=p_group AND g.ended_at IS NULL AND g.org_id::text=current_setting('app.active_org_id',true) FOR UPDATE;
+ IF NOT FOUND OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements(app.owner_group_own()) x WHERE x->>'id'=p_group::text) THEN RETURN false; END IF;
+ FOR v_contact IN SELECT c.id FROM public.contacts c WHERE c.org_id::text=current_setting('app.active_org_id',true) AND c.user_id=auth.uid() AND c.is_owner AND c.archived_at IS NULL LOOP
+  PERFORM app.owner_group_stop(p_group,v_contact,p_stop,auth.uid(),'page');
+  IF NOT p_stop THEN UPDATE app.owner_group_hand h SET confirmed_at=clock_timestamp(),paused_at=NULL,paused_why=NULL WHERE h.group_id=p_group AND h.contact_id=v_contact; END IF;
+ END LOOP;
+ RETURN true;
+END $$;
 
 -- As before, and for the owners added by hand when people leave. Whoever is connected takes their own entry with them, also when the manager has pressed since, unless LINE has shown them there later.
 -- Only that person, or a connected owner, is surely somebody else than the others: a tenant or a member of staff may also be an owner whom we don't know as one, so everybody else pauses all of them.
@@ -71,7 +126,7 @@ BEGIN
     AND NOT EXISTS (SELECT 1 FROM app.owner_group_people p JOIN app.b033_line_identities i ON i.id=p.identity_id WHERE p.group_id=g.id AND i.provider_user_hash=v_hash AND p.seen_at>p_at);
    IF FOUND THEN v_known:=true; PERFORM app.owner_group_hand_log(g.id,r.id,'owner_group_owner_left',NULL); END IF;
   END LOOP;
-  IF v_known IS NOT TRUE THEN UPDATE app.owner_group_hand h SET paused_at=clock_timestamp(),paused_why='left' WHERE h.group_id=g.id AND h.paused_at IS NULL AND h.confirmed_at<p_at+interval '10 seconds'; END IF;
+  IF v_known IS NOT TRUE THEN UPDATE app.owner_group_hand h SET paused_at=clock_timestamp(),paused_why=coalesce(h.paused_why,'left') WHERE h.group_id=g.id AND h.confirmed_at<p_at+interval '10 seconds'; END IF;
  END LOOP;
  IF p_left THEN RETURN '{"do":"silent"}'; END IF;
  UPDATE app.owner_groups x SET people_joined_at=greatest(x.people_joined_at,p_at) WHERE x.id=g.id;
@@ -130,16 +185,26 @@ BEGIN
 END $$;
 
 -- 「仍在群組中」 (p_keep) and 「移除」 for an owner added by hand. An owner whom LINE shows there goes only by leaving or by their own end.
-CREATE FUNCTION app.owner_group_hand_keep(p_org uuid,p_group uuid,p_contact uuid,p_keep boolean) RETURNS text
+-- p_seen = what app.owner_group_list said about this entry. changed = somebody has left or asked for the end since, so the manager looks again before the answers go on.
+CREATE FUNCTION app.owner_group_hand_keep(p_org uuid,p_group uuid,p_contact uuid,p_keep boolean,p_seen text) RETURNS text
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
-DECLARE uid uuid:=app.owner_group_may(p_org);
+DECLARE uid uuid:=app.owner_group_may(p_org); h app.owner_group_hand;
 BEGIN
  PERFORM 1 FROM app.owner_groups x WHERE x.org_id=p_org AND x.id=p_group AND x.ended_at IS NULL FOR UPDATE;
  IF NOT FOUND OR p_keep IS NULL THEN RETURN 'missing'; END IF;
- IF p_keep THEN UPDATE app.owner_group_hand h SET confirmed_at=clock_timestamp(),paused_at=NULL,paused_why=NULL WHERE h.group_id=p_group AND h.contact_id=p_contact;
- ELSE DELETE FROM app.owner_group_hand h WHERE h.group_id=p_group AND h.contact_id=p_contact; END IF;
+ SELECT x.* INTO h FROM app.owner_group_hand x WHERE x.group_id=p_group AND x.contact_id=p_contact;
  -- Removed already is removed.
- IF NOT FOUND THEN RETURN CASE WHEN p_keep THEN 'missing' ELSE 'ok' END; END IF;
+ IF h.group_id IS NULL THEN RETURN CASE WHEN p_keep THEN 'missing' ELSE 'ok' END; END IF;
+ IF p_keep THEN
+  -- Pressed twice, or lifted by the owner meanwhile: nothing is left to lift.
+  IF p_seen IS DISTINCT FROM app.owner_group_hand_seen(p_group,p_contact) THEN RETURN CASE WHEN app.owner_group_hand_off(p_group,p_contact) IS NULL THEN 'ok' ELSE 'changed' END; END IF;
+  UPDATE app.owner_group_hand x SET confirmed_at=clock_timestamp(),paused_at=NULL,paused_why=NULL WHERE x.group_id=p_group AND x.contact_id=p_contact;
+ ELSE
+  -- They may have asked for the end, and LINE shows them there: without this entry the answers would go on. So it becomes their end, which they can take back on their page.
+  INSERT INTO app.owner_group_stops(org_id,contact_id,user_id,line_channel_id,group_hash) SELECT g.org_id,c.id,c.user_id,g.line_channel_id,g.group_hash FROM app.owner_groups g JOIN public.contacts c ON c.org_id=g.org_id AND c.id=p_contact
+   WHERE g.id=p_group AND h.paused_why='stop' AND EXISTS (SELECT 1 FROM app.owner_group_people p CROSS JOIN LATERAL app.owner_group_owner_of(g.org_id,g.line_channel_id,p.identity_id) AS o(id) WHERE p.group_id=g.id AND p.seen_at>p.left_at AND o.id=c.id) ON CONFLICT DO NOTHING;
+  DELETE FROM app.owner_group_hand x WHERE x.group_id=p_group AND x.contact_id=p_contact;
+ END IF;
  PERFORM app.owner_group_hand_log(p_group,p_contact,CASE WHEN p_keep THEN 'owner_group_owner_confirmed' ELSE 'owner_group_owner_removed' END,uid);
  RETURN 'ok';
 END $$;
@@ -177,12 +242,12 @@ BEGIN
    'owners',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',c.id,'name',c.display_name,'homes',(SELECT count(DISTINCT h.property_id) FROM app.owner_group_homes(g.id) h JOIN public.property_owners po ON po.org_id=g.org_id AND po.property_id=h.property_id AND po.owner_contact_id=c.id
      JOIN public.organizations o ON o.id=g.org_id WHERE po.effective_from<=(now() AT TIME ZONE o.timezone)::date AND (po.effective_to IS NULL OR po.effective_to>(now() AT TIME ZONE o.timezone)::date))) ORDER BY c.display_name,c.id),'[]'::jsonb)
      FROM app.owner_group_linked(g.id) l JOIN public.contacts c ON c.org_id=g.org_id AND c.id=l.contact_id WHERE NOT EXISTS (SELECT 1 FROM app.owner_group_hand x WHERE x.group_id=g.id AND x.contact_id=c.id AND app.owner_group_hand_off(g.id,c.id) IS NULL)),
-   'hand',(SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id',c.id,'name',c.display_name,'off',app.owner_group_hand_off(g.id,c.id),'informedAt',x.informed_at)) ORDER BY c.display_name,c.id),'[]'::jsonb)
+   'hand',(SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id',c.id,'name',c.display_name,'off',app.owner_group_hand_off(g.id,c.id),'seen',app.owner_group_hand_seen(g.id,c.id),'informedAt',x.informed_at)) ORDER BY c.display_name,c.id),'[]'::jsonb)
      FROM app.owner_group_hand x JOIN public.contacts c ON c.org_id=x.org_id AND c.id=x.contact_id WHERE x.group_id=g.id
      AND (app.owner_group_hand_off(g.id,c.id) IS NULL OR NOT EXISTS (SELECT 1 FROM app.owner_group_linked(g.id) l WHERE l.contact_id=c.id)))) ORDER BY g.started_at DESC,g.id)
   FROM app.owner_groups g WHERE g.org_id=p_org AND g.ended_at IS NULL),'[]'::jsonb);
 END $$;
 
-REVOKE ALL ON FUNCTION app.owner_group_hand_off(uuid,uuid), app.owner_group_hand_log(uuid,uuid,text,uuid), app.owner_group_hand_add(uuid,uuid,uuid,boolean), app.owner_group_hand_keep(uuid,uuid,uuid,boolean), app.owner_group_addable(uuid) FROM PUBLIC,anon,authenticated,service_role;
-GRANT EXECUTE ON FUNCTION app.owner_group_hand_add(uuid,uuid,uuid,boolean), app.owner_group_hand_keep(uuid,uuid,uuid,boolean), app.owner_group_addable(uuid) TO authenticated;
+REVOKE ALL ON FUNCTION app.owner_group_hand_off(uuid,uuid), app.owner_group_hand_seen(uuid,uuid), app.owner_group_hand_log(uuid,uuid,text,uuid), app.owner_group_hand_add(uuid,uuid,uuid,boolean), app.owner_group_hand_keep(uuid,uuid,uuid,boolean,text), app.owner_group_addable(uuid) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION app.owner_group_hand_add(uuid,uuid,uuid,boolean), app.owner_group_hand_keep(uuid,uuid,uuid,boolean,text), app.owner_group_addable(uuid) TO authenticated;
 COMMIT;

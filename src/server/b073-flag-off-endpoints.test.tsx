@@ -3759,7 +3759,7 @@ test("PLT-60 the owners' group page and every press on it are for admin and mana
     const setup = compile(read("src/server/owner-group-setup.ts"), mocks) as typeof import("./owner-group-setup");
     const actions = compile(read("src/server/owner-group-setup-actions.ts"), { ...mocks, "./owner-group-setup":setup }) as typeof import("./owner-group-setup-actions");
     assert.equal(await setup.ownerGroupPage(session as never, token), null, who); assert.equal(await setup.ownerGroupMenu(session as never), false, who);
-    for (const press of [() => actions.startOwnerGroup({ org:ORG, token }), () => actions.stopOwnerGroup({ org:ORG, group:UNIT }), () => actions.addGroupOwner({ org:ORG, group:UNIT, owner:UNIT, told:true }), () => actions.keepGroupOwner({ org:ORG, group:UNIT, owner:UNIT, keep:false })]) await assert.rejects(press(), /404/, who);
+    for (const press of [() => actions.startOwnerGroup({ org:ORG, token }), () => actions.stopOwnerGroup({ org:ORG, group:UNIT }), () => actions.addGroupOwner({ org:ORG, group:UNIT, owner:UNIT, told:true }), () => actions.keepGroupOwner({ org:ORG, group:UNIT, owner:UNIT, keep:false, seen:"" })]) await assert.rejects(press(), /404/, who);
   }
 });
 
@@ -3780,12 +3780,12 @@ test("PLT-60 a start reaches the database as a hash, a lost answer is asked agai
   const end = () => stop({ org:ORG, group:UNIT }); await is(end, ["ok"], "ok", 1, 0); assert.deepEqual(calls, [["owner_group_end", [ORG, UNIT]]]); await is(end, ["missing"], "ok", 1, 0); await is(end, [lost, "missing"], "ok", 2, 0); await is(end, [lost, lost], "failed", 2, 0);
   await is(() => stop({ org:UNIT, group:UNIT }), [], "changed", 0, 0); for (const group of ["x", 7, undefined]) await is(() => stop({ org:ORG, group } as never), [], "failed", 0, 0);
   // An owner added by hand: 「已告知這位屋主」 goes along, and without it nothing is asked of the database.
-  const by = { org:ORG, group:UNIT, owner:UNIT }, adding = () => add({ ...by, told:true }), still = () => keep({ ...by, keep:true });
+  const by = { org:ORG, group:UNIT, owner:UNIT }, adding = () => add({ ...by, told:true }), still = () => keep({ ...by, keep:true, seen:"left 1" });
   await is(adding, ["ok"], "ok", 1, 0); assert.deepEqual(calls, [["owner_group_hand_add", [ORG, UNIT, UNIT, true]]]); await is(adding, [lost, "ok"], "ok", 2, 0); await is(adding, [lost, lost], "failed", 2, 0); await is(adding, ["stopped"], "ownerStopped", 1, 0); await is(adding, ["missing"], "changed", 1, 0); await is(adding, ["not_told"], "failed", 1, 0);
-  await is(still, ["ok"], "ok", 1, 0); assert.deepEqual(calls, [["owner_group_hand_keep", [ORG, UNIT, UNIT, true]]]); await is(still, ["missing"], "changed", 1, 0); await is(still, [lost, lost], "failed", 2, 0);
-  for (const told of [false, undefined, "true"]) await is(() => add({ ...by, told } as never), [], "failed", 0, 0); await is(() => keep(by as never), [], "failed", 0, 0);
-  for (const wrong of [{ ...by, owner:"x" }, { ...by, group:7 }]) { await is(() => add({ ...wrong, told:true } as never), [], "failed", 0, 0); await is(() => keep({ ...wrong, keep:true } as never), [], "failed", 0, 0); }
-  await is(() => add({ ...by, org:UNIT, told:true }), [], "changed", 0, 0); await is(() => keep({ ...by, org:UNIT, keep:true }), [], "changed", 0, 0);
+  await is(still, ["ok"], "ok", 1, 0); assert.deepEqual(calls, [["owner_group_hand_keep", [ORG, UNIT, UNIT, true, "left 1"]]]); await is(still, ["missing"], "changed", 1, 0); await is(still, ["changed"], "changed", 1, 0); await is(still, [lost, lost], "failed", 2, 0);
+  for (const told of [false, undefined, "true"]) await is(() => add({ ...by, told } as never), [], "failed", 0, 0); for (const less of [by, { ...by, keep:true }]) await is(() => keep(less as never), [], "failed", 0, 0);
+  for (const wrong of [{ ...by, owner:"x" }, { ...by, group:7 }]) { await is(() => add({ ...wrong, told:true } as never), [], "failed", 0, 0); await is(() => keep({ ...wrong, keep:true, seen:"" } as never), [], "failed", 0, 0); }
+  await is(() => add({ ...by, org:UNIT, told:true }), [], "changed", 0, 0); await is(() => keep({ ...by, org:UNIT, keep:true, seen:"" }), [], "changed", 0, 0);
 });
 
 test("PLT-60 the button in the group leads everybody the same way: to the page, or to the sign-in and then the page", async () => {
