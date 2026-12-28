@@ -24,24 +24,26 @@ for (const [title, rooms] of [["", ["302", "305"]], [", with rooms that are call
   test(`PLT-60 a month leaves whole or nothing is said about one: every spelling between names, rooms, phone numbers and sums${title}`, () => {
     const names = placeNames(rooms.map(place)), patterns = names.map(one => one.pattern), homes = names.filter(one => one.home).length;
     const whole = (text: string, month: string): "whole" | "silent" | "lost" => {
-      const got = clean(text, patterns, homes); if (got.status !== "ok" || got.undated || got.unsure) return "silent";
-      // 「8月份」, 「8月中」 and 「今年度」 without their last sign are still that month and that year.
-      const words = bare(got.words), wanted = bare(plain(month)).replace(/(?<=[月年])[份中度]$/, "");
+      const got = clean(text, patterns, homes); if (got.status !== "ok" || got.undated || got.unsure || got.elsewhere) return "silent";
+      // 「8月份」, 「8月中」 and 「今年度」 without their last sign are still that month and that year, and so is 114年 without 民國.
+      const words = bare(got.words), wanted = bare(plain(month)).replace(/(?<=[月年])[份中度]$|^民國/g, "");
       for (let at = words.indexOf(wanted); at >= 0; at = words.indexOf(wanted, at + 1)) if (!new RegExp(`^${NUMERAL}`).test(wanted) || !new RegExp(`${NUMERAL}$`).test(words.slice(0, at))) return "whole";
       return "lost";
     };
-    const seen = { whole: 0, silent: 0, lost: 0 }, lost: string[] = [];
+    const seen = { whole: 0, silent: 0, lost: 0 }, lost: string[] = [], people: string[] = [];
     for (const month of [...PLAIN, ...OTHER]) for (const before of BEFORE) for (const after of AFTER) {
       // Everything before a month with two endings, and every ending with three beginnings.
       if (!ENDS.includes(after) && !STARTS.includes(before)) continue;
       // Two numbers without anything between them are one number. A month right behind a room, 「3028月」, is kept.
       const gap = /[0-9]$/.test(before) && /^[0-9]/.test(month) && !/^[0-9]{1,2}月/.test(month) ? " " : "", next = /[0-9A-Za-z]$/.test(month) && /^[0-9]/.test(after) ? " " : "", text = `${before}${gap}${month}${next}${after}`;
+      const sent = clean(text, patterns, homes); if (sent.status === "ok" && /大文|[小阿]明/.test(sent.words)) people.push(`${text} -> ${sent.words}`);
       // Where a room is called 114, 「114 8月」 is that room in August, and 「113」 only the room. Beside another room it is the year again, and hidden.
       const room = /^(11[234])(?=$|[\s的])/.exec(month)?.[1], own = room !== undefined && (rooms as readonly string[]).includes(room); if (own && month === room) continue;
       const how = whole(text, own && !/302/.test(before + after) ? month.replace(/^11[234][\s的]*/, "") : month); seen[how]++; if (how === "lost") lost.push(`${text} -> ${JSON.stringify(clean(text, patterns, homes))}`);
     }
     assert.ok(seen.whole + seen.silent + seen.lost > 10_000);
     assert.equal(lost.length, 0, `${lost.length} lost:\n${lost.filter((_, n) => n % Math.ceil(lost.length / 40) === 0).join("\n")}`);
+    assert.equal(people.length, 0, `${people.length} with a name left:\n${people.filter((_, n) => n % Math.ceil(people.length / 40) === 0).join("\n")}`);
     const quiet = PLAIN.filter(month => whole(`302 ${month}繳了嗎`, month) !== "whole" || whole(`302 ${month}陳小姐繳了嗎`, month) !== "whole"); assert.deepEqual(quiet, [], "ordinary questions are answered");
     assert.ok(seen.whole > seen.silent / 2, JSON.stringify(seen));
   });
