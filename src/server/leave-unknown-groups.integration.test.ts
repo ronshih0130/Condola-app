@@ -66,7 +66,7 @@ test.beforeEach(async () => {
     if (demo === undefined) delete process.env.DEMO_MODE; else process.env.DEMO_MODE = demo;
     if (key === undefined) delete process.env.ID_DOC_ENCRYPTION_KEY; else process.env.ID_DOC_ENCRYPTION_KEY = key;
   }
-  await db.query("DELETE FROM app.helper_group_setups"); await db.query("DELETE FROM app.owner_groups"); await db.query("DELETE FROM platform_settings WHERE key=ANY('{line_group_leave,owner_group}')");
+  await db.query("DELETE FROM app.helper_group_setups"); await db.query("DELETE FROM app.owner_groups"); await db.query("DELETE FROM app.owner_group_invites"); await db.query("DELETE FROM platform_settings WHERE key=ANY('{line_group_leave,owner_group}')");
   await db.query("INSERT INTO platform_settings(key,value) VALUES('line_platform',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
   await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"line_platform":true,"helper_group_test":true}'::jsonb WHERE id=$1`, [ORG_ID]);
   channel = (await db.query("SELECT id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0].id;
@@ -158,13 +158,12 @@ test("PLT-60 without the setting the joining message goes out as before", async 
 const talk = (): Raw[] => [say("大家好"), event("memberJoined", group, { joined: { members: [{ type: "user", userId: "U" + "b".repeat(32) }] } }), event("memberLeft", group, { left: { members: [{ type: "user", userId: "U" + "b".repeat(32) }] } }), event("postback"), event("join")];
 /** Each kind of event by itself, with the tenants' helper open and closed. */
 async function stays(why: string) { for (const open of [true, false]) for (const one of talk()) assert.deepEqual((await harness(open)(one)).left, [], `${why}: ${one.type}, helper ${open ? "open" : "closed"}`); }
-async function ownerGroup(state: "waiting" | "tied" | "confirmed", org = ORG_ID) {
+/** A button that waits in the group, or a group a company started. */
+async function ownerGroup(started = true, org = ORG_ID) {
   await db.query("INSERT INTO platform_settings(key,value) VALUES('owner_group',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID, ORG2_ID] })]);
-  await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"line_platform":true,"owner_group":true}'::jsonb WHERE id=$1`, [org]);
-  const id = (await db.query(`INSERT INTO app.owner_groups(org_id,line_channel_id,code_hash,code_expires_at,group_hash,tied_at,confirmed_at) VALUES($1,$2,$3,now()+interval '15 minutes',$4,CASE WHEN $4::text IS NOT NULL THEN now() END,CASE WHEN $5 THEN now() END) RETURNING id::text`,
-    [org, channel, randomBytes(32).toString("hex"), state === "waiting" ? null : hash(group), state === "confirmed"])).rows[0].id as string;
-  const contact = (await db.query("SELECT id::text FROM contacts WHERE org_id=$1 AND NOT is_owner ORDER BY id LIMIT 1", [org])).rows[0].id;
-  await db.query("INSERT INTO app.owner_group_owners(group_id,org_id,contact_id) VALUES($1,$2,$3)", [id, org, contact]); return id;
+  await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"line_platform":true,"owner_group":true}'::jsonb WHERE id=$1`, [org]); const token = randomBytes(32).toString("hex");
+  if (!started) { await db.query("INSERT INTO app.owner_group_invites(line_channel_id,group_hash,token_hash,joined_at) VALUES($1,$2,$3,now())", [channel, hash(group), token]); return ""; }
+  return (await db.query("INSERT INTO app.owner_groups(org_id,line_channel_id,group_hash,token_hash,joined_at,shown_name) VALUES($1,$2,$3,$4,now(),'Synthetic') RETURNING id::text", [org, channel, hash(group), token])).rows[0].id as string;
 }
 const silent = async (id: string) => (await db.query("SELECT app.owner_group_silent($1) v", [id])).rows[0].v as string | null;
 
@@ -184,17 +183,16 @@ test("PLT-60 a tenants' group past its date is over at once when the next code i
   await prepare(next); await stays("the next code waits"); await harness()(say(next, other)); assert.deepEqual(await live(), [hash(other)]);
   assert.deepEqual((await harness()(say("大家好"))).left, [`group/${group}/leave`]);
 });
-test("PLT-60 a group of owners stays while its tie lives: not confirmed yet, paused, or switched off", async () => {
-  await setting({ enabled: true }); const waits = await ownerGroup("tied"); assert.equal(await silent(waits), "unconfirmed"); await stays("staff haven't confirmed it yet");
-  await db.query("DELETE FROM app.owner_groups"); const id = await ownerGroup("confirmed"); assert.ok(!["off", "channel", "not_tied", null].includes(await silent(id)), "paused"); await stays("paused");
+test("PLT-60 a group of owners stays while a company uses it, also when that is switched off", async () => {
+  await setting({ enabled: true }); const id = await ownerGroup(); assert.equal(await silent(id), null); await stays("in use");
   await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"owner_group":false}'::jsonb WHERE id=$1`, [ORG_ID]); assert.equal(await silent(id), "off"); await stays("off for the company");
   await db.query("DELETE FROM platform_settings WHERE key='owner_group'"); await stays("off for everybody");
-  await db.query("UPDATE app.owner_groups SET ended_at=now(),ended_why='staff'"); assert.deepEqual((await harness()(say("大家好"))).left, [`group/${group}/leave`], "stopped by staff");
+  await db.query("UPDATE app.owner_groups SET ended_at=now(),ended_why='staff',shown_name=NULL"); assert.deepEqual((await harness()(say("大家好"))).left, [`group/${group}/leave`], "stopped by staff");
 });
-test("PLT-60 while a code waits anywhere on this account, no group is left", async () => {
+test("PLT-60 a code that waits anywhere on this account keeps it in every group, a start button only in its own and for 24 hours", async () => {
   await setting({ enabled: true }); await prepare(code()); await stays("a code for tenants");
-  await db.query("UPDATE app.helper_group_setups SET ended_at=now()"); await ownerGroup("waiting", ORG2_ID); await stays("another company's code for owners");
-  await db.query("UPDATE app.owner_groups SET created_at=now()-interval '1 hour',code_expires_at=now()-interval '1 second'"); assert.deepEqual((await harness()(say("大家好"))).left, [`group/${group}/leave`], "it ran out");
+  await db.query("UPDATE app.helper_group_setups SET ended_at=now()"); await ownerGroup(false); await stays("the button waits"); assert.deepEqual((await harness()(say("大家好", other))).left, [`group/${other}/leave`], "another group");
+  await db.query("UPDATE app.owner_group_invites SET expires_at=now()-interval '1 second'"); assert.deepEqual((await harness()(say("大家好"))).left, [`group/${group}/leave`], "nobody started it");
 });
 test("PLT-60 a database that doesn't answer, or answers with an error, keeps the account in the group", async () => {
   await setting({ enabled: true });
@@ -218,5 +216,5 @@ test("PLT-60 as on the server: the question waits for the answers, and a tie mad
   const slow = harness(true, { worker: true, answering: () => { reached(); return held; }, inPause: async () => { asked = true; } })(say("大家好", other));
   await begun; await new Promise(done => setTimeout(done, 500)); assert.equal(asked, false, "still answering"); release(); assert.deepEqual((await slow).left, [`group/${other}/leave`]); assert.equal(asked, true);
   await db.query("DELETE FROM app.helper_group_setups"); let paused = 0;
-  assert.deepEqual((await harness(true, { inPause: async () => { paused++; await ownerGroup("tied"); } })(say("大家好"))).left, [], "tied by another delivery between the two questions"); assert.equal(paused, 1);
+  assert.deepEqual((await harness(true, { inPause: async () => { paused++; await ownerGroup(); } })(say("大家好"))).left, [], "tied by another delivery between the two questions"); assert.equal(paused, 1);
 });

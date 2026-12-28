@@ -1,4 +1,5 @@
 import type { LineEnv } from "../config";
+import { startLink } from "../group-link";
 import { providerUserHash } from "../identity-hash";
 import type { LineReplyMessage } from "../transport";
 import { createOwnerReader } from "../owner-group/read";
@@ -56,14 +57,14 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
     if (await keepTrying(() => store.speaker(channel.channelId, group, person, when), "speaker_not_saved") === "outsider") log("paused");
   };
 
-  const owners = deps.owners ?? createOwnerGroup({ log, keep: keepTrying, read: createOwnerReader({ env: deps.env, log: deps.log }) });
+  const owners = deps.owners ?? createOwnerGroup({ log, keep: keepTrying, read: createOwnerReader({ env: deps.env, log: deps.log }), startLink: token => startLink(token, deps.env) });
 
   async function answer(event: HelperEvent, open: boolean, channel: HelperChannel, fresh: boolean, readBy: number | undefined, onAccepted: Where["onAccepted"], onStill: (still: () => Promise<boolean>) => void): Promise<readonly LineReplyMessage[]> {
     const group = groupHash(channel.providerId, event.groupId, channel.identityPepper);
     const person = event.userId ? providerUserHash(channel.providerId, event.userId, channel.identityPepper) : null;
     const at: Where = { channelId: channel.channelId, pepper: channel.identityPepper, group, person, readBy, onAccepted };
     const people = event.kind === "joined" || event.kind === "parted" ? event.people.map(one => providerUserHash(channel.providerId, one, channel.identityPepper)) : [];
-    const owned = await owners(event, { channelId: channel.channelId, group, person, people, readBy }, fresh);
+    const owned = await owners(event, { channelId: channel.channelId, group, person, readBy }, fresh);
     if (owned) { if (owned.accepted) onAccepted(owned.accepted); if (owned.still) onStill(owned.still); return owned.messages; }
     if (!open && (event.kind === "joined" || event.kind === "parted")) return [];
     if (event.kind === "leave") { await store.left(channel.channelId, group, event.at); return []; }
@@ -92,8 +93,8 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
 
   const read = (raw: WebhookEvent, channel: HelperChannel) => {
     const env = deps.env ?? process.env, open = helperWindow(env, deps.now?.() ?? new Date()) !== null;
-    // After the test these are still handled on staging: deleting, and who joined or left a group of owners, which LINE tells only once. No reply.
-    if (!open && !(env.CONDOLA_ENV === "staging" && ["unsend", "leave", "memberJoined", "memberLeft"].includes(raw.type))) return null;
+    // After the test these are still handled on staging: deleting, and that somebody joined a group of owners, which LINE tells only once. No reply.
+    if (!open && !(env.CONDOLA_ENV === "staging" && ["unsend", "leave", "memberJoined"].includes(raw.type))) return null;
     const event = readHelperEvent(raw, channel.destination);
     return event && { event, open };
   };

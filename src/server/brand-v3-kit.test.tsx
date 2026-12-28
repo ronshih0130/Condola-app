@@ -18,6 +18,7 @@ import { withoutMgt193LayoutEdit } from "./mgt193-reviewed-edits";
 import { withoutB4BellLayoutEdit } from "./b4-bell-reviewed-edits";
 import { withoutBankMenuV4LayoutEdit } from "./bank-menu-v4-reviewed-edits";
 import { withoutLeaseMenuLayoutEdit } from "./lease-menu-reviewed-edits";
+import { withoutOwnerGroupMenuLayoutEdit } from "./owner-group-menu-reviewed-edits";
 import { kitGalleryAdmitted } from "../components/v3/kit/admission";
 
 // Brand 3.0 basic components (hub 07-brand/brand-3.0-1113/components-basic-spec.md, PROPOSED until Ron approves the
@@ -465,10 +466,13 @@ test("§6.2 mounted keyboard: Tab and other focus moves never close the 復原 t
 // Spec-Change: Brand 4.0 row B4 adds a fifth reviewed edit (b4-bell-reviewed-edits.ts): staff's bell.
 // Spec-Change: Brand 4.0 adds a sixth reviewed edit (bank-menu-v4-reviewed-edits.ts): 銀行對帳 leaves the menu while the company has no bank matching.
 // Spec-Change: a seventh reviewed edit (lease-menu-reviewed-edits.ts): 租約 leaves the menu of whoever the lease list refuses.
-test("§8 inherited /m layout: minus exactly the reviewed gallery, MGT-169 bills, B-074 quick-action, MGT-193 lighter-load, 4.0 bell, 4.0 bank menu and lease menu edits, the layout is byte-identical to its base", () => {
+// Spec-Change: an eighth reviewed edit (owner-group-menu-reviewed-edits.ts): 屋主群組 in the menu of whoever may open it (PLT-82).
+test("§8 inherited /m layout: minus exactly the reviewed gallery, MGT-169 bills, B-074 quick-action, MGT-193 lighter-load, 4.0 bell, 4.0 bank menu, lease menu and owner group menu edits, the layout is byte-identical to its base", () => {
   const current = read(KIT_LAYOUT_PATH);
   const base = execFileSync("git", ["show", `${KIT_LAYOUT_BASE}:${KIT_LAYOUT_PATH}`], { encoding: "utf8" });
-  assert.equal(withoutKitGalleryLayoutEdit(withoutB169LayoutEdit(withoutB074LayoutEdit(withoutMgt193LayoutEdit(withoutB4BellLayoutEdit(withoutBankMenuV4LayoutEdit(withoutLeaseMenuLayoutEdit(current))))))), base);
+  assert.equal(withoutKitGalleryLayoutEdit(withoutB169LayoutEdit(withoutB074LayoutEdit(withoutMgt193LayoutEdit(withoutB4BellLayoutEdit(withoutBankMenuV4LayoutEdit(withoutLeaseMenuLayoutEdit(withoutOwnerGroupMenuLayoutEdit(current)))))))), base);
+  assert.throws(() => withoutOwnerGroupMenuLayoutEdit(base), /exactly once/);
+  assert.throws(() => withoutOwnerGroupMenuLayoutEdit(withoutOwnerGroupMenuLayoutEdit(current)), /exactly once/);
   assert.throws(() => withoutLeaseMenuLayoutEdit(base), /exactly once/);
   assert.throws(() => withoutLeaseMenuLayoutEdit(withoutLeaseMenuLayoutEdit(current)), /exactly once/);
   assert.throws(() => withoutBankMenuV4LayoutEdit(base), /exactly once/);

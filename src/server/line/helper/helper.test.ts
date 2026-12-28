@@ -203,10 +203,10 @@ test("PLT-60 no path from the helper to push, multicast, a direct message, Email
   const dir = path.dirname(fileURLToPath(import.meta.url)), owners = path.join(dir, "../owner-group");
   const filesOf = (folder: string) => readdirSync(folder).filter(file => file.endsWith(".ts") && !file.includes(".test."));
   assert.ok(filesOf(dir).length >= 8); assert.ok(filesOf(owners).length >= 3);
-  const helper = ["node:crypto", "@/i18n/lanes/line-helper", "../../db", "../../errors", "../../b088-visit-rules", "../../cron-auth", "../liff-url", "../config", "../identity-hash", "../secrets"];
+  const helper = ["node:crypto", "@/i18n/lanes/line-helper", "../../db", "../../errors", "../../b088-visit-rules", "../../cron-auth", "../group-link", "../liff-url", "../config", "../identity-hash", "../secrets"];
   // The owners' part is reached from one file, and is held to the same rules as the helper itself.
   const allowed = (folder: string, file: string) => new Set(folder === owners
-    ? ["@/i18n/lanes/line-owner-group", "../../db", "../../money", "../../assistant/clean", "../liff-url", "../secrets", "../helper/ai-call", "../helper/hashes", "../helper/messages"]
+    ? ["@/i18n/lanes/line-owner-group", "../../db", "../../money", "../../assistant/clean", "../group-link", "../liff-url", "../secrets", "../helper/ai-call", "../helper/messages"]
     : file === "respond.ts" ? [...helper, "../owner-group/read", "../owner-group/respond"] : helper);
   for (const folder of [dir, owners]) for (const file of filesOf(folder)) {
     const source = readFileSync(path.join(folder, file), "utf8");
@@ -216,9 +216,9 @@ test("PLT-60 no path from the helper to push, multicast, a direct message, Email
     // Two ways out, each with one fixed address: LINE's reply endpoint, and the model (tested in ai.test.ts).
     if (folder === dir && file === "ai-call.ts") {
       assert.deepEqual(source.match(/https?:\/\/[^"]*/g), ["https://api.anthropic.com"]); assert.doesNotMatch(source, /transport|line\.me/);
-    // One more address that is only read: what LINE calls a group, and how many people are in it.
+    // One more address that is only read: what LINE calls a group.
     } else if (folder === owners && file === "look.ts") {
-      assert.deepEqual(source.match(/https?:\/\/[^`]*/g), ["https://api.line.me/v2/bot/group/${groupId}/${what}"]);
+      assert.deepEqual(source.match(/https?:\/\/[^`]*/g), ["https://api.line.me/v2/bot/group/${groupId}/summary"]);
       assert.deepEqual(source.match(/method: "[A-Z]+"/g), ['method: "GET"']); assert.doesNotMatch(source, /\bbody\b|transport/);
     // The made-up messages for the check hold one link as an example.
     } else if (folder === owners && file === "check-list.ts") {

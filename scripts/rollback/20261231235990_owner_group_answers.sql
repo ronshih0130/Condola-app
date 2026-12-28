@@ -5,10 +5,9 @@ SET LOCAL statement_timeout='60s';
 
 CREATE OR REPLACE FUNCTION app.owner_group_purge() RETURNS integer
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
-DECLARE r record; n integer;
+DECLARE n integer;
 BEGIN
- FOR r IN SELECT g.id FROM app.owner_groups g WHERE g.ended_at IS NULL AND g.confirmed_at IS NULL
-   AND coalesce(g.tied_at+interval '24 hours',g.code_expires_at)<=clock_timestamp() ORDER BY g.id FOR UPDATE SKIP LOCKED LOOP PERFORM app.owner_group_finish(r.id,'unanswered'); END LOOP;
+ DELETE FROM app.owner_group_invites i WHERE i.expires_at<=clock_timestamp();
  DELETE FROM app.owner_groups g WHERE g.ended_at<now()-interval '90 days'; GET DIAGNOSTICS n=ROW_COUNT;
  RETURN n;
 END $$;
@@ -41,7 +40,6 @@ BEGIN
  IF NOT EXISTS (SELECT 1 FROM app.helper_ai_calls WHERE purpose='owner_group') THEN ALTER TABLE app.helper_ai_calls VALIDATE CONSTRAINT helper_ai_calls_purpose_check; END IF;
 END $$;
 DROP FUNCTION app.owner_group_answered(uuid), app.owner_group_answer_holds(uuid,uuid,text,text,timestamptz,text,text[]),
- app.owner_group_answer(uuid,text,text,timestamptz,text,text[],text,date), app.owner_group_read(uuid), app.owner_group_say(uuid,uuid,text,date),
- app.owner_group_report_state(uuid,uuid,date), app.owner_report_homes(uuid), app.owner_group_alone(uuid,uuid), app.owner_group_homes(uuid,uuid);
+ app.owner_group_answer(uuid,text,text,timestamptz,text,text[],text,date), app.owner_group_read(uuid);
 DROP TABLE app.owner_group_days, app.owner_group_answers;
 COMMIT;

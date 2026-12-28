@@ -962,6 +962,16 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
   .b4.b4.b4.b4 .b4-set[data-testid="settings-leases-v4"] { max-width:720px; }
 }
 
+/* 設定 › 屋主群組 (PLT-60) */
+.b4.b4.b4.b4 .b4-set-groups { max-width:720px; }
+.b4.b4.b4.b4 .b4-set-groups .b4-note { display:grid; justify-items:start; gap:10px; }
+.b4.b4.b4.b4 .b4-set-groups .b4-h1:focus { outline:none; }
+.b4.b4.b4.b4 .b4-set-groups > .b4-btn:not(.wide) { justify-self:start; }
+.b4.b4.b4.b4 .b4-set-groups button.b4-lk { padding:0; border:0; background:none; font-family:inherit; font-size:inherit; cursor:pointer; }
+.b4.b4.b4.b4 .b4-set-groups .b4-acts button.b4-lk { justify-self:center; }
+.b4.b4.b4.b4 .b4-set-groups .b4-list li > div { min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-set-steps { display:grid; gap:8px; margin:0; padding-left:1.4em; list-style:decimal; }
+
 /* 團隊: people in one list, the rest of their actions in a panel */
 .b4.b4.b4.b4 .b4-team { display:grid; gap:24px; }
 .b4.b4.b4.b4 .b4-team > :not(.b4-dlg) { min-width:0; margin:0; }

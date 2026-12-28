@@ -11,14 +11,15 @@ import { makeT, type Locale } from "../i18n";
 import { brandV3NavigationCopy, brandV3OwnerShellCopy, type NavigationCopyKey } from "../i18n/lanes/brand-v3";
 import { lineTenantCopy } from "../i18n/line-tenant";
 import { brandV3AssignCopy } from "../i18n/lanes/brand-v3-assign";
+import { ownerGroupSetupCopy } from "../i18n/lanes/owner-group-setup";
 import { can, hasPersonalReminders, noPermHref, type PermKey } from "./perms";
 import type { Session } from "./types";
 import { globalSearchShellOptions } from "./b074-search-authority";
 
-/** "maintAssign": B-059 設定 › 單位分派 (GS-46), native admin or manager, and only while maint_unit_assign is on. */
-type Visibility = PermKey | "any" | "admin" | "maintAssign";
+/** "maintAssign": B-059 設定 › 單位分派 (GS-46), native admin or manager, and only while maint_unit_assign is on. "ownerGroups": 設定 › 屋主群組 (PLT-82), decided by ownerGroupMenu. */
+type Visibility = PermKey | "any" | "admin" | "maintAssign" | "ownerGroups";
 /** Facts the layout reads for this request; this model itself never reads the database. */
-export type NavV3Extra = { maintAssign?: boolean; /** Brand 4.0, while the company has no bank matching: 銀行對帳 is in no menu (bank-menu-v4.ts). */ bankOff?: boolean; /** The lease list would refuse this session: 租約 is in no menu (lease-menu.ts). */ leasesOff?: boolean };
+export type NavV3Extra = { maintAssign?: boolean; /** Brand 4.0, while the company has no bank matching: 銀行對帳 is in no menu (bank-menu-v4.ts). */ bankOff?: boolean; /** The lease list would refuse this session: 租約 is in no menu (lease-menu.ts). */ leasesOff?: boolean; /** 屋主群組 is there for this session (owner-group-setup.ts). */ ownerGroups?: boolean };
 export type NavV3Link = { key: string; href: string; perm: Visibility };
 export type ManagerAreaV3 = NavV3Link & {
   id: string; icon: "today" | "chat" | "box" | "doc" | "coin" | "tool" | "gear" | "more";
@@ -49,7 +50,7 @@ export const MANAGER_AREAS_V3: readonly ManagerAreaV3[] = [
     link("i_nav_settings", "/m/settings", "settings.edit"), link("v3.team", "/m/team", "team.manage"),
     link("v3.roles", "/m/roles", "team.manage"), link("i_nav_notify", "/m/notify", "settings.edit"),
     link("i_nav_audit", "/m/audit", "admin"), link("i_nav_pricing", "/m/upgrade", "settings.edit"),
-    link("v3.import", "/m/import", "props.edit"), link("assign.nav", "/m/assign", "maintAssign"), link("i_account", "/m/account", "any"),
+    link("v3.import", "/m/import", "props.edit"), link("assign.nav", "/m/assign", "maintAssign"), link("ownerGroups.nav", "/m/owner-groups", "ownerGroups"), link("i_account", "/m/account", "any"),
   ] },
 ];
 
@@ -59,6 +60,7 @@ function permitted(session: Session, item: NavV3Link, extra: NavV3Extra = {}) {
     const native = session.customRole?.nativeRole ?? session.role;
     return extra.maintAssign === true && (native === "admin" || native === "manager") && can(session, "props.edit");
   }
+  if (item.perm === "ownerGroups") return extra.ownerGroups === true;
   // The existing archive reader additionally guards props.edit for custom authority.
   if (item.href === "/m/archive" && session.customRole && !can(session, "props.edit")) return false;
   // 角色權限: the approved design files it under team.manage; the page itself admits settings.edit.
@@ -139,6 +141,7 @@ export function areaForPath(pathname: string): ManagerAreaV3 | null {
 export function navLabel(key: string, locale: Locale) {
   if (key === "archive.archive") return archiveCopy(locale).archive;
   if (key === "assign.nav") return brandV3AssignCopy(locale).title;
+  if (key === "ownerGroups.nav") return ownerGroupSetupCopy[locale].title;
   return key.startsWith("v3.") ? brandV3NavigationCopy(locale)[key.slice(3) as NavigationCopyKey] : makeT(locale)(key);
 }
 /** No invented detail-page titles: only approved area/sub-page names. */

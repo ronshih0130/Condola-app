@@ -1229,7 +1229,7 @@ async function runGatePage(source: string, page: GatePage, sc: PageScenario) {
     } },
     // Brand 4.0 draws a page of its own when it is on (brand-v4*.test.tsx, shell-v3.test.tsx). OFF, which this test runs, everything stays as it was.
     "@/server/brand-v4": { pageBrandV4: async () => false },
-    "@/server/bank-menu-v4": { bankMenuOffV4: async () => false }, "@/server/lease-menu": { leaseListClosed: async () => false },
+    "@/server/bank-menu-v4": { bankMenuOffV4: async () => false }, "@/server/lease-menu": { leaseListClosed: async () => false }, "@/server/owner-group-setup": { ownerGroupMenu: async () => false },
     "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: (...args: unknown[]) => {
       calls.push(`item-flag:${args.length}:${String(args[0])}`);
       return maintUnitAssignEnabledForOrg(args[0] as string, async () => {
@@ -1471,7 +1471,7 @@ test("MGT-169 帳單預覽 layout + page: OFF, a failed lookup, or a refused rol
     const stub = () => null;
     const Layout = compile(read("src/app/m/layout.tsx"), {
       "@/i18n/lanes/brand-v3": { shellTodayTitle: () => "" }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => { calls.push("brand"); return true; } },
-      "@/server/nav-v3": { areasFor: () => [], tabsFor: () => [] }, "@/components/v3/shell/manager-shell": { ManagerShellV3: stub }, "@/server/b074-quick-action-access": { loadQuickActions: async () => [] }, "@/server/staff-bell-v4": { staffBellV4: async () => false }, "@/server/bank-menu-v4": { bankMenuOffV4: async () => false }, "@/server/lease-menu": { leaseListClosed: async () => false },
+      "@/server/nav-v3": { areasFor: () => [], tabsFor: () => [] }, "@/components/v3/shell/manager-shell": { ManagerShellV3: stub }, "@/server/b074-quick-action-access": { loadQuickActions: async () => [] }, "@/server/staff-bell-v4": { staffBellV4: async () => false }, "@/server/bank-menu-v4": { bankMenuOffV4: async () => false }, "@/server/lease-menu": { leaseListClosed: async () => false }, "@/server/owner-group-setup": { ownerGroupMenu: async () => false },
       "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: async () => false },
       "next/headers": { headers: async () => ({ get: () => path }), cookies: async () => { calls.push("cookies"); return { get: () => undefined }; } },
       "next/navigation": { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); }, redirect: (to: string) => { calls.push(`redirect:${to}`); throw new Error("NEXT_REDIRECT"); } },
@@ -2442,6 +2442,7 @@ async function runManagerLayout(source: string, path: string, session: Record<st
     ["@/server/staff-bell-v4", { staffBellV4: async () => false }],
     ["@/server/bank-menu-v4", { bankMenuOffV4: async () => false }],
     ["@/server/lease-menu", { leaseListClosed: async () => false }],
+    ["@/server/owner-group-setup", { ownerGroupMenu: async () => false }],
     ["@/components/chrome", { Sidebar: () => null, TaskPanel: () => null }],
     ["@/components/b056-trial-banner", { TrialBanner: () => null }],
   ]);
@@ -3742,4 +3743,58 @@ test("MGT-185a-AC5/AC10 bulk security deposit registry covers every entry with t
   const gated = walk("src/app").filter(path => /\/route\.ts$|\/page\.tsx$/.test(path) &&
     /flagKey:\s*"import_deposit_list"/.test(read(path))).sort();
   assert.deepEqual(gated, Object.values(importDepositGatePaths).sort());
+});
+
+test("PLT-60 the owners' group page and both presses on it are for admin and manager of a live company on 4.0, whoever asks", async () => {
+  const good = { kind:"staff", role:"admin", userId:UNIT, orgId:ORG, environment:"live", customRole:undefined as unknown }, link = requireHere("./line/group-link") as typeof import("./line/group-link"), token = link.newStartToken();
+  const nobody: [string, object, boolean][] = [["accountant", { ...good, role:"accountant" }, true], ["maintenance", { ...good, role:"maintenance" }, true], ["an owner", { ...good, kind:"owner", role:null }, true],
+    ["a tenant", { ...good, kind:"tenant", role:null }, true], ["a vendor", { ...good, kind:"vendor", role:null }, true], ["a sandbox", { ...good, environment:"sandbox" }, true],
+    ["a role of the company's own", { ...good, customRole:{ assigned:true, keys:[] } }, true], ["3.0", good, false]];
+  for (const [who, session, v4] of nobody) {
+    const mocks = {
+      "next/navigation": { notFound: () => { throw new Error("404"); } }, "next/cache": { revalidatePath: () => assert.fail(who) }, "./line/group-link": link,
+      "./b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => s }, "./consent-gate": { requireCurrentConsent: async () => {} }, "./session": { getSession: async () => session },
+      "./brand-v4": { pageBrandV4: async () => v4 }, "./company-switches": { companySwitchOn: async () => true }, "./b057-daily-ops-flags": {}, "./repair-rules": { isUuid }, "./db": { tx: () => assert.fail(`${who}: nothing is asked of the database`) },
+    };
+    const setup = compile(read("src/server/owner-group-setup.ts"), mocks) as typeof import("./owner-group-setup");
+    const actions = compile(read("src/server/owner-group-setup-actions.ts"), { ...mocks, "./owner-group-setup":setup }) as typeof import("./owner-group-setup-actions");
+    assert.equal(await setup.ownerGroupPage(session as never, token), null, who); assert.equal(await setup.ownerGroupMenu(session as never), false, who);
+    for (const press of [() => actions.startOwnerGroup({ org:ORG, token }), () => actions.stopOwnerGroup({ org:ORG, group:UNIT })]) await assert.rejects(press(), /404/, who);
+  }
+});
+
+test("PLT-60 a start reaches the database as a hash, a lost answer is asked again, and another company's page presses nothing", async () => {
+  const link = requireHere("./line/group-link") as typeof import("./line/group-link"), token = link.newStartToken(), calls: [string, unknown[]][] = [], paths: string[] = []; let answers: (string | Error)[] = [];
+  const mocks = {
+    "next/navigation": { notFound: () => { throw new Error("404"); } }, "next/cache": { revalidatePath: (path: string) => { paths.push(path); } }, "./line/group-link": link, "./b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => s },
+    "./consent-gate": { requireCurrentConsent: async () => {} }, "./session": { getSession: async () => ({ kind:"staff", role:"manager", userId:UNIT, orgId:ORG, environment:"live" }) }, "./brand-v4": { pageBrandV4: async () => true }, "./company-switches": {}, "./b057-daily-ops-flags": {}, "./repair-rules": { isUuid },
+    "./db": { tx: async (_user: string, run: (c: unknown) => Promise<unknown>) => run({ query: async (sql: string, values: unknown[]) => { calls.push([sql.match(/app\.(\w+)/)![1], values]); const said = answers.shift() ?? "ok"; if (said instanceof Error) throw said; return { rows:[{ said }] }; } }) },
+  };
+  const setup = compile(read("src/server/owner-group-setup.ts"), mocks);
+  const { startOwnerGroup: start, stopOwnerGroup: stop } = compile(read("src/server/owner-group-setup-actions.ts"), { ...mocks, "./owner-group-setup":setup }) as typeof import("./owner-group-setup-actions");
+  const is = async (run: () => Promise<string>, said: (string | Error)[], result: string, asked: number, again: number) => { calls.length = paths.length = 0; answers = [...said]; assert.deepEqual([await run(), calls.length, paths.length], [result, asked, again], JSON.stringify([said.map(String), result])); };
+  const press = () => start({ org:ORG, token }), lost = new Error("lost");
+  await is(press, ["ok"], "ok", 1, 1); assert.deepEqual(calls, [["owner_group_start", [ORG, link.startTokenHash(token)]]]); await is(press, [lost, "ok"], "ok", 2, 1); await is(press, [lost, lost], "failed", 2, 0);
+  await is(press, ["gone"], "changed", 1, 1); await is(press, ["no_name"], "changed", 1, 1);
+  for (const wrong of [{ org:UNIT, token }, { org:ORG, token:"x" }, { org:ORG, token:7 }, { org:ORG, token:[token] }, null]) await is(() => start(wrong as never), [], "changed", 0, 0);
+  const end = () => stop({ org:ORG, group:UNIT }); await is(end, ["ok"], "ok", 1, 0); assert.deepEqual(calls, [["owner_group_end", [ORG, UNIT]]]); await is(end, ["missing"], "ok", 1, 0); await is(end, [lost, "missing"], "ok", 2, 0); await is(end, [lost, lost], "failed", 2, 0);
+  await is(() => stop({ org:UNIT, group:UNIT }), [], "changed", 0, 0); for (const group of ["x", 7, undefined]) await is(() => stop({ org:ORG, group } as never), [], "failed", 0, 0);
+});
+
+test("PLT-60 the button in the group leads everybody the same way: to the page, or to the sign-in and then the page", async () => {
+  const link = requireHere("./line/group-link") as typeof import("./line/group-link"), token = link.newStartToken(); let session: object | null = null;
+  const { GET } = compile(read("src/app/line-group/[token]/route.ts"), { "@/server/line/group-link": link, "@/server/session": { readSession: async () => session } }) as typeof import("../app/line-group/[token]/route");
+  const go = async (value: string) => { const answer = await GET(new Request(`https://local.invalid/line-group/${value}?openExternalBrowser=1`), { params:Promise.resolve({ token:value }) }); assert.deepEqual([answer.status, answer.headers.get("referrer-policy"), answer.headers.get("cache-control")], [303, "no-referrer", "private, no-store"]); return answer.headers.get("location"); };
+  assert.equal(await go(token), `/login?next=${encodeURIComponent(`/m/owner-groups?start=${token}`)}`); assert.equal(await go("//evil.example"), "/login?next=%2Fm%2Fowner-groups");
+  session = { kind:"tenant" }; assert.equal(await go(token), `/m/owner-groups?start=${token}`); assert.equal(await go("x"), "/m/owner-groups");
+});
+
+test("PLT-60 the page passes on what the link carries, once, and is 404 for everybody else", async () => {
+  let shown: unknown = { on:true }, asked: unknown[] = [], props: { token?: unknown } = {}, role = "manager";
+  const page = compile(read("src/app/m/owner-groups/page.tsx"), name => name.endsWith("/owner-groups") ? { OwnerGroupsV4: (given: object) => { props = given; return null; } } : name.endsWith("-actions") ? {}
+    : name.endsWith("/owner-group-setup") ? { mayOwnerGroups: (s: { role: string }) => s.role === "manager", ownerGroupPage: async (_s: unknown, token: unknown) => { asked.push(token); return shown; } } : name === "@/server/consent-gate" ? { requireCurrentConsent: async () => {} } : name === "@/server/session" ? { getSession: async () => ({ kind:"staff", role, orgId:ORG, environment:"live", locale:"zh-TW" }) }
+    : name === "@/server/flag-gate" ? { FLAG_GATE } : name === "next/navigation" ? { notFound: () => { throw new Error("404"); } } : requireHere(name)).default as (props: object) => Promise<React.ReactElement>;
+  const open = async (query: object) => { asked = []; renderToStaticMarkup(await page({ searchParams:Promise.resolve(query) })); return [...asked, props.token]; };
+  assert.deepEqual([await open({}), await open({ start:"abc" }), await open({ start:"" }), await open({ start:["a", "b"] })], [[null, null], ["abc", "abc"], ["", ""], ["", ""]]);
+  shown = null; await assert.rejects(open({}), /404/); shown = { on:true }; role = "accountant"; asked = []; await assert.rejects(page({ searchParams:Promise.resolve({ start:"abc" }) }), /404/); assert.deepEqual(asked, []);
 });

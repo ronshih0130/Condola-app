@@ -1,11 +1,11 @@
 /**
- * The helper in a LINE group of owners. LINE replies are Chinese only, as in line-helper.ts. The notice is the sentence adopted by the Chief of
- * Staff on 2026-12-26 for groups; Design is writing the one for owners' groups, and it changes here only (with a new OWNER_GROUP_NOTICE_VERSION).
+ * The helper in a LINE group of owners. LINE replies are Chinese only, as in line-helper.ts. Never a state, an amount, a tenant or a home.
+ * A change in the notice needs a new OWNER_GROUP_NOTICE_VERSION, and Ron reads it before any group does.
  */
 export const ownerGroupCopy = {
-  notice: "我是租多啦小幫手。我會讀取此群組的訊息，並交給外部 AI 服務判斷和整理，資料可能傳到美國。僅保存處理事項所需的內容。",
-  // Drafts until Design's come. Never an amount, a tenant or a home; `reportMonth` doesn't say whether the report is there.
-  reportReady: "{month} 月月報已完成，請登入查看。", reportNotYet: "{month} 月月報尚未完成。", reportMonth: "{month} 月月報是否已完成，請登入查看。", reportAny: "請登入查看月報。",
-  paid: "各房繳款狀況請登入查看。", repair: "報修進度與待核准項目請登入查看。",
+  // Drafts until Design's come.
+  start: "如要在此屋主群組使用小幫手，請由管理方按下方按鈕啟用。", startBefore: "啟用之前，小幫手不會讀取群組訊息。", startButton: "啟用屋主群組",
+  notice: "我是租多啦小幫手。屋主可以在這裡詢問月報、繳款狀況和報修進度，我會提供登入查看的按鈕。\n\n我只會把已連結 LINE 的屋主在此群組傳的訊息，交給外部 AI 服務判斷，資料可能傳到美國。租多啦不會保存訊息內容。",
+  reportMonth: "請登入查看 {month} 月月報的進度。", reportAny: "請登入查看月報。", paid: "請登入查看各房的繳款狀況。", repair: "請登入查看報修進度和待核准的項目。",
   report: "查看月報", homes: "查看我的物件",
 } as const;
