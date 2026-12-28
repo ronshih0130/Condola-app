@@ -973,6 +973,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 /* PLT-60: with owners added by hand a group is many lines long. Its own button stays beside its name, never beside one owner, and each owner's buttons stand under their line. */
 .b4.b4.b4.b4 .b4-set-groups .b4-list > li:has(.b4-by) { align-items:start; }
 .b4.b4.b4.b4 .b4-set-groups .b4-by { display:grid; margin-top:8px; }
+.b4.b4.b4.b4 .b4-set-groups .b4-unclear { color:var(--c-warning); }
 .b4.b4.b4.b4 .b4-set-groups .b4-by-acts { display:flex; flex-wrap:wrap; gap:0 20px; }
 .b4.b4.b4.b4 .b4-set-steps { display:grid; gap:8px; margin:0; padding-left:1.4em; list-style:decimal; }
 

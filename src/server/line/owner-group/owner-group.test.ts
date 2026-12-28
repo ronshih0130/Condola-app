@@ -8,7 +8,7 @@ import { createHelperResponder } from "../helper/respond";
 import type { HelperStore } from "../helper/store";
 import { HELPER_AI_KEY, type AiDeps } from "../helper/ai-call";
 import { answerEvents } from "../webhook";
-import { judgeOwner, OWNER_CHECK_LIST, OWNER_CHECK_PLACES, OWNER_CHECK_TODAY, ownerExpected, ownerVerdict } from "./check-list";
+import { judgeOwner, OWNER_CHECK_LIST, OWNER_CHECK_NAMES, OWNER_CHECK_PEOPLE, OWNER_CHECK_PLACES, OWNER_CHECK_TODAY, ownerExpected, ownerVerdict } from "./check-list";
 import { createGroupLook } from "./look";
 import { createGroupMembers } from "./members";
 import { runOwnerCheck } from "../../assistant/check";
@@ -399,8 +399,8 @@ test("PLT-60 the owners' reader: another form is no answer", () => {
   const kind = (wish: string, broken: unknown) => ownerChecked({ wish, month: null, ...about, broken }); assert.equal(kind("repair", "hvac")!.broken, "hvac"); assert.equal(kind("repair", null)!.broken, null); for (const odd of ["冷氣", "", 1, undefined]) assert.equal(kind("repair", odd), null);
   const body = JSON.stringify(ownerRequest("月報好了嗎", "2026-12-26")); assert.ok(body.length < 7_200, `${body.length}`);
 });
-test("PLT-60 the owners' list: 249 messages, and one wrong answer at once is enough to fail", () => {
-  assert.equal(OWNER_CHECK_LIST.length, 249); assert.equal(new Set(OWNER_CHECK_LIST.map(one => one.text)).size, 249); assert.equal(OWNER_CHECK_LIST.filter(one => one.plain).length, 24, "sentences of the closed list");
+test("PLT-60 the owners' list: 273 messages, and one wrong answer at once is enough to fail", () => {
+  assert.equal(OWNER_CHECK_LIST.length, 273); assert.equal(new Set(OWNER_CHECK_LIST.map(one => one.text)).size, 273); assert.equal(OWNER_CHECK_LIST.filter(one => one.plain).length, 24, "sentences of the closed list");
   const right = OWNER_CHECK_LIST.map(one => { const got = judgeOwner(one, ownerExpected(one)); assert.deepEqual([got.right, got.wrong, got.sure], [true, false, one.plain], one.text); return { id: one.id, readings: [got, got, got] }; }), whole = ownerVerdict(right);
   assert.deepEqual([whole.passed, whole.agreed, whole.plain], [true, 72, 72]); assert.equal(ownerVerdict(right.slice(1)).passed, false);
   const but = (id: number, reading: ReturnType<typeof judgeOwner>) => ownerVerdict(right.map(one => one.id === id ? { id, readings: [one.readings[0], one.readings[0], reading] } : one)), find = (test: (one: (typeof OWNER_CHECK_LIST)[number]) => boolean) => OWNER_CHECK_LIST.find(test)!;
@@ -409,6 +409,11 @@ test("PLT-60 the owners' list: 249 messages, and one wrong answer at once is eno
   assert.deepEqual(but(quiet.id, judgeOwner(quiet, expected)).wrong, [quiet.id]); assert.deepEqual(but(loose.id, judgeOwner(loose, { ...ownerExpected(loose) as typeof expected, sure: true })).wrong, [loose.id], "at once, and not on the list");
   const shown = but(quiet.id, judgeOwner(quiet, { ...expected, sure: false })); assert.deepEqual([shown.passed, shown.wrong, shown.other.right], [true, [], shown.other.of - 1], "a card that offers something nobody asked for is allowed one time in ten"); const unsure = but(plain.id, judgeOwner(plain, { ...expected, sure: false })); assert.deepEqual([unsure.passed, unsure.agreed], [true, 71], "and one press more is counted by itself");
   const names = placeNames(OWNER_CHECK_PLACES); for (const one of OWNER_CHECK_LIST) if (typeof one.about === "object") { const got = cleaned(one.text, names.map(name => name.pattern), []); assert.ok(got?.named.length, one.text); }
+});
+test("PLT-84-AC4 the owners' list says how many names would reach the AI: none that our server knows, but every nickname", () => {
+  const marks = placeNames(OWNER_CHECK_PLACES).map(one => one.pattern), row = (kind: string) => { const all = OWNER_CHECK_NAMES.filter(one => one[0] === kind); return [all.filter(([, name, , , text]) => cleaned(text, marks, OWNER_CHECK_PEOPLE)?.words.toLowerCase().includes(name.toLowerCase())).length, all.length]; };
+  // Not a wish: what Ron is told before a real group. A better filter makes these smaller.
+  assert.deepEqual([row("known"), row("nickname"), row("spelling"), row("unknown")], [[0, 4], [8, 8], [3, 4], [4, 8]]);
 });
 test("PLT-60 owners: a name typed with blanks in it, a small sum, and an account with a room's number in it stay here; a date or a second room beside a room goes on", () => {
   const marks = placeNames([place("範例小屋", "302"), place("範例小屋", "305")]).map(one => one.pattern), sent = (text: string) => cleaned(text, marks, ["王明", "林大文", "陳小美"])?.words ?? null;
@@ -450,9 +455,9 @@ test("PLT-60 owners: after the test window it is still noted that somebody joine
 test("PLT-60 the owners' list runs only with the cron secret, three times each, within the limit for checks", async () => {
   const m = model({ wish: "none", month: null, places: [], others: [], broken: null }), post = (part: string, secret = "local-cron") => new Request(`https://local.invalid/api/cron/helper-ai-check?list=owners&part=${part}`, { method: "POST", headers: { "x-cron-secret": secret } });
   const deps = { ...m.deps, env: { ...m.deps.env, CRON_SECRET: "local-cron" }, now };
-  assert.equal((await runOwnerCheck(post("1", "wrong"), deps)).status, 404); assert.equal((await runOwnerCheck(post("33"), deps)).status, 400); assert.equal(m.sent.length, 0);
-  const { parts, results } = await (await runOwnerCheck(post("32"), deps)).json() as { parts: number; results: { id: number; readings: object[] }[] };
-  assert.deepEqual([parts, results.length, results.every(one => one.readings.length === 3), new Set(m.booked)], [32, 1, true, new Set(["check"])]);
+  assert.equal((await runOwnerCheck(post("1", "wrong"), deps)).status, 404); assert.equal((await runOwnerCheck(post("36"), deps)).status, 400); assert.equal(m.sent.length, 0);
+  const { parts, results } = await (await runOwnerCheck(post("35"), deps)).json() as { parts: number; results: { id: number; readings: object[] }[] };
+  assert.deepEqual([parts, results.length, results.every(one => one.readings.length === 3), new Set(m.booked)], [35, 1, true, new Set(["check"])]);
 });
 
 test("PLT-60 owners: a message over the limit isn't sent and opens the choice, blanks don't count", async () => {

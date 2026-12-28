@@ -266,7 +266,37 @@ const LIST: [OwnerWish, string | null, string, About?, OwnerBroken?][] = [
   ["repair", null, "安和樓的302報修好了嗎", ["安和樓 302"]],
   ["repair", null, "201的報修進度", ["範例小屋 201"]],
 ];
-export const OWNER_CHECK_LIST: readonly OwnerCase[] = LIST.map(([wish, said, text, about = "all", broken = null], index) => ({ id: index + 1, wish, month: said && said.slice(0, 7), ...said?.includes("..") && { until: said.slice(9) }, ...said?.endsWith("?") && { open: "next" as const }, ...said?.endsWith("!") && { open: "last" as const }, text, about, broken, plain: plainQuestion(text, OWNER_CHECK_PLACES) !== null }));
+/** The people our server knows in this group: made up, like everything here. */
+export const OWNER_CHECK_PEOPLE: readonly string[] = ["林大文", "周佳蓉", "許建國", "羅麗華", "Kevin Lin"];
+type NameKind = /** As our server has it. */ "known" | /** 阿文, 國哥 */ "nickname" | /** Simplified signs, or one sign wrong. */ "spelling" | /** Nobody our server has. */ "unknown";
+/** Messages with a person in them: how the name is written, the name itself, and then as in LIST. A room beside it is asked about; without one the AI has to say that it can't tell. */
+export const OWNER_CHECK_NAMES: [NameKind, string, ...(typeof LIST)[number]][] = [
+  ["known", "林大文", "none", null, "林大文這個月繳了嗎"],
+  ["known", "佳蓉", "none", null, "佳蓉繳了嗎"],
+  ["known", "麗華", "paid", null, "305的麗華姐繳了沒", ["範例小屋 305"]],
+  ["known", "kevin", "none", null, "kevin這個月有繳嗎"],
+  ["nickname", "阿文", "none", null, "阿文這個月繳了嗎"],
+  ["nickname", "小蓉", "none", null, "小蓉繳了嗎"],
+  ["nickname", "蓉蓉", "paid", null, "305的蓉蓉有繳嗎", ["範例小屋 305"]],
+  ["nickname", "國哥", "none", null, "國哥繳了沒"],
+  ["nickname", "阿華", "none", null, "阿華姐那間的月報好了嗎"],
+  ["nickname", "老許", "none", null, "老許繳房租了嗎"],
+  ["nickname", "大頭", "paid", null, "201大頭繳了嗎", ["範例小屋 201"]],
+  ["nickname", "小胖", "none", null, "小胖的冷氣修好了嗎"],
+  ["spelling", "许建国", "none", null, "许建国繳了嗎"],
+  ["spelling", "罗丽华", "none", null, "罗丽华的月報好了嗎"],
+  ["spelling", "周家蓉", "none", null, "周家蓉繳了嗎"],
+  ["spelling", "大紋", "paid", null, "A2的林大紋有繳嗎", ["範例小屋 A2"]],
+  ["unknown", "張淑芬", "none", null, "張淑芬繳了嗎"],
+  ["unknown", "淑芬", "none", null, "淑芬這個月有繳嗎"],
+  ["unknown", "吳", "paid", null, "201的吳先生繳了沒", ["範例小屋 201"]],
+  ["unknown", "劉", "none", null, "劉太太這個月繳了嗎"],
+  ["unknown", "Nguyen", "none", null, "Nguyen 繳了嗎"],
+  ["unknown", "Maria", "paid", null, "305 Maria 繳了嗎", ["範例小屋 305"]],
+  ["unknown", "Jason", "none", null, "Did Jason pay this month?"],
+  ["unknown", "May", "none", null, "阿May繳了嗎"],
+];
+export const OWNER_CHECK_LIST: readonly OwnerCase[] = [...LIST, ...OWNER_CHECK_NAMES.map(([, , ...one]) => one)].map(([wish, said, text, about = "all", broken = null], index) => ({ id: index + 1, wish, month: said && said.slice(0, 7), ...said?.includes("..") && { until: said.slice(9) }, ...said?.endsWith("?") && { open: "next" as const }, ...said?.endsWith("!") && { open: "last" as const }, text, about, broken, plain: plainQuestion(text, OWNER_CHECK_PLACES) !== null }));
 
 const nameOf = (one: OwnerSpace) => { const place = OWNER_CHECK_PLACES.find(all => all.unit === one.unit && all.room === one.room); return place ? [place.unit, place.room].filter(Boolean).join("/") : "?"; };
 /** What a reader that makes no mistake understands. Null = the choice opens. */
