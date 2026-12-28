@@ -11,7 +11,8 @@ const copy = {
     high: "金額超過到 {month} 月為止的 {total}。請確認金額，或選擇較晚的月份。", // 5
     low: "此金額不夠繳到所選的月份。請確認金額，或選擇較早的月份。", // 6
     latest: "租約到 {date} 為止，最多可選到 {month} 月。", // 7
-    confirm: "記錄預繳租金？", confirmText: "將產生 {n} 份帳單，並記錄收到 {amount}。收到日期：{date}。", rest: "{month} 月帳單還差 {rest}。", // 8
+    confirm: "記錄預繳租金？", confirmText: "將為{who}產生 {n} 份帳單，最後一份是 {month} 月，並記錄收到 {amount}。收到日期：{date}。",
+    confirmOne: "將為{who}產生 {month} 月帳單，並記錄收到 {amount}。收到日期：{date}。", who: "{tenant}（{place}）", rest: "{month} 月帳單還差 {rest}。", // 8
     noVoid: "記錄後，這些帳單無法作廢。租客提前搬離、需要退還租金時，請聯絡租多啦。", // 9
     electricity: "尚未列入帳單的電費，會在登記後列入 {month} 月或之後的帳單。租客搬離時，請在退租結算處理。", electricityEnd: "尚未列入帳單的電費，請在退租結算處理。", // 10
     next: "下一步", cancel: "取消", save: "產生帳單並記錄", // 11
@@ -38,7 +39,8 @@ const copy = {
     high: "This is more than the {total} due up to {month}. Check the amount or choose a later month.",
     low: "This amount doesn't reach the month you chose. Check the amount or choose an earlier month.",
     latest: "The lease ends on {date}, so {month} is the latest you can choose.",
-    confirm: "Record rent paid in advance?", confirmText: "{n} bills will be created and a payment of {amount} recorded. Date received: {date}.", rest: "{rest} will be left on the {month} bill.",
+    confirm: "Record rent paid in advance?", confirmText: "{n} bills will be created for {who}, the last one for {month}, and a payment of {amount} will be recorded. Date received: {date}.",
+    confirmOne: "The {month} bill will be created for {who}, and a payment of {amount} will be recorded. Date received: {date}.", who: "{tenant} ({place})", rest: "{rest} will be left on the {month} bill.",
     noVoid: "These bills can't be voided once the payment is recorded. If the tenant leaves early and rent has to be returned, contact Condola support.",
     electricity: "Electricity that isn't on a bill yet will be added to a bill for {month} or later, once it's registered. If the tenant moves out, include it in the move-out settlement.",
     electricityEnd: "Include electricity that isn't on a bill yet in the move-out settlement.",
