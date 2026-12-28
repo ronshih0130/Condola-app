@@ -209,6 +209,13 @@ test("PLT-60 owners: names of homes and rooms become marks on our server, as peo
   for (const [text, sent, units, several] of [["302這個月繳了嗎", "[P1]這個月繳了嗎", ["安和樓/302", "範例小屋/302"], true], ["範例小屋302房繳了嗎", "[P1][P2]繳了嗎", ["範例小屋/302"], false], ["３０５ 室繳了嗎", "[P1]繳了嗎", ["範例小屋/305室"], false], ["305室王小明繳了嗎", "[P1]〇繳了嗎", ["範例小屋/305室"], false],
     ["3F-A 繳了嗎", "[P1] 繳了嗎", ["範例路 12 號/3F/A"], false], ["三樓A房繳了嗎", "[P1]繳了嗎", ["範例路 12 號/3F/A"], false], ["三樓那間繳了沒", "[P1]那間繳了沒", ["範例路 12 號/3F/A", "範例路 12 號/3F/B房"], true], ["a2 有補繳嗎", "[P1] 有補繳嗎", ["安和樓/A2"], false], ["主臥繳了嗎", "[P1]繳了嗎", ["範例路 12 號/2樓/主臥"], false],
     ["3號房繳了嗎", "[P1]繳了嗎", ["範例路 12 號/2樓/3"], false], ["302 天花板的事", "[P1] 天花板的事", ["安和樓/302", "範例小屋/302"], true]] as [string, string, string[], boolean][]) { const got = read(text); assert.deepEqual([got[0], (got[1] as string[]).sort(), got[2]], [sent, units.sort(), several], text); }
+  // Somebody else's: a part of a longer number, a building or an address that isn't ours.
+  for (const text of ["302之1繳了嗎", "302 之 2 繳了嗎", "3樓之2繳了嗎", "A棟302繳了嗎", "和平路12號302繳了嗎", "和平路12號3樓302繳了嗎", "中正大廈的302繳了嗎", "帳號 700 302 12 34 對嗎", "他的 line id: w-302-lin 對嗎"]) assert.equal(read(text)[1], null, text);
+  assert.equal((read("三樓的302繳了嗎")[1] as string[]).length > 1, true); assert.ok(read("5號302有繳嗎")[1]); assert.deepEqual(read("302 305 繳了嗎")[0], "[P1] [P2] 繳了嗎");
+  // Beside a room a name is hidden as it is beside a number, on both sides.
+  for (const text of ["林大文302繳了嗎", "林大文 302 繳了嗎", "302林大文已匯", "302 林大文 繳了嗎", "請問林大文的302繳了嗎", "租客林大文302繳了沒", "範例小屋林大文繳了嗎", "林大文範例小屋302繳了嗎"]) { const got = String(read(text)[0]); assert.doesNotMatch(got, /林|大文/, text); assert.match(got, /\[P1\]/, text); }
+  const twins = placeNames([{ ...place("甲", "1F"), name: "範例小屋" }, { ...place("乙", "2F"), name: "範例小屋" }]), twin = clean("範例小屋繳了嗎", twins.map(one => one.pattern)); assert.ok(twin.status === "ok"); assert.equal(placesMeant(twin.named!.map(index => twins[index]), false).one, true, "two homes of one name");
+  const inner = placeNames([place("安和", "安和302")]), own = clean("安和302繳了嗎", inner.map(one => one.pattern)); assert.ok(own.status === "ok"); assert.deepEqual([own.words, placesMeant(own.named!.map(index => inner[index]), false).units], ["[P1][P2]繳了嗎", ["安和/安和302"]]);
   for (const text of ["3號繳了嗎", "12/3 繳了嗎", "匯了302元嗎", "1302繳了嗎", "999繳了嗎", "Has a room paid?", "帳號 302-1234-5678 對嗎", "$302 對嗎", "還有誰沒繳"]) assert.equal(read(text)[1], null, text);
   assert.equal(read("範例路12號的月報")[0], "[P1]的月報", "an address that is a home's name is our mark, and any other one is hidden"); assert.doesNotMatch(String(read("範例小屋旁邊的和平路12號繳了嗎")[0]), /和平|12/);
   assert.deepEqual(placesMeant([], true), { units: [], rooms: [], one: false, whole: true }); const home = names.find(one => one.home && one.places[0].home === "範例小屋")!, flat = names.find(one => !one.home && one.places.length === 2 && one.places[0].unitLabel === "302")!;
@@ -258,7 +265,12 @@ test("PLT-60 the owners' reader: cleaned words and the day go out, and only a kn
   assert.equal(await createOwnerReader({ ...m.deps, spend: { reserve: async () => null, settle: async () => {} } })(input("月報好了嗎")), null, "over the limit");
   assert.equal(await createOwnerReader(model({ wish: "report", month: null, places: [], elsewhere: false }, 600).deps)(input("月報好了嗎", performance.now() + 300)), null, "too slow");
   assert.equal(await read({ ...input("月報好了嗎"), mayRead: async () => { throw new Error("no database"); } }), null);
-  const room = model({ wish: "paid", month: null, places: ["P1"], elsewhere: false }); assert.deepEqual((await createOwnerReader(room.deps)(input("範例小屋305 林大文繳了嗎")))!.about, { units: ["範例小屋 201", "範例小屋 302", "範例小屋 305", "範例小屋 A2"], rooms: [null, null, null, null], one: false, whole: true });
+  const about = async (text: string, places: string[], elsewhere = false) => (await createOwnerReader(model({ wish: "paid", month: null, places, elsewhere }).deps)(input(text)))?.about ?? null;
+  const room = model({ wish: "paid", month: null, places: ["P2"], elsewhere: false }); assert.deepEqual((await createOwnerReader(room.deps)(input("範例小屋305 林大文繳了嗎")))!.about, { units: ["範例小屋 305"], rooms: [null], one: false, whole: false });
+  assert.deepEqual(await about("範例小屋繳了嗎", ["P1"]), { units: ["範例小屋 201", "範例小屋 302", "範例小屋 305", "範例小屋 A2"], rooms: [null, null, null, null], one: false, whole: true });
+  // A room was named and the reader lost it, or half of the question is about a room that isn't here.
+  for (const [text, places, elsewhere] of [["305繳了嗎", [], false], ["範例小屋305繳了嗎", ["P1"], false], ["305跟808繳了嗎", ["P1"], true]] as const) assert.equal(await about(text, [...places], elsewhere), null, text);
+  assert.deepEqual((await about("範例小屋的808繳了嗎", ["P1"], true))!.units, []);
   const sent = JSON.parse(room.sent[0]).messages[0].content as string; assert.match(sent, /\[P1\]\[P2\] 〇繳了嗎/); assert.doesNotMatch(sent, /範例|305|林大文/, "neither the home, the room nor a name leaves");
   assert.equal(await createOwnerReader(model({ wish: "paid", month: null, places: ["P9"], elsewhere: false }).deps)(input("305繳了嗎")), null, "a mark that isn't ours");
 });

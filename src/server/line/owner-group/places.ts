@@ -35,9 +35,12 @@ function roomName(label: string) {
 /** A home's name may stand right before a number: 「範例小屋302」. */
 const homeName = (label: string) => { const name = loose(plain(label)); return name && { ...name, source: name.source + (/[0-9a-z]$/i.test(name.source) ? "(?![0-9a-z])" : "") }; };
 // Not a piece of a longer number, a date or an amount. 「302、305」 and 「302,305」 are two rooms.
-const BEFORE = "(?<![0-9a-z]|[0-9][.,:/-]|[$]\\s*)", AFTER = "(?![0-9a-z]|[.:/-][0-9]|,000|[萬千百]|\\s*[元塊])";
+const BEFORE = "(?<![0-9a-z]|[0-9][.,:/-]|[$]\\s*)", AFTER = "(?![0-9a-z]|[.:/-][0-9]|\\s*之\\s*[0-9一二三四五六七八九十]|,000|[萬千百]|\\s*[元塊棟巷弄路街段])";
 
-/** Every name of these places, the longest first, so that 「範例小屋 302」 is tried before 「302」. */
+// 「和平路 12 號 302」 and 「A 棟 302」 are somebody else's: our own homes are marks by the time a room is looked for. 「三樓的 302」 may be ours, and so may 「5 號 302 有繳嗎」.
+const NUM = "[0-9一二三四五六七八九十]", FOREIGN = `(?<!(?:[棟巷弄街路段廈區寓園苑村院]|[路街巷弄段]\\s*(?:${NUM}|-)+\\s*號(?:之${NUM}+)?(?:\\s*${NUM}+\\s*樓)?|(?<!${NUM}\\s*)樓)\\s*的?\\s*)`;
+
+/** Every name of these places, those of whole homes first and then the longest first, so that 「範例小屋 302」 is tried before 「302」. */
 export function placeNames(places: readonly OwnerPlace[]): PlaceName[] {
   const names = new Map<string, { source: string; home: boolean; places: Set<OwnerPlace> }>();
   const add = (name: { key: string; source: string } | null, place: OwnerPlace, home = false) => {
@@ -46,24 +49,27 @@ export function placeNames(places: readonly OwnerPlace[]): PlaceName[] {
     one.home ||= home; one.places.add(place); names.set(name.key, one);
   };
   for (const place of places) {
-    const home = homeName(place.name), unit = roomName(place.unitLabel), room = place.roomLabel === null ? null : roomName(place.roomLabel);
+    // 「安和 302」 in the home 「安和」 is its 302.
+    const own = place.unitLabel.startsWith(place.name) ? place.unitLabel.slice(place.name.length) : "", label = /[\p{L}0-9]/u.test(own) ? own : place.unitLabel;
+    const home = homeName(place.name), unit = roomName(label), room = place.roomLabel === null ? null : roomName(place.roomLabel);
     // One sign is no name of a home.
     if (home && home.key.length > 1) add(home, place, true);
     add(unit, place);
     if (!room) continue;
     add(room, place);
-    const flat = loose(bare(place.unitLabel)), last = loose(bare(place.roomLabel!));
+    const flat = loose(bare(label)), last = loose(bare(place.roomLabel!));
     if (flat && last) add({ key: `${flat.key}-${last.key}`, source: `${flat.source}${ROOM}?${SEP}的?${SEP}${last.source}${ROOM}?` }, place);
   }
-  return [...names].sort(([a], [b]) => b.length - a.length || a.localeCompare(b)).map(([, one]) => ({
-    pattern: new RegExp(`${/^(?:\(\?:)?[0-9A-Za-z]/.test(one.source) ? BEFORE : ""}${one.source}${one.home ? "" : AFTER}`, "giu"), home: one.home, places: [...one.places] }));
+  return [...names].sort(([a, one], [b, two]) => Number(two.home) - Number(one.home) || b.length - a.length || a.localeCompare(b)).map(([, one]) => ({
+    pattern: new RegExp(`${/^(?:\(\?:)?[0-9A-Za-z]/.test(one.source) ? BEFORE : ""}${one.home ? "" : FOREIGN}${one.source}${one.home ? "" : AFTER}`, "giu"), home: one.home, places: [...one.places] }));
 }
 
 /** The rooms that the names in one question stand for. `around` = every name in the message: a home beside a room says which one is meant. `elsewhere` = it also names a place that isn't one of ours. */
 export function placesMeant(named: readonly PlaceName[], elsewhere: boolean, around: readonly PlaceName[] = named): OwnerAbout {
   const homes = named.filter(one => one.home), rooms = named.filter(one => !one.home), found = new Set<OwnerPlace>();
-  let one = false;
-  if (!named.length && !elsewhere) return { units: null, rooms: null, one, whole: false };
+  // Two homes of one name are two homes.
+  let one = !rooms.length && homes.some(home => new Set(home.places.map(place => place.home)).size > 1);
+  if (!named.length && !elsewhere) return { units: null, rooms: null, one: false, whole: false };
   // 「範例小屋的 999」: that home is here, the room isn't.
   if (!rooms.length && !elsewhere) homes.forEach(home => home.places.forEach(place => found.add(place)));
   for (const room of rooms) {

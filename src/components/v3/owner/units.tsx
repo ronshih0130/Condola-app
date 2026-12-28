@@ -20,14 +20,15 @@ export function nextLeaseText(next: NextLease, locale: Locale, calendar: Calenda
   if (!next.waitingFor) return c.signed(formatDate(next.startDate, locale, calendar, dictionary(locale)));
   return c.waiting(next.waitingFor.who === "others" ? c.waitingOthers : next.waitingFor.name === null ? c.waitingTenant : displaySampleName(next.waitingFor.name));
 }
-/** PLT-60: a payment with its day, in the words of OWN-41. Null = the page's own words stand. `partial` = what they say about the open rest. */
+/** PLT-60: a payment with its day, in the words of OWN-41. Null = the page's own words stand. `partial` = what they say about the open rest, null where they name none. */
 export function paymentDayText(payment: PaymentDay | undefined, partial: string | null, locale: Locale, date: (value: string) => string): string | null {
   if (!payment) return null;
   const c = brandV3OwnerUnitsCopy(locale), { state, today } = payment, day = date(payment.day);
   if (state === "paid") return c.paidOn(day);
   if (state === "reported") return c.reportedOn(day);
   if (state === "open") return today ? c.openToday : c.openUntil(day);
-  return partial && (today ? c.partialToday(partial) : c.partialUntil(partial, day));
+  // Past its day the page's own words give no sum, so this gives none either.
+  return !partial ? c.partialLate(day) : today ? c.partialToday(partial) : c.partialUntil(partial, day);
 }
 /** The next lease a row speaks about: on an empty space, or while the space's own lease is still being signed. Beside a
  * running lease the row keeps its payment status, and the unit page shows the next one below it (AC2). */

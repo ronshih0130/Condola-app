@@ -70,7 +70,10 @@ export async function readOwnerWish(input: Omit<OwnerReadInput, "readBy"> & { si
     const names = placeNames(input.places), cleaned = clean(input.text, names.map(one => one.pattern));
     if (cleaned.status !== "ok" || !await input.mayRead()) return null;
     const named = (cleaned.named ?? []).map(index => names[index]), got = ownerChecked(await askModel(key, ownerRequest(cleaned.words, input.today), input.signal, deps), named.length);
-    return got && { ...got, about: placesMeant(got.places.map(one => named[one - 1]), got.elsewhere, named) };
+    // A room was named and the reader doesn't say which one is meant, or it means one of ours and one that isn't: no answer about all of them, and none about half the question.
+    const meant = got?.places.map(one => named[one - 1]) ?? [], rooms = meant.filter(one => !one.home).length;
+    if (got && (got.elsewhere ? rooms > 0 : named.length > 0 && (!meant.length || (!rooms && named.some(one => !one.home))))) return null;
+    return got && { ...got, about: placesMeant(meant, got.elsewhere, named) };
   } catch { return null; }
 }
 export function createOwnerReader(deps: Omit<AiDeps, "purpose"> = {}): OwnerReader {

@@ -68,7 +68,7 @@ const LATIN_NAME = /(?<![A-Za-z])(?!(?:Paid|Rent|Please|Hello|Hi|Thanks?|Good|Wh
  */
 const FULL_NAME = `(?!康是美|[伍陸][十百千萬])${NO_NAME}(?:(?:歐陽|司馬|上官|諸葛|張簡|范姜)\\p{Script=Han}{1,2}|${SURNAME}(?![款錢租])\\p{Script=Han}(?![了嗎呢的吧喔啊是沒嘛匯轉付繳已剛昨今前末後房租款錢])\\p{Script=Han})`;
 const PAYER = new RegExp([
-  `(?<=^|[\\s\\p{P}0-9${GONE}${END}客是用我幫替])${FULL_NAME}(?=[\\s\\p{P}${GONE}]*(?:已|剛|昨|今天|前天|匯|轉|付|繳|房租|租金|[0-9]|末|後五|帳|的?(?:這|上)個月|的(?:帳|戶頭|名義|房租|租金)))`,
+  `(?<=^|[\\s\\p{P}0-9${GONE}${END}客是用我幫替])${FULL_NAME}(?=[\\s\\p{P}${GONE}]*(?:${PLACE}|已|剛|昨|今天|前天|匯|轉|付|繳|房租|租金|[0-9]|末|後五|帳|的?(?:這|上)個月|的(?:帳|戶頭|名義|房租|租金)))`,
   `(?<=[匯轉付繳款帳租][了款]?[\\s\\p{P}]+|[0-9${END}]\\s*)${FULL_NAME}(?=$|[\\s\\p{P}])`,
 ].join("|"), "gu");
 
@@ -96,6 +96,40 @@ export function amountOf(text: string): number | null {
   return Number.isInteger(sum) && sum > 0 ? sum : null;
 }
 
+const IDS = /U[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/gi;
+/**
+ * Puts our marks in the place of the names, and hides what the rules for people hide in the same message without a mark: a name or an account doesn't
+ * come out because a part of it, or its neighbour, is also a room. A number that is only a piece of a longer code or account isn't a room.
+ */
+function withMarks(text: string, names: readonly RegExp[]): { text: string; named: number[] } {
+  const blank = (whole: string) => GONE.repeat(whole.length);
+  let people = text, view = text;
+  for (const pattern of [IDS, LATIN_NAME, ...PEOPLE_AND_PLACES.map(([one]) => one), PAYER]) people = people.replace(pattern, blank);
+  let found: { from: number; to: number; index: number }[] = [];
+  names.forEach((name, index) => { view = view.replace(name, (whole: string, ...rest) => {
+    const from = rest.find(one => typeof one === "number") as number;
+    found.push({ from, to: from + whole.length, index });
+    return PLACE.repeat(whole.length);
+  }); });
+  for (const match of text.matchAll(NUMBER)) {
+    if (!match.groups?.account && !match.groups?.code && !match.groups?.spread) continue;
+    const from = match.index, to = from + match[0].length, inside = found.filter(one => one.from < to && one.to > from);
+    if ([...match[0]].some((sign, n) => /[0-9a-z]/i.test(sign) && !inside.some(one => one.from <= from + n && from + n < one.to))) found = found.filter(one => !inside.includes(one));
+  }
+  const named: number[] = [];
+  let out = "", at = 0;
+  // One sign for each hidden part, however long it was.
+  const rest = (to: number) => { for (const from = at; at < to; at++) if (people[at] !== GONE) out += text[at]; else if (at === from || people[at - 1] !== GONE) out += GONE; };
+  for (const one of found.sort((a, b) => a.from - b.from)) {
+    rest(one.from);
+    if (!named.includes(one.index)) named.push(one.index);
+    out += `${PLACE}${GONE.repeat(named.indexOf(one.index) + 1)}${END}`;
+    at = one.to;
+  }
+  rest(text.length);
+  return { text: out, named };
+}
+
 /**
  * The only words of a person that may leave our server for the assistant's reader. Names, addresses and accounts are taken out, every longer
  * number is replaced by its place, and a sentence that could be leave to enter is kept back. What these rules don't know isn't sent.
@@ -105,13 +139,9 @@ export function clean(text: string, names?: readonly RegExp[]): Cleaned {
   const all = plain(text).replace(/[\ufe0f\u20e3]/g, "").replace(/[<>[\]{}#【】〔〕「」『』\ue000-\uf8ff]/g, " ");
   if ([...all].length > 2 * AI_TEXT_MAX || FOREIGN.test(all)) return { status: "refused" };
   const { text: open, held } = withoutEntry(all);
-  const named: number[] = [];
-  let words = open;
-  names?.forEach((name, index) => { words = words.replace(name, () => {
-    if (!named.includes(index)) named.push(index);
-    return `${PLACE}${GONE.repeat(named.indexOf(index) + 1)}${END}`;
-  }); });
-  words = words.replace(/U[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/gi, GONE)
+  const { text: marked, named } = names ? withMarks(open, names) : { text: open, named: [] };
+  let words = marked;
+  words = words.replace(IDS, GONE)
     .replace(/(?:(?![給到把向跟由匯付轉帳繳款租碼已])[\p{Script=Han}A-Za-z]){2,10}(?=有限公司|物業公司|物業管理公司)/gu, GONE)
     .replace(ON_ROAD, GONE).replace(LATIN_NAME, GONE);
   for (const [pattern] of PEOPLE_AND_PLACES) words = words.replace(pattern, GONE);

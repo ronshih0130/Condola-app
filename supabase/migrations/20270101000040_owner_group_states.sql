@@ -24,7 +24,7 @@ $$;
 --  reported  a tenant's report waits for confirmation. It belongs to the lease and not to a month, so it stands before everything but paid
 --  partial   a part is confirmed, open = nothing is
 --  no_bill   the current month has no bill yet, vacant = nobody rents it now and nobody is about to
---  unclear   anything these words would be wrong for: a deposit was used, a bill was stopped, another lease in the month, one bill for several months, a past month without a bill
+--  unclear   anything these words would be wrong for: a deposit was used, a bill was stopped, another lease in the month, one bill for several months or from one month into the next, a past month without a bill, a report that waits on the lease before
 CREATE FUNCTION app.owner_space_month(p_org uuid,p_homes uuid[],p_months date[]) RETURNS TABLE(property_id uuid,unit_id uuid,room_id uuid,month date,state text,day date,today date,billed boolean,rest_minor bigint,currency text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  SELECT s.property_id,s.unit_id,s.room_id,s.first,v.state,
@@ -44,7 +44,10 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
      JOIN public.payments p ON p.org_id=a.org_id AND p.id=a.payment_id AND p.status::text='confirmed' WHERE a.org_id=p_org AND a.invoice_id=i.id) c
    WHERE i.org_id=p_org AND i.lease_id=cl.id AND i.status::text NOT IN ('draft','void') AND i.total_minor>0
     AND ((i.period_start>=s.first AND i.period_start<s.after) OR (i.period_start<s.first AND i.period_end>=s.after-1))) b
- CROSS JOIN LATERAL (SELECT max(p.paid_on) AS day FROM public.payments p WHERE p.org_id=p_org AND p.lease_id=cl.id AND p.status::text='submitted' AND NOT p.is_deposit) w
+ CROSS JOIN LATERAL (SELECT max(p.paid_on) FILTER (WHERE p.lease_id=cl.id) AS day,coalesce(bool_or(p.lease_id<>cl.id),false) AS before FROM public.payments p JOIN public.leases l ON l.org_id=p.org_id AND l.id=p.lease_id
+   WHERE p.org_id=p_org AND l.unit_id=s.unit_id AND l.target_room_id IS NOT DISTINCT FROM s.room_id AND p.status::text='submitted' AND NOT p.is_deposit) w
+ -- A bill from the 15th to the 14th began in the month before, so this one isn't without.
+ CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM public.invoices i WHERE i.org_id=p_org AND i.lease_id=cl.id AND i.status::text NOT IN ('draft','void') AND i.total_minor>0 AND i.period_start<s.first AND i.period_end>=s.first) AS runs) e
  -- Another lease of this room, or one for the whole home it is in: with a bill in the month; or not over, and either about to begin in an empty room or not for the same space.
  CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM public.leases l WHERE l.org_id=p_org AND l.unit_id=s.unit_id AND l.id IS DISTINCT FROM cl.id AND (l.target_room_id IS NULL OR s.room_id IS NULL OR l.target_room_id=s.room_id)
    AND ((l.status::text IN ('active','pending_signature') AND (cl.id IS NULL OR l.target_room_id IS DISTINCT FROM s.room_id))
@@ -52,8 +55,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
      AND ((i.period_start>=s.first AND i.period_start<s.after) OR (i.period_start<s.first AND i.period_end>=s.after-1))))) AS other) o
  CROSS JOIN LATERAL (SELECT s.first=date_trunc('month',s.today)::date AS now) t
  CROSS JOIN LATERAL (SELECT CASE WHEN o.other OR b.odd THEN 'unclear' WHEN cl.id IS NULL THEN CASE WHEN t.now THEN 'vacant' ELSE 'unclear' END
-   WHEN b.n=0 THEN CASE WHEN NOT t.now THEN 'unclear' WHEN w.day IS NOT NULL THEN 'reported' ELSE 'no_bill' END
-   WHEN b.confirmed>=b.total THEN 'paid' WHEN w.day IS NOT NULL THEN 'reported' WHEN b.confirmed>0 THEN 'partial' ELSE 'open' END AS state) v
+   WHEN b.n=0 THEN CASE WHEN NOT t.now OR e.runs THEN 'unclear' WHEN w.day IS NOT NULL THEN 'reported' WHEN w.before THEN 'unclear' ELSE 'no_bill' END
+   WHEN b.confirmed>=b.total THEN 'paid' WHEN w.day IS NOT NULL THEN 'reported' WHEN w.before THEN 'unclear' WHEN b.confirmed>0 THEN 'partial' ELSE 'open' END AS state) v
 $$;
 
 -- Private. The homes of the version of a report that its page shows, as app.statement_document works them out, and the sum it leads with. No row = that page shows no report.
@@ -83,7 +86,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  SELECT CASE WHEN r.issued>0 AND r.other=0 AND r.readable AND r.day IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object('state','ready','day',r.day,'sum',CASE WHEN p_sums AND r.issued=1 THEN r.sum::text END,'currency',CASE WHEN p_sums AND r.issued=1 AND r.sum IS NOT NULL THEN r.currency END))
   WHEN r.issued=0 AND r.other=0 AND r.gone=0 AND NOT EXISTS (SELECT 1 FROM public.owner_statements s WHERE s.org_id=p_org AND s.owner_contact_id=p_contact AND s.status::text='issued' AND s.period_start>=(p_month+interval '1 month')::date)
    AND EXISTS (SELECT 1 FROM public.leases l JOIN public.property_owners po ON po.org_id=l.org_id AND po.property_id=l.property_id AND po.owner_contact_id=p_contact AND po.effective_from<=p_day AND (po.effective_to IS NULL OR po.effective_to>p_day)
-    WHERE l.org_id=p_org AND l.property_id=ANY(p_homes) AND l.status::text IN ('active','ended','terminated') AND l.term && daterange(p_month,(p_month+interval '1 month')::date)) THEN '{"state":"not_yet"}'::jsonb
+    WHERE l.org_id=p_org AND l.property_id=ANY(p_homes) AND l.status::text IN ('active','ended','terminated') AND l.term*daterange(p_month,(p_month+interval '1 month')::date) && daterange(po.effective_from,po.effective_to)) THEN '{"state":"not_yet"}'::jsonb
   ELSE '{"state":"button"}'::jsonb END
  FROM (SELECT count(*) FILTER (WHERE s.status::text='issued') AS issued,count(*) FILTER (WHERE s.status::text='draft') AS other,count(*) FILTER (WHERE s.status::text='void') AS gone,
    coalesce(bool_and(coalesce(app.owner_report_reader(s.id,c.user_id,h.homes,p_day) AND h.homes<@p_homes,false)) FILTER (WHERE s.status::text='issued'),false) AS readable,
