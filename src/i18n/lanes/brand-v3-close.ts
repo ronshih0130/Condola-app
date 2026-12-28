@@ -1,5 +1,7 @@
 import type { Locale } from "../index";
 
+export const monthCloseContactHref = "mailto:service@condola.app";
+
 const zh = {
   lead: "{month} 月月結：還有 {n} 件事尚未處理完。", leadDone: "{month} 月月結：所有項目皆已處理完。",
   hintFirst: "全部處理完才能月結。", hint: "月結後，{month} 月的金額就固定了；要改只能更正並重新交付。",
@@ -21,6 +23,8 @@ const zh = {
   // MGT-182, Design 2026-12-23 (word for word) and its approved strings 5, 6, 17, 20, 21 and 22. {month} is the report's month.
   undelivered: "{n} 份屋主報表尚未交付",
   earlierReport: "{month} 月報表尚未製作，請先產生 {month} 月的報表。", goReport: "前往 {month} 月",
+  changedReport: "{month} 月報表產生後，資料已有變動。請先更正 {month} 月的報表，再產生此份報表。",
+  changedReportBlocked: "{month} 月報表產生後，資料已有變動，但目前無法在租多啦更正。請聯絡租多啦。",
   mixed: "物件幣別不同，目前無法產生報表。",
   payment: "繳款或支出已變動，請更正報表。", transfer: "匯給屋主的款項紀錄已變動，請更正報表。", opening: "報表製作後，資料已有變動，請更正報表。",
   askColleague: "{month} 月報表尚未處理完成，請由管理員，或可以製作屋主報表的同事處理。",
@@ -52,6 +56,8 @@ const en: typeof zh = {
   confirmClose: "Close month", cancel: "Cancel",
   undelivered: "Owner reports not delivered yet · {n}",
   earlierReport: "The {month} report hasn't been made yet. Please make the {month} report first.", goReport: "Go to {month}",
+  changedReport: "Something changed after the {month} report was made. Please correct the {month} report before making this one.",
+  changedReportBlocked: "Something changed after the {month} report was made, but it can't be corrected in Condola right now. Please contact Condola support.",
   mixed: "These properties use different currencies, so the report can't be made right now.",
   payment: "Payments or expenses have changed. Please correct the report.", transfer: "The record of transfers to the owner has changed. Please correct the report.", opening: "Something changed after this report was made. Please correct the report.",
   askColleague: "The {month} report still needs work. Please ask an administrator, or a colleague who can prepare owner reports.",

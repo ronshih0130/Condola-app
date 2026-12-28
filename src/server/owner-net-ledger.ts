@@ -36,6 +36,7 @@ export type RecordStatementVersionInput = { statementId: string; requestId: stri
 const unavailable = { state: "unavailable" as const };
 function validSession(s: Session) { return !s.needsSandbox && [s.userId,s.orgId].every(isUuid) && ["live","sandbox"].includes(s.environment); }
 function writer(s: Session) { return validSession(s) && s.kind === "staff" && can(s,"stmt.generate"); }
+export { writer as isStatementWriter };
 async function statementFor(client: Client, s: Pick<Session, "orgId">, id: string) {
   return (await client.query<Statement>(`SELECT st.id::text,st.owner_contact_id::text,st.currency::text,st.period_start::text,st.period_end::text,st.status::text,
     cu.minor_unit,st.issued_at::text,

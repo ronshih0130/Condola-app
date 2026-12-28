@@ -16,7 +16,7 @@ import { calculatedTerms, statementLines } from "@/server/statement-groups";
 import { statementPreview } from "@/server/statement-preview";
 import { reportChargeRows } from "@/server/report-charge-rows";
 import { previewEarlierReport } from "@/server/owner-report-check";
-import { monthCloseCopy } from "@/i18n/lanes/brand-v3-close";
+import { monthCloseContactHref, monthCloseCopy } from "@/i18n/lanes/brand-v3-close";
 import { monthLabel } from "@/components/v3/m/month-close";
 import { taipeiToday } from "@/server/money";
 import { leftNote } from "@/server/report-left-over-rules";
@@ -24,7 +24,7 @@ import { LeftOverNote } from "@/components/v3/m/left-over-note";
 import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
 import { openRentText } from "@/i18n/lanes/brand-v3-settled-staff";
 import { displaySampleName } from "@/server/sandbox-data";
-import { ReportPreviewFailedV4, ReportPreviewV4 } from "@/components/v4/report-preview";
+import { ReportPreviewFailedV4, ReportPreviewV4, reportRoles } from "@/components/v4/report-preview";
 import { pageBrandV4 } from "@/server/brand-v4";
 
 export const dynamic = "force-dynamic";
@@ -58,7 +58,8 @@ export default async function StatementPreviewPage({
   const month = params.month && /^\d{4}-\d{2}$/.test(params.month) ? params.month : "";
   const owner = params.owner ?? "";
   if (!month || !/^[0-9a-f-]{36}$/i.test(owner)) redirect("/m/statements");
-  const v4 = async () => await brandV3EnabledForOrg(session.orgId) && await pageBrandV4(session.orgId);
+  let useV4: boolean | undefined;
+  const v4 = async () => useV4 ??= await brandV3EnabledForOrg(session.orgId) && await pageBrandV4(session.orgId);
   const failure = async () => await v4() ? <ReportPreviewFailedV4 session={session} href={`/m/statements/preview?owner=${encodeURIComponent(owner)}&month=${month}`} /> : <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;
   const roster = await statementRoster(session, month).catch(() => null);
   if (!roster) return failure();
@@ -72,18 +73,33 @@ export default async function StatementPreviewPage({
   // MGT-182-AC6: what has to be done before this report, in the place of 「產生報表」. The server refuses too.
   // In 4.0 whoever may see the preview is told: its sum lacks that month.
   const earlier = can(session, "stmt.generate") || await v4() ? await previewEarlierReport(session, owner, month) : null;
+  const required = earlier && "unreadable" in earlier ? earlier : null;
   const preview = await statementPreview(session, owner, month).catch(() => undefined);
-  if (preview === undefined && !earlier?.unreadable) return failure();
+  if (preview === undefined && !required?.unreadable) return failure();
   const v3 = await brandV3EnabledForOrg(session.orgId);
+  const modern = v3 && await v4();
+  // MGT-182-AC11: in 3.0 a viewer sees the warning only, never instructions to make a missing report. The amounts are read already:
+  // when this last look fails, the page stands without the warning.
+  const note = v3 && !modern && !can(session, "stmt.generate") ? await previewEarlierReport(session, owner, month).catch(() => null) : earlier;
+  const close = monthCloseCopy(session.locale), today = taipeiToday();
+  const button = modern ? "b4-btn pri" : "btn pri";
+  const warning = v3 && note && "correctionId" in note && note.currency === (preview?.currency ?? row.currency)
+    ? <div className={modern ? "b4-note warn" : "alert warn"} role="status" data-testid="changed-report-warning">
+      <p>{translate(close, note.why ? "changedReportBlocked" : "changedReport", { month: monthLabel(note.month, today, session.locale) })}</p>
+      {note.why ? <a className={button} href={monthCloseContactHref}>{close.contact}</a>
+        : note.correctionId ? <Link className={button} href={`/m/statements/${note.correctionId}#correct`}>{close.correct}</Link>
+        : <p>{reportRoles(t)}</p>}
+    </div> : null;
   const copy = billingPreviewCopy(session.locale);
   // MGT-197-AC5: without a fee setting the refusal stands where 「產生報表」 would be. The server refuses too.
   const fee = ownerFeeCopy(session.locale), unset = v3 && (preview ? !preview.rule : !row.fee_rule);
   const left = v3 && preview?.left ? leftNote(preview.left.lines, preview.currency, month, session.locale, preview.left.rent) : null;
-  if (v3 && await v4()) return <ReportPreviewV4 session={session} row={row} month={month} today={taipeiToday()} preview={preview ?? null} left={left} earlier={earlier} unset={unset} changed={params.changed === "1"}
+  if (modern) return <ReportPreviewV4 session={session} row={row} month={month} today={today} preview={preview ?? null} left={left} earlier={required} warning={warning} rolesSaid={Boolean(warning && note && "correctionId" in note && !note.why && !note.correctionId)} unset={unset} changed={params.changed === "1"}
     generate={<PreviewGenerateForm ownerId={row.owner_id} month={month} label={t("s_705a524")} fingerprint={preview?.fingerprint} />} />;
-  const close = monthCloseCopy(session.locale), earlierMonth = earlier && { owner: row.owner_name, month: monthLabel(earlier.month, taipeiToday(), session.locale) };
+  const earlierMonth = required && { owner: row.owner_name, month: monthLabel(required.month, today, session.locale) };
   return (
     <>
+      {warning}
       <PageHeader title={row.owner_name} crumb={<Link href="/m/statements">{t("i_nav_stmt")}</Link>} />
       <p className="muted">{month}</p>
       <div className="card" style={{ maxWidth: 640 }}>
@@ -96,7 +112,7 @@ export default async function StatementPreviewPage({
           </p>
           {params.changed === "1" ? <p className="alert" role="alert">{copy.changed}</p> : null}
           {preview ? <StatementAmounts preview={preview} locale={session.locale} v3={v3} />
-            : earlier?.unreadable ? null : <p className="small">{t("i_preview_pending")}</p>}
+            : required?.unreadable ? null : <p className="small">{t("i_preview_pending")}</p>}
           {/* MGT-236-AC15: what the owner will read about the amounts below 0. */}
           {v3 && preview ? <SettledNotes notes={{ settledTaken: preview.settledTaken, settledOpen: preview.settledOpen?.filter(open => open.taken) }} currency={preview.currency} locale={session.locale} /> : null}
           {/* MGT-236-AC12: rent that this report can't take back either. The settlement's page has the way to collect it. */}
@@ -104,11 +120,11 @@ export default async function StatementPreviewPage({
             rent: statementSignedMoney(BigInt(open.rent), preview.currency, session.locale), net: statementSignedMoney(BigInt(open.net), preview.currency, session.locale) }, session.locale)}</p>)}
           {/* MGT-228-AC1: what this report can't deduct. For staff only, and it doesn't stop them. */}
           {left ? <LeftOverNote note={left} ownerId={row.owner_id} may={key => can(session, key)} /> : null}
-          {earlierMonth && earlier?.unreadable ? <div className="alert warn" role="status" data-testid="earlier-report-unreadable"><p>{earlier.unreadable.fixable ? translate(close, "unreadCorrect", earlierMonth)
-              : translate(close, "blocked", { before: earlierMonth.month, month: monthLabel(month, taipeiToday(), session.locale) })}</p>
-            {earlier.unreadable.fixable && <Link className="btn pri" href={`/m/statements/${earlier.unreadable.statementId}#correct`}>{close.correct}</Link>}</div>
+          {earlierMonth && required?.unreadable ? <div className="alert warn" role="status" data-testid="earlier-report-unreadable"><p>{required.unreadable.fixable ? translate(close, "unreadCorrect", earlierMonth)
+              : translate(close, "blocked", { before: earlierMonth.month, month: monthLabel(month, today, session.locale) })}</p>
+            {required.unreadable.fixable && <Link className="btn pri" href={`/m/statements/${required.unreadable.statementId}#correct`}>{close.correct}</Link>}</div>
             : earlierMonth ? <div className="alert warn" role="status" data-testid="earlier-report-missing"><p>{translate(close, "earlierReport", earlierMonth)}</p>
-            <Link className="btn pri" href={`/m/statements/preview?owner=${encodeURIComponent(owner)}&month=${earlier!.month}`}>{translate(close, "goReport", earlierMonth)}</Link></div>
+            <Link className="btn pri" href={`/m/statements/preview?owner=${encodeURIComponent(owner)}&month=${required!.month}`}>{translate(close, "goReport", earlierMonth)}</Link></div>
             : unset ? <div className="alert warn" role="status" data-testid="owner-fee-missing"><p>{fee.refused.replace("{owner}", row.owner_name)}</p>
             {session.role === "admin" && session.customRole?.assigned !== true
               ? <Link className="btn pri" href={`/m/owners/${encodeURIComponent(owner)}/billing?report=${month}#management-fee`}>{fee.link}</Link>
