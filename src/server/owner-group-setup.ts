@@ -30,11 +30,15 @@ export async function ownerGroupMenu(session: Session): Promise<boolean> {
 }
 
 /** `name` = what LINE calls the group. `silent` = why the helper says nothing there: "off" or "channel"; null = it answers. `owners` = whom the helper knows in the group, with how
- * many homes it answers about for them. `others` = a tenant or vendor is in it, so no home is answered about. `joinedAt` = when somebody last joined, whoever it was. */
-export type OwnerGroup = { id: string; name: string; startedAt: string; silent: string | null; owners: { name: string; homes: number }[]; others: boolean; joinedAt: string | null };
+ * many homes it answers about for them. `hand` = the owners the company added itself: `off` = why they don't count now; missing = they do. `others` = a tenant or vendor is in it, so no home is answered about. `joinedAt` = when somebody last joined, whoever it was. */
+export type OwnerGroup = { id: string; name: string; startedAt: string; silent: string | null; owners: { name: string; homes: number }[]; hand: OwnerByHand[]; others: boolean; joinedAt: string | null };
+/** paused = somebody unknown has left the group, stopped = the owner ended it, gone = they own no home here any more. */
+export type OwnerByHand = { id: string; name: string; off?: "paused" | "stopped" | "gone"; informedAt: string };
+/** An owner of the company who could be added, with the names of their homes. */
+export type OwnerToAdd = { id: string; name: string; homes: string[] };
 /** The group behind the button in LINE. `name` null = LINE didn't say it yet, so there is no start. */
 export type OwnerGroupStart = { name: string | null; started: boolean };
-export type OwnerGroupPage = { /** ownerGroupsOpen. Off with groups left: the page still opens, so that they can be stopped. */ on: boolean; company: string; groups: OwnerGroup[];
+export type OwnerGroupPage = { /** ownerGroupsOpen. Off with groups left: the page still opens, so that they can be stopped. */ on: boolean; company: string; groups: OwnerGroup[]; /** For 「新增屋主」. Only with the list. */ owners?: OwnerToAdd[];
   /** undefined = the page was opened without a link, null = the link doesn't work, whatever the reason. */ start?: OwnerGroupStart | null };
 
 /** Null = this person or this company has no such page. A failed read throws. `token` = what the link carries, null = no link. */
@@ -46,7 +50,7 @@ export async function ownerGroupPage(input: Session, token: string | null): Prom
     const groups = (await client.query<{ groups: OwnerGroup[] }>("SELECT app.owner_group_list($1) AS groups", [session.orgId])).rows[0].groups;
     if (!on && !groups.length) return null;
     const company = (await client.query<{ name: string }>("SELECT name FROM organizations WHERE id=$1", [session.orgId])).rows[0].name;
-    if (token === null) return { on, company, groups };
+    if (token === null) return { on, company, groups, owners: on && groups.length ? (await client.query<{ owners: OwnerToAdd[] }>("SELECT app.owner_group_addable($1) AS owners", [session.orgId])).rows[0].owners : [] };
     const start = START_TOKEN.test(token) ? (await client.query<{ start: OwnerGroupStart | null }>("SELECT app.owner_group_waiting($1,$2) AS start", [session.orgId, startTokenHash(token)])).rows[0].start : null;
     return { on, company, groups, start };
   }, session, { isolation: "repeatable read", readOnly: true });

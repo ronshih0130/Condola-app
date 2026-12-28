@@ -3745,7 +3745,7 @@ test("MGT-185a-AC5/AC10 bulk security deposit registry covers every entry with t
   assert.deepEqual(gated, Object.values(importDepositGatePaths).sort());
 });
 
-test("PLT-60 the owners' group page and both presses on it are for admin and manager of a live company on 4.0, whoever asks", async () => {
+test("PLT-60 the owners' group page and every press on it are for admin and manager of a live company on 4.0, whoever asks", async () => {
   const good = { kind:"staff", role:"admin", userId:UNIT, orgId:ORG, environment:"live", customRole:undefined as unknown }, link = requireHere("./line/group-link") as typeof import("./line/group-link"), token = link.startTokenOf("key", "channel", "group", new Date());
   const nobody: [string, object, boolean][] = [["accountant", { ...good, role:"accountant" }, true], ["maintenance", { ...good, role:"maintenance" }, true], ["an owner", { ...good, kind:"owner", role:null }, true],
     ["a tenant", { ...good, kind:"tenant", role:null }, true], ["a vendor", { ...good, kind:"vendor", role:null }, true], ["a sandbox", { ...good, environment:"sandbox" }, true],
@@ -3759,7 +3759,7 @@ test("PLT-60 the owners' group page and both presses on it are for admin and man
     const setup = compile(read("src/server/owner-group-setup.ts"), mocks) as typeof import("./owner-group-setup");
     const actions = compile(read("src/server/owner-group-setup-actions.ts"), { ...mocks, "./owner-group-setup":setup }) as typeof import("./owner-group-setup-actions");
     assert.equal(await setup.ownerGroupPage(session as never, token), null, who); assert.equal(await setup.ownerGroupMenu(session as never), false, who);
-    for (const press of [() => actions.startOwnerGroup({ org:ORG, token }), () => actions.stopOwnerGroup({ org:ORG, group:UNIT })]) await assert.rejects(press(), /404/, who);
+    for (const press of [() => actions.startOwnerGroup({ org:ORG, token }), () => actions.stopOwnerGroup({ org:ORG, group:UNIT }), () => actions.addGroupOwner({ org:ORG, group:UNIT, owner:UNIT, told:true }), () => actions.keepGroupOwner({ org:ORG, group:UNIT, owner:UNIT, keep:false })]) await assert.rejects(press(), /404/, who);
   }
 });
 
@@ -3771,7 +3771,7 @@ test("PLT-60 a start reaches the database as a hash, a lost answer is asked agai
     "./db": { tx: async (_user: string, run: (c: unknown) => Promise<unknown>) => run({ query: async (sql: string, values: unknown[]) => { calls.push([sql.match(/app\.(\w+)/)![1], values]); const said = answers.shift() ?? "ok"; if (said instanceof Error) throw said; return { rows:[{ said }] }; } }) },
   };
   const setup = compile(read("src/server/owner-group-setup.ts"), mocks);
-  const { startOwnerGroup: start, stopOwnerGroup: stop } = compile(read("src/server/owner-group-setup-actions.ts"), { ...mocks, "./owner-group-setup":setup }) as typeof import("./owner-group-setup-actions");
+  const { startOwnerGroup: start, stopOwnerGroup: stop, addGroupOwner: add, keepGroupOwner: keep } = compile(read("src/server/owner-group-setup-actions.ts"), { ...mocks, "./owner-group-setup":setup }) as typeof import("./owner-group-setup-actions");
   const is = async (run: () => Promise<string>, said: (string | Error)[], result: string, asked: number, again: number) => { calls.length = paths.length = 0; answers = [...said]; assert.deepEqual([await run(), calls.length, paths.length], [result, asked, again], JSON.stringify([said.map(String), result])); };
   const press = () => start({ org:ORG, token }), lost = new Error("lost");
   await is(press, ["ok"], "ok", 1, 1); assert.deepEqual(calls, [["owner_group_start", [ORG, link.startTokenHash(token)]]]); await is(press, [lost, "ok"], "ok", 2, 1); await is(press, [lost, lost], "failed", 2, 0);
@@ -3779,6 +3779,13 @@ test("PLT-60 a start reaches the database as a hash, a lost answer is asked agai
   for (const wrong of [{ org:UNIT, token }, { org:ORG, token:"x" }, { org:ORG, token:7 }, { org:ORG, token:[token] }, null]) await is(() => start(wrong as never), [], "changed", 0, 0);
   const end = () => stop({ org:ORG, group:UNIT }); await is(end, ["ok"], "ok", 1, 0); assert.deepEqual(calls, [["owner_group_end", [ORG, UNIT]]]); await is(end, ["missing"], "ok", 1, 0); await is(end, [lost, "missing"], "ok", 2, 0); await is(end, [lost, lost], "failed", 2, 0);
   await is(() => stop({ org:UNIT, group:UNIT }), [], "changed", 0, 0); for (const group of ["x", 7, undefined]) await is(() => stop({ org:ORG, group } as never), [], "failed", 0, 0);
+  // An owner added by hand: 「已告知這位屋主」 goes along, and without it nothing is asked of the database.
+  const by = { org:ORG, group:UNIT, owner:UNIT }, adding = () => add({ ...by, told:true }), still = () => keep({ ...by, keep:true });
+  await is(adding, ["ok"], "ok", 1, 0); assert.deepEqual(calls, [["owner_group_hand_add", [ORG, UNIT, UNIT, true]]]); await is(adding, [lost, "ok"], "ok", 2, 0); await is(adding, [lost, lost], "failed", 2, 0); await is(adding, ["stopped"], "ownerStopped", 1, 0); await is(adding, ["missing"], "changed", 1, 0); await is(adding, ["not_told"], "failed", 1, 0);
+  await is(still, ["ok"], "ok", 1, 0); assert.deepEqual(calls, [["owner_group_hand_keep", [ORG, UNIT, UNIT, true]]]); await is(still, ["missing"], "changed", 1, 0); await is(still, [lost, lost], "failed", 2, 0);
+  for (const told of [false, undefined, "true"]) await is(() => add({ ...by, told } as never), [], "failed", 0, 0); await is(() => keep(by as never), [], "failed", 0, 0);
+  for (const wrong of [{ ...by, owner:"x" }, { ...by, group:7 }]) { await is(() => add({ ...wrong, told:true } as never), [], "failed", 0, 0); await is(() => keep({ ...wrong, keep:true } as never), [], "failed", 0, 0); }
+  await is(() => add({ ...by, org:UNIT, told:true }), [], "changed", 0, 0); await is(() => keep({ ...by, org:UNIT, keep:true }), [], "changed", 0, 0);
 });
 
 test("PLT-60 the button in the group leads everybody the same way: to the page, or to the sign-in and then the page", async () => {

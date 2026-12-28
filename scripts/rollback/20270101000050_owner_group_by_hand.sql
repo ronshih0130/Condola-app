@@ -1,0 +1,50 @@
+-- Back to the version before. Put the previous app version back first: the new one calls these functions. The owners added by hand go, so their homes aren't answered about any more;
+-- public.audit_log keeps who added them, who had told them and when.
+BEGIN;
+SET LOCAL lock_timeout='5s';
+SET LOCAL statement_timeout='60s';
+CREATE OR REPLACE FUNCTION app.owner_group_linked(p_group uuid) RETURNS TABLE(contact_id uuid,fresh boolean)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT o.id,bool_or(p.seen_at>clock_timestamp()-interval '1 day') FROM app.owner_groups g JOIN app.owner_group_people p ON p.group_id=g.id AND p.seen_at>p.left_at
+  CROSS JOIN LATERAL app.owner_group_owner_of(g.org_id,g.line_channel_id,p.identity_id) AS o(id)
+ WHERE g.id=p_group AND g.ended_at IS NULL
+  AND NOT app.owner_group_ended_by(g.line_channel_id,g.group_hash,g.org_id,o.id)
+ GROUP BY o.id
+$$;
+CREATE OR REPLACE FUNCTION app.owner_group_moved(p_channel uuid,p_group_hash text,p_people text[],p_left boolean,p_at timestamptz) RETURNS jsonb
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
+DECLARE g app.owner_groups:=app.owner_group_of(p_channel,p_group_hash); v_hash text;
+BEGIN
+ IF g.id IS NULL THEN RETURN NULL; END IF;
+ FOREACH v_hash IN ARRAY coalesce(p_people,'{}') LOOP PERFORM app.owner_group_note(g.id,v_hash,p_left,p_at); END LOOP;
+ IF p_left THEN RETURN '{"do":"silent"}'; END IF;
+ UPDATE app.owner_groups x SET people_joined_at=greatest(x.people_joined_at,p_at) WHERE x.id=g.id;
+ RETURN app.owner_group_joined(p_channel,p_group_hash);
+END $$;
+CREATE OR REPLACE FUNCTION app.owner_group_finish(p_group uuid,p_why text) RETURNS void
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE g app.owner_groups; uid uuid:=auth.uid();
+BEGIN
+ UPDATE app.owner_groups x SET ended_at=clock_timestamp(),ended_why=p_why,shown_name=NULL WHERE x.id=p_group AND x.ended_at IS NULL RETURNING x.* INTO g;
+ IF g.id IS NULL THEN RETURN; END IF;
+ DELETE FROM app.owner_group_people p WHERE p.group_id=g.id;
+ INSERT INTO public.audit_log(org_id,actor_user_id,actor_role,table_name,row_id,action,event_type,new_row)
+  VALUES(g.org_id,uid,CASE WHEN uid IS NULL THEN 'app' ELSE 'authenticated' END,'owner_groups',g.id::text,'update','owner_group_ended',jsonb_build_object('why',p_why));
+END $$;
+CREATE OR REPLACE FUNCTION app.owner_group_list(p_org uuid) RETURNS jsonb
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ PERFORM app.owner_group_may(p_org);
+ RETURN coalesce((SELECT jsonb_agg(jsonb_build_object('id',g.id,'name',g.shown_name,'startedAt',g.started_at,'silent',app.owner_group_silent(g.id),'others',app.owner_group_others(g.id),'joinedAt',g.people_joined_at,
+   'owners',(SELECT coalesce(jsonb_agg(jsonb_build_object('name',c.display_name,'homes',(SELECT count(DISTINCT h.property_id) FROM app.owner_group_homes(g.id) h JOIN public.property_owners po ON po.org_id=g.org_id AND po.property_id=h.property_id AND po.owner_contact_id=c.id
+     JOIN public.organizations o ON o.id=g.org_id WHERE po.effective_from<=(now() AT TIME ZONE o.timezone)::date AND (po.effective_to IS NULL OR po.effective_to>(now() AT TIME ZONE o.timezone)::date))) ORDER BY c.display_name,c.id),'[]'::jsonb)
+     FROM app.owner_group_linked(g.id) l JOIN public.contacts c ON c.org_id=g.org_id AND c.id=l.contact_id)) ORDER BY g.started_at DESC,g.id)
+  FROM app.owner_groups g WHERE g.org_id=p_org AND g.ended_at IS NULL),'[]'::jsonb);
+END $$;
+DROP FUNCTION app.owner_group_addable(uuid),
+ app.owner_group_hand_keep(uuid,uuid,uuid,boolean),
+ app.owner_group_hand_add(uuid,uuid,uuid,boolean),
+ app.owner_group_hand_log(uuid,uuid,text,uuid),
+ app.owner_group_hand_off(uuid,uuid);
+DROP TABLE app.owner_group_hand;
+COMMIT;

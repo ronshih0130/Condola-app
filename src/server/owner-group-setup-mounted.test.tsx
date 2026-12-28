@@ -11,14 +11,14 @@ import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mount
 const pictures = process.env.OWNER_GROUP_PICTURES, c = ownerGroupSetupCopy["zh-TW"];
 const source = `
   import React, { useState } from "react"; import { createRoot } from "react-dom/client"; import { OwnerGroupsV4 } from "./src/components/v4/owner-groups";
-  window.calls = []; window.answers = { start:"ok", stop:"ok" };
-  window.one = over => ({ id:"g1", name:"範例大樓屋主群", startedAt:"2026-12-27T02:00:00Z", silent:null, owners:[{ name:"王範例", homes:2 }], others:false, joinedAt:null, ...over });
+  window.calls = []; window.answers = { start:"ok", stop:"ok", add:"ok", keep:"ok" };
+  window.one = over => ({ id:"g1", name:"範例大樓屋主群", startedAt:"2026-12-27T02:00:00Z", silent:null, owners:[{ name:"王範例", homes:2 }], hand:[], others:false, joinedAt:null, ...over });
   const run = async (what, input) => { window.calls.push([what, input]); if (window.slow) await new Promise(done => { window.answer = done; }); const said = window.answers[what]; if (said === "lost") throw new Error("lost"); return said; };
   function App() { const [view, set] = useState({ on:true, company:"範例管理公司", groups:[], token:null, locale:"zh-TW" }); window.show = more => set(old => ({ ...old, ...more })); window.go = address => { window.address = address; };
-    return <OwnerGroupsV4 key={view.token} locale={view.locale} org="org" token={view.token} linkLine={view.linkLine} page={{ on:view.on, company:view.company, groups:view.groups, ...("start" in view ? { start:view.start } : {}) }} startGroup={input => run("start", input)} stopGroup={input => run("stop", input)} />; }
+    return <OwnerGroupsV4 key={view.token} locale={view.locale} org="org" token={view.token} linkLine={view.linkLine} page={{ on:view.on, company:view.company, groups:view.groups, owners:view.owners ?? [], ...("start" in view ? { start:view.start } : {}) }} startGroup={input => run("start", input)} stopGroup={input => run("stop", input)} addOwner={input => run("add", input)} keepOwner={input => run("keep", input)} />; }
   createRoot(document.getElementById("root")).render(<App />);
 `;
-type Fake = { calls: [string, Record<string, unknown>][]; answers: { start: string; stop: string }; show: (more: object) => void; go: (address: string) => void; address: string; one: (over?: object) => object; slow?: boolean; answer: () => void; refreshed?: number };
+type Fake = { calls: [string, Record<string, unknown>][]; answers: { start: string; stop: string; add: string; keep: string }; show: (more: object) => void; go: (address: string) => void; address: string; one: (over?: object) => object; slow?: boolean; answer: () => void; refreshed?: number };
 const run = <T,>(page: Page, what: (fake: Fake) => T) => page.evaluate(`(${what.toString()})(window)`) as Promise<T>;
 
 async function open(t: { after: (fn: () => Promise<void>) => void }) {
@@ -65,4 +65,21 @@ test("PLT-60 the list, why the helper is silent, and stopping", { timeout: 120_0
   await yes.click(); await yes.waitFor({ state: "detached" }); assert.deepEqual(await run(page, fake => fake.calls), [["stop", { org: "org", group: "g1" }]]); assert.equal(await run(page, fake => fake.refreshed), 1);
   await run(page, fake => fake.show({ on: false, groups: [fake.one({ silent: "off" })] })); await page.getByText(c.how[0]).waitFor({ state: "detached" }); // Switched off: nothing new.
   await button(page, `${c.stop} 範例大樓屋主群`).click(); await yes.click(); await yes.waitFor({ state: "detached" }); assert.equal(await run(page, fake => fake.address), "/m/more"); assert.deepEqual(broken, []);
+});
+test("PLT-60 an owner added by hand: the homes stand there first, 「已告知」 is needed, and a pause asks the manager", { timeout: 120_000 }, async t => {
+  if (!await mountedBrowserAvailable()) return t.skip("No local Chromium or Chrome");
+  const { page, broken, picture } = await open(t), box = page.getByTestId("owner-groups-v4"), text = () => box.innerText(), pick = page.getByTestId("owner-group-pick"), yes = page.getByTestId("owner-group-add-yes"), group = "範例大樓屋主群", calls = () => run(page, fake => fake.calls.splice(0));
+  await run(page, fake => fake.show({ groups: [fake.one()], owners: [{ id: "o1", name: "陳範例", homes: ["範例小屋", "範例大樓"] }, { id: "o2", name: "林範例", homes: ["範例之家"] }] }));
+  await button(page, `${c.add} ${group}`).click(); await page.getByRole("heading", { name: c.add }).waitFor(); assert.equal(await yes.isDisabled(), true); assert.equal(await page.getByLabel(c.told).isDisabled(), true); await picture("11-add");
+  await pick.selectOption("o1"); await page.getByText(c.addHomes.replace("{homes}", "範例小屋、範例大樓")).waitFor(); assert.equal(await yes.isDisabled(), true, "not before 「已告知」"); await page.getByLabel(c.told).check(); assert.equal(await yes.isDisabled(), false); await picture("12-add-chosen");
+  await pick.selectOption("o2"); assert.equal(await yes.isDisabled(), true, "another owner has to be told too"); await page.getByLabel(c.told).check();
+  for (const [answer, words] of [["failed", c.failed], ["lost", c.unsureStop], ["ownerStopped", c.ownerStopped]] as const) { await page.evaluate(`window.answers.add = ${JSON.stringify(answer)}`); await yes.click(); await page.getByRole("alert").getByText(words).waitFor(); } await calls();
+  await run(page, fake => { fake.answers.add = "ok"; }); await yes.click(); await yes.waitFor({ state: "detached" }); assert.deepEqual(await calls(), [["add", { org: "org", group: "g1", owner: "o2", told: true }]]); assert.equal(await run(page, fake => fake.refreshed), 1);
+  const by = (id: string, name: string, off?: string) => ({ id, name, informedAt: "2026-12-27T04:00:00Z", ...off ? { off } : {} });
+  await page.evaluate(`window.show({ groups: [window.one({ owners: [], hand: ${JSON.stringify([by("o2", "林範例"), by("o3", "黃範例", "paused"), by("o4", "吳範例", "stopped"), by("o5", "周範例", "gone")])} })] })`); await page.getByText(c.byHand.replace("{name}", "林範例").replace("{date}", "2026/12/27")).waitFor();
+  for (const [words, name] of [[c.handPaused, "黃範例"], [c.handStopped, "吳範例"], [c.handGone, "周範例"]]) assert.ok((await text()).includes(words.replace("{name}", name)), words); assert.ok(!(await text()).includes(c.noOwner)); await picture("13-by-hand");
+  assert.equal(await page.getByRole("button", { name: new RegExp(`^${c.stillHere}`) }).count(), 1, "only where it is asked"); await button(page, `${c.stillHere} 黃範例`).click(); await button(page, `${c.remove} 林範例`).click();
+  assert.deepEqual(await calls(), [["keep", { org: "org", group: "g1", owner: "o3", keep: true }], ["keep", { org: "org", group: "g1", owner: "o2", keep: false }]]);
+  await button(page, `${c.add} ${group}`).click(); assert.deepEqual(await pick.locator("option").allInnerTexts(), [c.choose, "陳範例"], "who is added isn't offered again"); await button(page, c.cancel).click();
+  await run(page, fake => fake.show({ on: false })); await button(page, `${c.add} ${group}`).waitFor({ state: "detached" }); assert.equal(await button(page, `${c.remove} 林範例`).count(), 1, "switched off: nothing new, and taking away still works"); assert.deepEqual(broken, []);
 });

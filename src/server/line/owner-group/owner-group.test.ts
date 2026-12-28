@@ -405,6 +405,9 @@ test("PLT-60 owners: who joined and who left goes to the database as hashes", as
   for (const [type, key, left] of [["memberJoined", "joined", false], ["memberLeft", "left", true]] as const) { assert.deepEqual(await s.answer(event(type, { [key]: { members: [{ userId: person }, { userId: other }] } })), { messages: [] }); assert.deepEqual(s.calls.at(-1)!.slice(3), [[hash(person), hash(other)], left, now]); }
   assert.deepEqual(s.tenants, []); assert.doesNotMatch(JSON.stringify(s.calls), new RegExp(`${person}|${other}`));
   const again = setup({ moved: step({ do: "silent" }) }); await again.answer(event("memberLeft", { left: { members: [{ userId: person }] } }), false); assert.equal(again.calls.length, 1, "said twice changes nothing, so it isn't left out");
+  // Somebody left and LINE doesn't say who: one empty entry, so whoever was added by hand pauses. A joining nobody can name isn't told like this.
+  for (const [members, sent] of [[undefined, [""]], [[{ type: "user" }], [""]], [[{ userId: person }, { type: "user" }], [hash(person), ""]], [[], []]] as const) { const one = setup({ moved: step({ do: "silent" }) }); await one.answer(event("memberLeft", { left: { members } })); assert.deepEqual(one.calls.at(-1)![3], sent); }
+  const joined = setup({ moved: step({ do: "silent" }) }); await joined.answer(event("memberJoined", { joined: { members: [{ type: "user" }] } })); assert.deepEqual(joined.calls.at(-1)![3], []);
 });
 
 const keys = { ...env, LINE_RECIPIENT_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64") }, userOf = (n: number) => "U" + n.toString(16).padStart(32, "0");

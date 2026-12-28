@@ -4,7 +4,7 @@ type Common = { at: Date; groupId: string; userId: string | null };
 export type HelperEvent = Common & (
   | { kind: "join" } | { kind: "leave" }
   /** People, not the helper, joined or left. */
-  | { kind: "joined"; people: string[] } | { kind: "parted"; people: string[] }
+  | { kind: "joined"; people: string[] } | { kind: "parted"; people: string[]; /** Somebody left and LINE didn't say who, so `people` isn't all of them. */ nameless?: true }
   /** `mentioned` = the helper itself was called; `others` = somebody else was; `called` = LINE itself marked the call, so no text was looked at for it. `text` has the @ names removed.
    * `text` and `mentioned` are made when somebody asks for them: until a group is started nobody does. */
   | { kind: "message" | "edit"; messageId: string; text: string; raw: string; mentioned: boolean; others: boolean; called: boolean }
@@ -54,7 +54,7 @@ export function readHelperEvent(event: WebhookEvent, destination: string): Helpe
   if (event.type === "memberJoined" || event.type === "memberLeft") {
     const joined = event.type === "memberJoined", members = record(joined ? body.joined : body.left)?.members;
     const people = (Array.isArray(members) ? members.slice(0, 100) : []).map(one => record(one)?.userId).filter((one): one is string => typeof one === "string" && USER_ID.test(one));
-    return joined ? { ...common, kind: "joined", people } : { ...common, kind: "parted", people };
+    return joined ? { ...common, kind: "joined", people } : { ...common, kind: "parted", people, ...(!Array.isArray(members) || people.length < members.length) && { nameless: true } };
   }
   if (event.type === "postback") {
     const data = record(body.postback)?.data;

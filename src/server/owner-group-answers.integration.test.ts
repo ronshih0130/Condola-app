@@ -14,7 +14,7 @@ import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
-const originalUrl = process.env.DATABASE_URL!, NAME = "20261231235990_owner_group_answers", STATES = "20270101000040_owner_group_states", POLICY = "test-policy-names-groups-and-ai";
+const originalUrl = process.env.DATABASE_URL!, NAME = "20261231235990_owner_group_answers", STATES = "20270101000040_owner_group_states", HAND = "20270101000050_owner_group_by_hand", POLICY = "test-policy-names-groups-and-ai";
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined, db: Client, channel: string, today: string;
 const q = async <T extends object = Record<string, unknown>>(sql: string, values: unknown[] = []) => (await db.query(sql, values)).rows as T[];
 const one = async <T = string>(sql: string, values: unknown[] = []) => Object.values((await q(sql, values))[0])[0] as T;
@@ -175,8 +175,8 @@ test("PLT-60 only the server may ask, and answers go after 90 days", async () =>
 });
 test("PLT-60 the undo takes the answers away, keeps what was spent, and the migration can come back", async () => {
   const body = () => one("SELECT string_agg(md5(prosrc),',' ORDER BY proname) FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname IN ('helper_ai_reserve','owner_group_purge')"), now = await body();
-  await q("INSERT INTO app.helper_ai_calls(purpose,reserved_nano) VALUES('owner_group',5)"); await db.query(readFileSync(`scripts/rollback/${STATES}.sql`, "utf8")); await db.query(readFileSync(`scripts/rollback/${NAME}.sql`, "utf8"));
+  await q("INSERT INTO app.helper_ai_calls(purpose,reserved_nano) VALUES('owner_group',5)"); await db.query(readFileSync(`scripts/rollback/${HAND}.sql`, "utf8")); await db.query(readFileSync(`scripts/rollback/${STATES}.sql`, "utf8")); await db.query(readFileSync(`scripts/rollback/${NAME}.sql`, "utf8"));
   assert.equal(await one("SELECT to_regclass('app.owner_group_answers')::text"), null); assert.equal(await one<number>("SELECT count(*)::int FROM app.helper_ai_calls WHERE purpose='owner_group'"), 1); assert.notEqual(await body(), now);
   await assert.rejects(as("service_role", "SELECT app.helper_ai_reserve('owner_group',1) v"), { code: "22023" });
-  await db.query(readFileSync(`supabase/migrations/${NAME}.sql`, "utf8")); await db.query(readFileSync(`supabase/migrations/${STATES}.sql`, "utf8")); assert.equal(await body(), now);
+  await db.query(readFileSync(`supabase/migrations/${NAME}.sql`, "utf8")); await db.query(readFileSync(`supabase/migrations/${STATES}.sql`, "utf8")); await db.query(readFileSync(`supabase/migrations/${HAND}.sql`, "utf8")); assert.equal(await body(), now);
 });

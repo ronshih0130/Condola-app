@@ -99,7 +99,7 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     // Both tables forget: the caller ends a tenants' group the same way.
     if (event.kind === "leave") { await deps.keep(() => store.removed(channelId, group, event.at), "owner_group_removed_not_saved"); return null; }
     // LINE tells it once. Saying it twice changes nothing.
-    if (event.kind === "parted") return act(await deps.keep(() => store.moved(channelId, group, at.people ?? [], true, event.at), "owner_group_parted_not_saved"));
+    if (event.kind === "parted") return act(await deps.keep(() => store.moved(channelId, group, [...at.people ?? [], /* Nobody we know, for all we can tell. */ ...event.nameless ? [""] : []], true, event.at), "owner_group_parted_not_saved"));
     if (!fresh || event.kind === "unsend") return null;
     if (event.kind === "join") return invite(event.groupId, at, event.at);
     if (event.kind === "joined") return act(await deps.keep(() => store.moved(channelId, group, at.people ?? [], false, event.at), "owner_group_joined_not_saved"));

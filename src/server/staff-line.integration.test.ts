@@ -23,7 +23,7 @@ import { disposableDbUrl } from "./test-disposable-db";
 import type { OrgRole, Session } from "./types";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
-const originalUrl = process.env.DATABASE_URL!, NAME = "20270101000020_staff_line", MEMBERS = "20270101000030_owner_group_members", STATES = "20270101000040_owner_group_states";
+const originalUrl = process.env.DATABASE_URL!, NAME = "20270101000020_staff_line", MEMBERS = "20270101000030_owner_group_members", STATES = "20270101000040_owner_group_states", HAND = "20270101000050_owner_group_by_hand";
 const secret = "local-test-secret", loginSecret = "local-login-secret", pepper = "local-test-pepper", destination = "U" + "f".repeat(32), tap = ownerGroupCopy.startButton;
 const env = { LINE_PLATFORM_ENABLED: "true", CONDOLA_ENV: "staging", HELPER_GROUP_TEST_UNTIL: new Date(Date.now() + 7 * 86_400_000).toISOString() };
 const lineId = () => "U" + randomBytes(16).toString("hex"), newGroup = () => "C" + randomBytes(16).toString("hex");
@@ -209,12 +209,12 @@ test("PLT-60 connect: who may call what, asked of the catalog and by trying", as
 test("PLT-60 connect: the undo takes everything away, groups in use and buttons that wait go on, and the migration can come back", async () => {
   const who = await staff(), used = await added(); await as(who, "SELECT app.owner_group_start($1,$2) v", [ORG_ID, startTokenHash(used.token)]); const waits = await added(); await connect(who);
   const body = () => one("SELECT md5(prosrc) FROM pg_proc WHERE oid='app.owner_group_heard(uuid,text,text,timestamptz,text,text[])'::regprocedure"), now = await body();
-  // The members (20270101000030) and the states (20270101000040) stand on it, so they go first and come back last.
-  await db.query(readFileSync(`scripts/rollback/${STATES}.sql`, "utf8")); await db.query(readFileSync(`scripts/rollback/${MEMBERS}.sql`, "utf8")); await db.query(readFileSync(`scripts/rollback/${NAME}.sql`, "utf8"));
+  // The members (20270101000030), the states (20270101000040) and the owners by hand (20270101000050) stand on it, so they go first and come back last.
+  await db.query(readFileSync(`scripts/rollback/${HAND}.sql`, "utf8")); await db.query(readFileSync(`scripts/rollback/${STATES}.sql`, "utf8")); await db.query(readFileSync(`scripts/rollback/${MEMBERS}.sql`, "utf8")); await db.query(readFileSync(`scripts/rollback/${NAME}.sql`, "utf8"));
   const first = readFileSync("supabase/migrations/20261231235985_owner_groups.sql", "utf8"), from = first.indexOf("AS $$", first.indexOf("CREATE FUNCTION app.owner_group_heard(")) + 5; assert.equal(await one("SELECT prosrc FROM pg_proc WHERE oid='app.owner_group_heard(uuid,text,text,timestamptz,text,text[])'::regprocedure"), first.slice(from, first.indexOf("$$;", from)), "the first version's body again");
   assert.deepEqual([await one("SELECT to_regclass('app.staff_line_accounts')::text"), await one("SELECT to_regclass('app.staff_line_flows')::text"), await one<number>("SELECT count(*)::int FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname IN ('owner_group_tap','staff_line_on','staff_line_save','staff_line_member_left')"), await one<number>("SELECT count(*)::int FROM pg_trigger WHERE tgname='staff_line_member_left'")], [null, null, 0, 0]);
   await q("UPDATE org_members SET status='suspended' WHERE user_id=$1", [who.userId]); assert.equal(await groupOf(used.where), ORG_ID); assert.equal(await heard(newGroup(), lineId()), null); const boss = await staff(); assert.equal(await as(boss, "SELECT app.owner_group_start($1,$2) v", [ORG_ID, startTokenHash(waits.token)]), "ok");
   // This version of the app on that database, as between the two steps of a release: the button opens the page, and nothing else changes.
   const between = await added(); assert.ok(between.said.includes("/line-group/") && between.said.includes(ownerGroupCopy.startTap)); assert.deepEqual(await send(says(lineId(), "大家好", between.where)), []);
-  await db.query(readFileSync(`supabase/migrations/${NAME}.sql`, "utf8")); await db.query(readFileSync(`supabase/migrations/${MEMBERS}.sql`, "utf8")); await db.query(readFileSync(`supabase/migrations/${STATES}.sql`, "utf8")); assert.equal(await body(), now); await connect(await staff());
+  await db.query(readFileSync(`supabase/migrations/${NAME}.sql`, "utf8")); await db.query(readFileSync(`supabase/migrations/${MEMBERS}.sql`, "utf8")); await db.query(readFileSync(`supabase/migrations/${STATES}.sql`, "utf8")); await db.query(readFileSync(`supabase/migrations/${HAND}.sql`, "utf8")); assert.equal(await body(), now); await connect(await staff());
 });
