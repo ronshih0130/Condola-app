@@ -33,10 +33,8 @@ async function connect(contact: string, user: string, persona: string, org = ORG
   await q(`INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,login_identity_id,identity_verified_at,persona) VALUES($1,$2,$3,'linked',now(),$4,now(),$5)`, [org, contact, channel, identity, persona]);
   return line;
 }
-const accept = (user: string, policy = POLICY) => q("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source,recorded_at) VALUES($1,clock_timestamp(),'terms',$2,'reconsent',clock_timestamp())", [user, policy]);
-async function owner({ org = ORG_ID, accepted = true }: { org?: string; accepted?: boolean } = {}): Promise<Person> {
+async function owner({ org = ORG_ID }: { org?: string } = {}): Promise<Person> {
   const made = await syntheticOwner(db, org), user = made.session.userId; await owns(made.contact, await home(org), org);
-  if (accepted) await accept(user);
   return { contact: made.contact, user, line: await connect(made.contact, user, "owner", org) };
 }
 /** A group that is started and told. How it gets there is tested in owner-groups.integration.test.ts. */
@@ -71,25 +69,16 @@ test("PLT-60 an answer names the company and, for a report, a month; it is the s
   for (const when of [month(-12), month(-2), month(0), month(1)]) { await clear(); assert.equal((await ask(g, a.line, "report", when))!.month, when); }
   for (const question of ["paid", "repair"]) { await clear(); assert.equal((await ask(g, a.line, question, month(-2)))!.month, null, question); }
 });
-test("PLT-60 another company's owner, a former owner, a tenant, a vendor and somebody without the consent get silence, and nothing is counted", async () => {
-  const a = await owner(), g = await group(), without = await owner({ accepted: false }), abroad = await owner({ org: ORG2_ID }), former = await owner();
-  await q("UPDATE property_owners SET effective_to=$2::date WHERE owner_contact_id=$1", [former.contact, today]);
-  const tenant = await syntheticOwner(db); await q("UPDATE contacts SET is_owner=false,is_tenant=true WHERE id=$1", [tenant.contact]); await accept(tenant.session.userId);
-  const vendorUser = randomUUID(); await q("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [vendorUser, `${vendorUser}@example.invalid`]); await q("INSERT INTO profiles(id,display_name) VALUES($1,'Synthetic') ON CONFLICT DO NOTHING", [vendorUser]);
-  const vendor = await one("INSERT INTO contacts(org_id,is_vendor,display_name,phone_e164,vendor_trade,locale) VALUES($1,true,'Synthetic vendor','+886900000095','plumbing','zh-TW') RETURNING id::text", [ORG_ID]);
-  const invite = await one("INSERT INTO app.b026_vendor_account_invites(org_id,contact_id,user_id,token_hash,created_by,expires_at,claimed_at) VALUES($1,$2,$3,$4,$5,now()+interval '1 day',now()) RETURNING id::text", [ORG_ID, vendor, vendorUser, hex(), USERS.admin]);
-  await q("INSERT INTO app.b026_vendor_accounts(org_id,contact_id,user_id,invite_id) VALUES($1,$2,$3,$4)", [ORG_ID, vendor, vendorUser, invite]); await accept(vendorUser);
-  const kept = () => one<number>("SELECT (SELECT count(*) FROM app.owner_group_answers)::int+(SELECT count(*) FROM app.owner_group_days)::int"), before = await kept();
-  for (const [who, line] of [["abroad", abroad.line], ["former", former.line], ["without", without.line], ["tenant", await connect(tenant.contact, tenant.session.userId, "tenant")], ["vendor", await connect(vendor, vendorUser, "vendor")]]) assert.equal(await ask(g, line), null, who);
-  await accept(without.user, "another-policy"); assert.equal(await ask(g, without.line), null); assert.equal(await kept(), before);
-  await accept(without.user); assert.ok(await ask(g, without.line), "agreed now"); assert.ok(await ask(g, a.line, "paid"), "the others being there changes nothing");
-  // The app's own calls: no policy names groups yet, so nobody is read, whoever asks.
+test("PLT-60 whoever calls may ask, connected or not, and reads the same; without a policy that says so nobody is answered and nothing is counted", async () => {
+  const a = await owner(), abroad = await owner({ org: ORG2_ID }), g = await group(), kept = () => one<number>("SELECT (SELECT count(*) FROM app.owner_group_answers)::int+(SELECT count(*) FROM app.owner_group_days)::int"), before = await kept();
+  for (const line of [a.line, abroad.line, hex()]) assert.equal(await ask(g, line, "report", null, []), null); assert.equal(await kept(), before);
+  const said = []; for (const line of [a.line, abroad.line, hex()]) { const got = await ask(g, line, "report", month(-2)); assert.ok(got); said.push([got.orgId, got.month]); await q("DELETE FROM app.owner_group_answers"); } assert.deepEqual(said, Array(3).fill([ORG_ID, month(-2)]));
+  // The app's own calls: no policy says so yet, so nobody is read, whoever asks.
   assert.equal(await ownerGroupStore.answer(channel, g.hash, a.line, new Date(), "report", null), null); assert.equal((await ownerGroupStore.heard(channel, g.hash, a.line, new Date()))!.do, "unread");
 });
 test("PLT-60 what changed between question and answer stops the reply", async () => {
   const when = month(-2), changes: [string, (a: Person, g: Group) => Promise<unknown>][] = [
-    ["their last home was sold", a => q("UPDATE property_owners SET effective_to=$2::date WHERE owner_contact_id=$1", [a.contact, today])], ["another policy", a => accept(a.user, "another-policy")],
-    ["ended", (_a, g) => q("UPDATE app.owner_groups SET ended_at=now(),ended_why='staff',shown_name=NULL WHERE id=$1", [g.id])], ["disconnected", a => q("UPDATE line_account_links SET status='unlinked',unlinked_at=now() WHERE contact_id=$1", [a.contact])],
+    ["ended", (_a, g) => q("UPDATE app.owner_groups SET ended_at=now(),ended_why='staff',shown_name=NULL WHERE id=$1", [g.id])],
     ["somebody joined", (_a, g) => as("service_role", "SELECT app.owner_group_joined($1,$2) v", [channel, g.hash])],
   ];
   for (const [name, change] of changes) {

@@ -3802,3 +3802,19 @@ test("PLT-60 the page passes on what the link carries, once, and is 404 for ever
   shown = { on:true }; role = "accountant"; await assert.rejects(open({}), /404/); assert.deepEqual([await open({ start:"abc" }), (props as { page?: unknown }).page], [["abc"], null], "nothing is read for them");
   v4 = false; await assert.rejects(open({ start:"abc" }), /404/); assert.deepEqual(asked, []);
 });
+
+test("PLT-60 an owner's own group section and its press are for owners of a live company, and another company's page presses nothing", async () => {
+  type Said = boolean | Error; const calls: unknown[][] = [], paths: string[] = []; let answers: Said[] = [], session: object = { kind:"owner", role:null, userId:UNIT, orgId:ORG, environment:"live" };
+  const mocks = {
+    "next/navigation": { notFound: () => { throw new Error("404"); } }, "next/cache": { revalidatePath: (path: string) => { paths.push(path); } }, "./b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => s },
+    "./consent-gate": { requireCurrentConsent: async () => {} }, "./session": { getSession: async () => session }, "./repair-rules": { isUuid },
+    "./db": { tx: async (_user: string, run: (c: unknown) => Promise<unknown>) => run({ query: async (sql: string, values?: unknown[]) => { calls.push([sql.match(/app\.(\w+)/)![1], ...values ?? []]); const ok = answers.shift() ?? true; if (ok instanceof Error) throw ok; return { rows:[{ ok, groups:["one"] }] }; } }) },
+  };
+  const { ownerGroupOwn } = compile(read("src/server/owner-group-own.ts"), mocks) as typeof import("./owner-group-own"), { saveOwnerGroupOwn: save } = compile(read("src/server/owner-group-own-action.ts"), mocks) as typeof import("./owner-group-own-action");
+  const good = session as never, press = { org:ORG, account:UNIT, group:UNIT, stop:true };
+  assert.deepEqual(await ownerGroupOwn(good), ["one"]); assert.equal(await save(press), "ok"); assert.deepEqual(calls.splice(0), [["owner_group_own"], ["owner_group_own_save", UNIT, true]]); assert.deepEqual(paths.splice(0), ["/o/notifications"]);
+  for (const [said, result, asked] of [[[false], "changed", 1], [[new Error("lost"), true], "ok", 2], [[new Error("lost"), new Error("lost")], "failed", 2]] as [Said[], string, number][]) { answers = said; assert.equal(await save(press), result); assert.equal(calls.splice(0).length, asked); }
+  for (const [over, result] of [[{ org:UNIT }, "changed"], [{ account:ORG }, "changed"], [{ group:"x" }, "failed"], [{ stop:"yes" }, "failed"]] as const) assert.equal(await save({ ...press, ...over } as never), result);
+  for (const over of [{ kind:"staff", role:"admin" }, { kind:"tenant" }, { kind:"vendor" }, { environment:"sandbox" }]) { session = { ...good as object, ...over }; assert.deepEqual(await ownerGroupOwn(session as never), []); await assert.rejects(save(press), /404/); }
+  assert.deepEqual(calls, []);
+});
