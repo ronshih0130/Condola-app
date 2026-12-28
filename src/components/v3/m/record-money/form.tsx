@@ -77,6 +77,9 @@ export function optionLabel(choice: Pick<RecordMoneyChoice, "tenant" | "spaceLab
 /** Not known whether the save is there, and the same request can be sent again: the words of 「登錄繳款」 for the same state. */
 const unknownResult = paymentRequestCopy["zh-TW"].unknown;
 
+// The payment may be recorded even if the answer stalls. Let the user retry with the same request ID.
+const SAVE_TIMEOUT_MS = 20_000;
+
 /** A definite refusal from the flows route: 400/401/403 with `{ ok: false, error }` and an error with a name of ours (namedRefusal). Anything
  * else (a 5xx, a proxy page, a body of another shape) says nothing about whether the save committed, so it is treated as uncertain. */
 function definiteRefusal(status: number, result: unknown): result is { ok: false; error: string } {
@@ -173,12 +176,18 @@ export function useRecordMoney({ choices, topups = [], today, initialLeaseId, en
     setSaving(true); setError("");
     try {
       let result: unknown, status = 0;
+      // Only the time ends the wait: a save goes on when the page is left.
+      const controller = new AbortController(), timer = setTimeout(() => controller.abort(), SAVE_TIMEOUT_MS);
       try {
-        const response = await fetch(endpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+        const response = await fetch(endpoint, {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload), signal: controller.signal,
+        });
         status = response.status;
         result = await response.json();
       } catch {
         result = undefined;
+      } finally {
+        clearTimeout(timer);
       }
       const saved = status >= 200 && status < 300 && typeof result === "object" && result !== null && (result as { ok?: unknown }).ok === true;
       if (!saved) {
