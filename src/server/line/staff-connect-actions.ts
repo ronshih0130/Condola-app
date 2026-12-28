@@ -2,7 +2,7 @@
 
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { cookieName, STAFF_LINE_COOKIE } from "@/lib/cookie-names";
+import { cookieName, STAFF_LINK_COOKIE } from "@/lib/cookie-names";
 import { requireCurrentConsent } from "../consent-gate";
 import { tx } from "../db";
 import { getSession } from "../session";
@@ -16,7 +16,7 @@ export async function actionConnectStaffLine(): Promise<void> {
   let to: string;
   try {
     const begun = await beginStaffLine(await getSession());
-    if (begun) (await cookies()).set(cookieName(STAFF_LINE_COOKIE), begun.keep, { httpOnly: true, secure: true, sameSite: "lax", path: "/api/staff-line", maxAge: 600 });
+    if (begun) (await cookies()).set(cookieName(STAFF_LINK_COOKIE), begun.keep, { httpOnly: true, secure: true, sameSite: "lax", path: "/api/staff-line", maxAge: 600 });
     to = begun?.url ?? page("off");
   } catch { to = page("failed"); }
   redirect(to);

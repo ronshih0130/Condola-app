@@ -19,7 +19,7 @@ type Problem = "failed" | "changed" | "unsure" | "unsureStop" | null;
 const Trouble = ({ problem, c }: { problem: Problem; c: OwnerGroupSetupCopy }) => problem ? <div role="alert"><p className="b4-err">{c[problem]}</p>
   {problem === "unsure" || problem === "unsureStop" ? <button type="button" className="b4-btn" onClick={() => window.location.reload()}>{c.reload}</button> : null}</div> : null;
 
-export type OwnerGroupsProps = { locale: Locale; org: string; /** null = this person or this company may not start anything: the same words as for a link that doesn't work. */ page: OwnerGroupPage | null; /** From the button in LINE. It goes back to the server with the press and nowhere else. */ token: string | null;
+export type OwnerGroupsProps = { locale: Locale; org: string; /** null = this person or this company may not start anything: the same words as for a link that doesn't work. */ page: OwnerGroupPage | null; /** From the button in the group. It goes back to the server with the press and nowhere else. */ token: string | null;
   /** This person could start a group with one tap, but hasn't linked LINE yet. */ linkLine?: boolean;
   startGroup: typeof startOwnerGroup; stopGroup: typeof stopOwnerGroup };
 
