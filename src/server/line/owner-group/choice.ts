@@ -75,7 +75,6 @@ export function nextStep(asked: OwnerPick, at: OwnerChoosing): OwnerStep {
   const names = distinct(places.map(one => one.name)), only = distinct(places.map(one => one.home)).length === 1, homesOf = (name: string) => distinct(places.filter(one => one.name === name).map(one => one.home)).sort();
   if (pick.among) {
     const fit = placesIn(places, pick.among), own = distinct(fit.map(one => one.name)), { among: _, ...rest } = pick;
-    if (fit.length === 1) return nextStep({ ...rest, homes: [fit[0].home], spaces: spacesOf(fit) }, at);
     // Two homes of one name with the same room: nobody can choose between them, so it is asked about as one, and the answer says that these words can't tell.
     if (lists && fit.length > 1 && distinct(fit.map(fullName)).length === 1) return nextStep({ ...rest, homes: distinct(fit.map(one => one.home)).sort(), spaces: spacesOf(fit) }, at);
     // Only the same room in every home is a question about the home. 「302」 can also be 302 B in one of them, and then each stands there in full.
@@ -125,11 +124,6 @@ const loose = (pick: OwnerPick) => pick.homes === undefined && pick.from?.[0] !=
 export const sealed = (pick: OwnerPick, places: readonly OwnerPlace[]): OwnerPick => loose(pick) ? pick : { ...pick, seal: sealOf(pick, places) };
 /** Would the button say the same now? Not when a home's owner has stopped, when a room is gone or called something else, or when 「全部物件」 are other ones. Then it is an old button. */
 export const stillHere = (pick: OwnerPick, places: readonly OwnerPlace[]) => loose(pick) || pick.seal === sealOf(pick, places);
-/** Was a home or room named that has left the group since the question was read? */
-export function gone({ homes, spaces, among }: OwnerPick, places: readonly OwnerPlace[]): boolean {
-  const here = (space: OwnerSpace) => placesIn(places, [space]).length > 0;
-  return !!homes?.some(home => !places.some(one => one.home === home)) || !!spaces?.some(space => !here(space)) || (!!among && !among.some(here));
-}
 /** The question to the database. All rooms are those of this moment. Only for a pick that is done. */
 export function askedOf(pick: OwnerPick, places: readonly OwnerPlace[]): OwnerAsked {
   // A repair of one kind is looked for room by room, also in all homes: otherwise the database would ask which one is meant.

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { alike, askedNames, askedOf, choiceMessage, confirm, gone, lost, mayList, monthBy, nextStep, noRepair, pressedOf, sealed, start, stillHere, type OwnerOption, type OwnerPick, type OwnerStep } from "./choice";
+import { alike, askedNames, askedOf, choiceMessage, confirm, lost, mayList, monthBy, nextStep, noRepair, pressedOf, sealed, start, stillHere, type OwnerOption, type OwnerPick, type OwnerStep } from "./choice";
 import type { OwnerPlace, OwnerSpace } from "./places";
 import type { OwnerFacts } from "./store";
 
@@ -109,11 +109,6 @@ test("PLT-84-AC4d with several owners too every path of buttons ends, and no car
       for (const one of step.options) if (one.label !== "選其他" && one.label !== "更早的月份") { const kept = JSON.parse(JSON.stringify(sealed(one.pick, homes))) as OwnerPick; assert.ok(stillHere(kept, homes)); walk(nextStep(kept, by), depth + 1); } };
     for (const first of [start(), nextStep({ question: "report", homes: null, spaces: null, month: "2026-11" }, by), nextStep({ question: "report", homes: null, spaces: null, months: ["2026-11", "2026-12"] }, by)]) walk(first, 0); assert.ok(ends); assert.equal(names.size, new Set(homes.map(one => one.name)).size, "every home can be reached");
   }
-});
-test("PLT-84-AC4c what was named and has left the group since is found nowhere; one that is left of several is meant", () => {
-  const { homes: _, spaces: __, ...open } = paid(), among = { ...open, among: at302 }, without = (name: string) => places.filter(one => one.name !== name);
-  for (const [pick, left, is] of [[paid(), places, false], [paid(), without("範例小屋"), true], [paid(), places.filter(one => one.unitLabel !== "302"), true], [paid({ homes: null, spaces: null }), [], false], [among, without("安和樓"), false], [among, [place("獨棟", "1F")], true], [{ question: "paid" }, places, false]] as [OwnerPick, OwnerPlace[], boolean][]) assert.equal(gone(pick, left), is, JSON.stringify([pick, left.length]));
-  for (const lists of [true, false]) assert.deepEqual(nextStep(among, at({ lists, places: without("安和樓") })), { done: paid() });
 });
 test("PLT-84-AC4c the next page belongs to its list: when the homes are other ones it is an old button", () => {
   const homes = Array.from({ length: 14 }, (_, n) => place(`範例${String(n).padStart(2, "0")}`, "1F")), next = sealed(press(nextStep({ question: "paid" }, at({ places: homes })), "顯示更多"), homes); assert.equal(stillHere(next, homes), true); assert.equal(stillHere(next, homes.slice(2)), false); assert.doesNotMatch(JSON.stringify(next), /範例/);
