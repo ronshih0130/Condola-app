@@ -36,8 +36,8 @@ $$;
 -- paused = somebody has left who may have been this owner, or LINE, which had shown them there, says that they are gone.
 CREATE FUNCTION app.owner_group_hand_off(p_group uuid,p_contact uuid) RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- SELECT CASE WHEN NOT app.owner_group_owner_now(g.org_id,h.contact_id) THEN 'gone' WHEN app.owner_group_own_end(g.id,h.contact_id) THEN 'stopped'
-  WHEN app.owner_group_ended_by(g.line_channel_id,g.group_hash,g.org_id,h.contact_id) THEN 'asked'
+ SELECT CASE WHEN app.owner_group_ended_by(g.line_channel_id,g.group_hash,g.org_id,h.contact_id) AND NOT app.owner_group_own_end(g.id,h.contact_id) THEN 'asked'
+  WHEN NOT app.owner_group_owner_now(g.org_id,h.contact_id) THEN 'gone' WHEN app.owner_group_own_end(g.id,h.contact_id) THEN 'stopped'
   WHEN h.paused_at IS NOT NULL OR EXISTS (SELECT 1 FROM app.owner_group_people p CROSS JOIN LATERAL app.owner_group_owner_of(g.org_id,g.line_channel_id,p.identity_id) AS o(id)
    WHERE p.group_id=g.id AND o.id=h.contact_id AND p.confirmed AND p.left_at>p.seen_at AND p.left_at>h.confirmed_at) THEN 'paused' END
  FROM app.owner_group_hand h JOIN app.owner_groups g ON g.id=h.group_id AND g.org_id=h.org_id WHERE h.group_id=p_group AND h.contact_id=p_contact
@@ -54,12 +54,14 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  WHERE g.id=p_group
 $$;
 
--- Private. The owners added by hand who may be this person whom we don't recognise as an owner. Surely not whoever LINE shows there with the account they connected: that one would be recognised, unless LINE doesn't say who it was.
+-- Private. The owners who may be this person whom we don't recognise as an owner: those added by hand, and those for whom a request to end it stands, also when their entry is gone. Each time it is said counts. Surely not whoever LINE shows there with the account they connected: that one would be recognised, unless LINE doesn't say who it was.
 -- Being connected isn't enough: they may be in the group with another account.
 CREATE FUNCTION app.owner_group_hand_maybe(p_group uuid,p_identity_hash text) RETURNS SETOF uuid
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- SELECT h.contact_id FROM app.owner_group_hand h JOIN app.owner_groups g ON g.id=h.group_id AND g.org_id=h.org_id JOIN public.contacts c ON c.org_id=h.org_id AND c.id=h.contact_id
- WHERE h.group_id=p_group AND (p_identity_hash IS NULL OR NOT EXISTS (SELECT 1 FROM app.owner_group_people p JOIN app.b033_line_identities i ON i.id=p.identity_id AND i.user_id=c.user_id
+ SELECT c.id FROM app.owner_groups g JOIN public.contacts c ON c.org_id=g.org_id
+ WHERE g.id=p_group AND c.id IN (SELECT h.contact_id FROM app.owner_group_hand h WHERE h.group_id=p_group UNION SELECT k.id FROM app.owner_group_stops s JOIN public.contacts k ON k.org_id=s.org_id AND (k.id=s.contact_id OR k.user_id=s.user_id)
+   WHERE s.asked AND s.org_id=g.org_id AND s.line_channel_id=g.line_channel_id AND s.group_hash=g.group_hash)
+  AND (p_identity_hash IS NULL OR NOT EXISTS (SELECT 1 FROM app.owner_group_people p JOIN app.b033_line_identities i ON i.id=p.identity_id AND i.user_id=c.user_id
   CROSS JOIN LATERAL app.owner_group_owner_of(g.org_id,g.line_channel_id,i.id) WHERE p.group_id=g.id AND p.seen_at>p.left_at))
 $$;
 
@@ -252,7 +254,7 @@ BEGIN
      WHERE c.org_id=g.org_id AND c.id IN (SELECT y.contact_id FROM app.owner_group_hand y WHERE y.group_id=g.id UNION SELECT k.id FROM app.owner_group_stops s JOIN public.contacts k ON k.org_id=s.org_id AND (k.id=s.contact_id OR k.user_id=s.user_id)
        WHERE s.asked AND s.org_id=g.org_id AND s.line_channel_id=g.line_channel_id AND s.group_hash=g.group_hash)
      AND CASE WHEN x.group_id IS NOT NULL THEN app.owner_group_hand_off(g.id,c.id) IS NULL OR NOT EXISTS (SELECT 1 FROM app.owner_group_linked(g.id) l WHERE l.contact_id=c.id)
-      ELSE e.seen LIKE 'request%' AND EXISTS (SELECT 1 FROM public.property_owners po JOIN public.organizations o ON o.id=po.org_id WHERE po.org_id=g.org_id AND po.owner_contact_id=c.id
+      ELSE e.seen LIKE 'request%' AND EXISTS (SELECT 1 FROM public.property_owners po JOIN public.organizations o ON o.id=po.org_id JOIN public.properties pr ON pr.org_id=po.org_id AND pr.id=po.property_id AND pr.archived_at IS NULL WHERE po.org_id=g.org_id AND po.owner_contact_id=c.id
        AND po.effective_from<=(now() AT TIME ZONE o.timezone)::date AND (po.effective_to IS NULL OR po.effective_to>(now() AT TIME ZONE o.timezone)::date)) END)) ORDER BY g.started_at DESC,g.id)
   FROM app.owner_groups g WHERE g.org_id=p_org AND g.ended_at IS NULL),'[]'::jsonb);
 END $$;

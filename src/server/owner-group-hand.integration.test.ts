@@ -148,6 +148,13 @@ test("PLT-60 by hand: a request without an entry silences a home shared with oth
   await q("UPDATE contacts SET archived_at=now() WHERE id=$1", [wrong.contact]); assert.equal(await add(g, wrong.contact), "missing"); assert.deepEqual(await hand(g), [[wrong.contact, "asked"]], "also when the contact isn't in use any more"); const old = await seen(g, wrong.contact);
   assert.equal(await keep(g, wrong.contact, true, "request 1"), "changed"); assert.equal(await keep(g, wrong.contact, true, old), "ok"); assert.deepEqual([await ids(g), await hand(g)], [[b.home], []]); assert.equal((await log(g)).at(-1)!.what, "owner_group_owner_confirmed"); assert.equal(await keep(g, wrong.contact, true, old), "missing");
 });
+test("PLT-60 by hand: said again after the entry is gone, it counts again: an older page lifts nothing, and the person is kept with it", async () => {
+  const a = await plain(), g = await group(); await q("UPDATE contacts SET user_id=NULL WHERE id=$1", [a.contact]); await add(g, a.contact); await told(g); await said(g, hex()); assert.equal(await keep(g, a.contact, false), "ok"); const old = await seen(g, a.contact);
+  await q("UPDATE contacts SET user_id=$2 WHERE id=$1", [a.contact, a.user]);
+  assert.equal((await heard(g, hex()))!.stop, true); assert.equal(await said(g, hex()), "paused"); assert.equal(await one("SELECT user_id::text FROM app.owner_group_stops WHERE contact_id=$1", [a.contact]), a.user); assert.equal(await keep(g, a.contact, true, old), "changed", "the later request isn't lifted unseen"); assert.deepEqual(await hand(g), [[a.contact, "asked"]]);
+  await q("UPDATE properties SET archived_at=now() WHERE id=$1", [a.home]); assert.deepEqual(await hand(g), [], "without a home there is nothing to hold back"); await q("UPDATE properties SET archived_at=NULL WHERE id=$1", [a.home]);
+  assert.equal(await keep(g, a.contact, true), "ok"); assert.equal(await said(g, hex()), null, "nobody is left who could have said it");
+});
 test("PLT-60 by hand: a press on an older page lifts nothing that came after it", async () => {
   const a = await plain(), g = await group(), stranger = hex(), later = (s: number) => new Date(Date.now() + s * 1000); await add(g, a.contact); await told(g); await moved(g, [stranger], true, later(15)); const first = await seen(g, a.contact);
   await moved(g, [hex()], true, later(20)); assert.equal(await keep(g, a.contact, true, first), "changed", "somebody else has left"); const second = await seen(g, a.contact); await said(g, stranger); assert.equal(await keep(g, a.contact, true, second), "changed", "somebody has asked for the end"); assert.deepEqual([await ids(g), await hand(g)], [[], [[a.contact, "asked"]]]);
