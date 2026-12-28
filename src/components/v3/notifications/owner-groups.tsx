@@ -13,11 +13,11 @@ export function OwnerGroupsOwn({ locale, v4, initial, org, account, save }: { lo
   const [groups, setGroups] = useState(initial), [busy, setBusy] = useState(false), [note, setNote] = useState<Note>(null);
   const c = ownerGroupOwnCopy[locale], button = v4 ? "b4-btn" : "v3-self-action";
   if (!groups.length) return null;
-  async function press(group: OwnerGroupOwn) {
+  async function press(group: OwnerGroupOwn, stop: boolean) {
     if (busy) return;
     setBusy(true); setNote(null);
-    const said = await save({ org, account, group: group.id, stop: !group.stopped }).catch(() => "unsure" as const);
-    if (said === "ok") setGroups(now => now.map(one => one.id === group.id ? { ...one, stopped: !group.stopped, paused: undefined } : one)); else setNote({ group: group.id, why: said });
+    const said = await save({ org, account, group: group.id, stop }).catch(() => "unsure" as const);
+    if (said === "ok") setGroups(now => now.map(one => one.id === group.id ? { ...one, stopped: stop, paused: undefined } : one)); else setNote({ group: group.id, why: said });
     setBusy(false);
   }
   return <section className={v4 ? "b4-form" : "v3-self-notify"} aria-busy={busy || undefined} data-testid="owner-groups-own">
@@ -28,7 +28,7 @@ export function OwnerGroupsOwn({ locale, v4, initial, org, account, save }: { lo
       {group.stopped ? null : <p>{c.shared}</p>}
       {why ? <p role="alert" className={v4 ? "b4-err" : "v3-notify-error"}>{c[why]}</p> : null}
       {why === "unsure" || why === "changed" ? <button type="button" className={button} onClick={() => window.location.reload()}>{c.reload}</button>
-        : <button type="button" className={button} disabled={busy} aria-label={`${group.stopped ? c.resume : c.stop} ${group.name ?? c.unnamed}`} onClick={() => void press(group)}>{group.stopped ? c.resume : c.stop}</button>}
+        : /* Paused: they can say either. */ (group.stopped ? [false] : group.paused ? [true, false] : [true]).map(stop => <button type="button" key={String(stop)} className={button} disabled={busy} aria-label={`${stop ? c.stop : c.resume} ${group.name ?? c.unnamed}`} onClick={() => void press(group, stop)}>{stop ? c.stop : c.resume}</button>)}
     </div>; })}
   </section>;
 }
