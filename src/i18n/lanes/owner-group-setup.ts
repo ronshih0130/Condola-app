@@ -10,7 +10,7 @@ export const ownerGroupSetupCopy = {
     // What LINE calls a group is asked with the next message there, so waiting alone doesn't bring it.
     noName: "目前無法顯示 LINE 群組的名稱，因此無法啟用。請先在群組傳一則訊息，再重新整理此頁。", reload: "重新整理",
     done: "屋主群組已啟用。", doneNext: "下次有人在群組傳訊息時，小幫手會先說明如何使用，之後才開始回答屋主。", list: "查看屋主群組",
-    bad: "此連結無法使用。", badNext: "只有管理公司的管理員或經理可以啟用。請確認登入的帳號，再從 LINE 群組重新打開連結。仍無法使用時，請將小幫手移出群組，再重新邀請。",
+    bad: "此連結無法使用。", badNext: "只有管理公司的管理員或經理可以啟用。請確認登入的帳號，再從 LINE 群組重新打開連結。仍無法使用時，請先到「屋主群組」頁確認此群組尚未啟用，再將小幫手移出群組並重新邀請。",
     stop: "停止使用", askStop: "停止在此群組使用小幫手？", askStopWhy: "小幫手會停止讀取訊息和回答，之後會自動離開群組。日後要再使用，請重新邀請並啟用。",
     failed: "沒有存成功，請再試一次。", unsure: "無法確認是否已啟用。請重新整理頁面，查看目前的狀態。", unsureStop: "無法確認是否已儲存。請重新整理頁面，查看目前的狀態。", changed: "資料剛才已更新，請確認後再繼續。",
   },
@@ -23,7 +23,7 @@ export const ownerGroupSetupCopy = {
     ask: "Turn on the owner group", company: "Company", group: "LINE group", check: "Please check that this is a group of owners, not of tenants.", yes: "Turn on", next: "When somebody writes in the group after that, the helper first explains how it works. Then it starts answering owners.",
     noName: "The name of the LINE group can't be shown at the moment, so it can't be turned on. Please send a message in the group first, then reload this page.", reload: "Reload",
     done: "The owner group is on.", doneNext: "The next time somebody writes in the group, the helper first explains how it works. Then it starts answering owners.", list: "View owner groups",
-    bad: "This link can't be used.", badNext: "Only an administrator or manager of the management company can turn it on. Please check which account you are signed in with, then open the link from the LINE group again. If it still doesn't work, please remove the helper from the group and invite it again.",
+    bad: "This link can't be used.", badNext: "Only an administrator or manager of the management company can turn it on. Please check which account you are signed in with, then open the link from the LINE group again. If it still doesn't work, please first check under \"Owner groups\" that this group isn't on yet. Then remove the helper from the group and invite it again.",
     stop: "Stop using", askStop: "Stop using the helper in this group?", askStopWhy: "The helper stops reading messages and answering, and then leaves the group by itself. To use it again, please invite it and turn it on again.",
     failed: "This wasn't saved. Please try again.", unsure: "We can't tell whether it was turned on. Please reload the page to see the current status.", unsureStop: "We can't tell whether this was saved. Please reload the page to see the current status.", changed: "This was just updated. Please check it before you continue.",
   },

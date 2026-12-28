@@ -78,8 +78,8 @@ DECLARE h jsonb:=app.owner_group_heard(p_channel,p_group_hash,p_identity_hash,p_
 BEGIN
  IF h IS NULL OR h->>'do' NOT IN ('read','unread') THEN RETURN NULL; END IF;
  g:=app.owner_group_of(p_channel,p_group_hash);
- IF EXISTS (SELECT 1 FROM app.owner_group_answers a WHERE a.group_id=g.id AND a.question='called'
-   AND (a.accepted_at>clock_timestamp()-interval '1 hour' OR (a.accepted_at IS NULL AND a.created_at>clock_timestamp()-interval '1 minute'))) THEN RETURN NULL; END IF;
+ -- Counted from when it was composed: LINE may have shown it without our hearing so.
+ IF EXISTS (SELECT 1 FROM app.owner_group_answers a WHERE a.group_id=g.id AND a.question='called' AND a.created_at>clock_timestamp()-interval '1 hour') THEN RETURN NULL; END IF;
  INSERT INTO app.owner_group_days AS d (group_id,day,answer_count) SELECT g.id,(now() AT TIME ZONE o.timezone)::date,1 FROM public.organizations o WHERE o.id=g.org_id
   ON CONFLICT (group_id,day) DO UPDATE SET answer_count=d.answer_count+1 WHERE d.answer_count<30;
  IF NOT FOUND THEN RETURN NULL; END IF;
