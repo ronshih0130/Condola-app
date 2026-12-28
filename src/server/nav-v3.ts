@@ -117,7 +117,7 @@ export function pathWithin(path: string, href: string) { return path === href ||
  * B-074 R6-FAB: pages that live under an area link's path but are not that link's page. 記錄收到的錢 sits under
  * /m/payments (its route permission is pay.record) but is not 「待確認繳款」, so no sub-link is current there (CoS 12/05).
  */
-const NO_SUBLINK_PATHS_V3 = ["/m/payments/record"];
+const NO_SUBLINK_PATHS_V3 = ["/m/payments/record", "/m/payments/prepaid"];
 /** Whether an area's sub-link (sub-chip, sidebar sub-row, crumb) is the current page. */
 export function subLinkCurrent(path: string, href: string) {
   const clean = cleanPath(path);

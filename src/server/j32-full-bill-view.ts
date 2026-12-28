@@ -54,7 +54,7 @@ export function fullBillCell(row: FullBillRow, kind: PartKind): FullBillCell {
   return { display: "none", amountMinor: null };
 }
 
-function excludedItems(row: FullBillRow): ExcludedItem[] {
+export function excludedItems(row: Pick<FullBillRow, "parts">): ExcludedItem[] {
   const items: ExcludedItem[] = [];
   for (const p of row.parts) {
     if (p.kind === "electricity" && p.state === "deferred") items.push({ type: "electricity_next" });
