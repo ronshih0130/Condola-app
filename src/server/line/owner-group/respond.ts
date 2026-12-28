@@ -8,7 +8,7 @@ import type { LineReplyAction, LineReplyMessage } from "../transport";
 import { buildLiffUrl, LIFF_ID } from "../liff-url";
 import { createGroupLook, type GroupLook } from "./look";
 import { createGroupMembers, type GroupMembers } from "./members";
-import { alike, askedNames, askedOf, choiceMessage, confirm, lost, mayList, nextStep, pressedOf, start, sealed, stillHere, type OwnerOption, type OwnerPick } from "./choice";
+import { alike, askedNames, askedOf, choiceMessage, confirm, lost, mayList, nextStep, noRepair, pressedOf, start, sealed, stillHere, type OwnerChoosing, type OwnerOption, type OwnerPick } from "./choice";
 import type { OwnerPlace } from "./places";
 import type { OwnerHeard, OwnerQuestion, OwnerReader } from "./read";
 import { ownerGroupStore, type OwnerAsked, type OwnerGroupStep, type OwnerGroupStore } from "./store";
@@ -75,9 +75,13 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
       accepted: async () => { await deps.keep(() => store.answered(id), "owner_group_answered_not_saved"); } } : SILENT;
   }
   /** The answer itself, with the data of this moment. `pick` null = no home may be named here now, and the database says so without one. */
-  async function tell(question: OwnerQuestion, pick: OwnerPick | null, places: readonly OwnerPlace[], pressed: boolean, { channelId, group, person }: At, when: Date, today: string): Promise<HelperAnswer> {
+  async function tell(question: OwnerQuestion, pick: OwnerPick | null, by: OwnerChoosing, pressed: boolean, at: At, when: Date): Promise<HelperAnswer> {
+    const { places, today } = by, { channelId, group, person } = at;
     const asked: OwnerAsked = pick ? askedOf(pick, places) : { question, month: null, about: { units: [], rooms: [] }, broken: null }, got = await store.reply(channelId, group, person, when, asked, pressed);
     if (!got) return SILENT;
+    // Both count towards the day. Without room for the card the answer itself is said.
+    const instead = pick && noRepair(pick, got.facts, by), choice = instead ? await show(instead, places, at, when) : SILENT;
+    if (choice !== SILENT) return choice;
     const entry = await store.entry(channelId, got.orgId), liffId = entry && LIFF_ID.test(entry.liffId) ? entry.liffId : null;
     const link = entry && liffId ? (next: string) => buildLiffUrl({ liffId, mode: entry.mode, portal: "owner", orgId: got.orgId, next }) : null;
     const message = ownerAnswer(question, got.facts.kind === "button" && got.facts.month ? got.facts.month : asked.until ? null : asked.month, pick && askedNames(pick, places), got.facts, link, today, pick ? alike(pick, places) : []);
@@ -92,10 +96,11 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     await members({ channelId: at.channelId, group: at.group, groupId: lineGroup, pepper: at.pepper, readBy: at.readBy });
     const here = await store.choosing(groupId);
     if (!here) return SILENT;
-    if (!here.open) return tell(question, null, places, pressed, at, when, today);
-    const by = { places, today, lists: mayList(here.owners) }, step = "lost" in heard ? lost(heard.lost, question, by) : nextStep(heard.pick, by);
+    const by = { places, today, lists: mayList(here.owners), several: here.owners > 1 };
+    if (!here.open) return tell(question, null, by, pressed, at, when);
+    const step = "lost" in heard ? lost(heard.lost, question, by) : nextStep(heard.pick, by);
     if (!("done" in step)) return show(step, places, at, when);
-    return pressed || ("sure" in heard && heard.sure) ? tell(question, step.done, places, pressed, at, when, today) : show(confirm(step.done, by), places, at, when);
+    return pressed || ("sure" in heard && heard.sure) ? tell(question, step.done, by, pressed, at, when) : show(confirm(step.done, by), places, at, when);
   }
   /** The homes this group is about. Without any, LINE is asked first who is in it: an owner may have connected their LINE since. */
   async function homes(groupId: string, lineGroup: string, at: At): Promise<OwnerPlace[] | null> {

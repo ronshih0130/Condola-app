@@ -4,7 +4,7 @@ import { cardSeal } from "../group-link";
 import type { LineReplyAction, LineReplyMessage } from "../transport";
 import { spacesOf, type OwnerPlace, type OwnerSpace } from "./places";
 import type { OwnerBroken, OwnerQuestion } from "./read";
-import type { OwnerAsked } from "./store";
+import type { OwnerAsked, OwnerFacts } from "./store";
 import { fill, monthName, roomRow, spanName } from "./words";
 
 /** What a button stands for, as far as it goes. A part that is missing is still to be chosen. The button itself carries only a number; this stays in our database for a day. Ids and months, never a name or a word anybody wrote. */
@@ -14,10 +14,10 @@ export type OwnerOption = { label: string; pick: OwnerPick };
 type Shown = { text: string; options: OwnerOption[]; /** Side by side; undefined = plain buttons for a few short words. */ row?: number };
 /** done = everything is known. */
 export type OwnerStep = { done: OwnerPick } | Shown;
-export type OwnerChoosing = { places: readonly OwnerPlace[]; today: string; /** May homes and rooms be listed for choosing? */ lists: boolean };
+export type OwnerChoosing = { places: readonly OwnerPlace[]; today: string; /** May homes and rooms be listed for choosing? */ lists: boolean; /** Is more than one owner linked here? Then no report is about all homes. */ several: boolean };
 
-/** THE ONE PLACE that decides whether the choice lists homes and rooms in front of the group: "every" = always, "one" = only where one owner is known. With several the asker writes the home's name. Ron decides (2026-12-28); until then "one". */
-const LISTS: "every" | "one" = "one";
+/** THE ONE PLACE that decides whether the choice lists homes and rooms in front of the group: "every" = always, "one" = only where one owner is known, and with several the asker writes the home's name. Ron chose "every" on 2026-12-28. Only homes of owners linked in this group come here at all (app.owner_group_places). */
+const LISTS: "every" | "one" = "every";
 export const mayList = (owners: number) => (LISTS as string) === "every" || owners === 1;
 
 /** Homes or older months on one card, and short rooms. */
@@ -48,13 +48,22 @@ const without = ({ from: _, seal: __, ...pick }: OwnerPick): OwnerPick => pick;
 /** Every button that wasn't asked for has the way out beside it. It starts from the beginning: what was understood was wrong. */
 const OTHER: OwnerOption = { label: copy.other, pick: {} };
 const say = (text: string): Shown => ({ text, options: [] });
+/** Then there is no home to choose, and no sentence may ask for one. */
+const oneName = (places: readonly OwnerPlace[]) => distinct(places.map(one => one.name)).length < 2;
 export const start = (text: string = copy.choose): Shown => ({ text, options: (["report", "paid", "repair"] as const).map(question => ({ label: copy.kinds[question], pick: { question } })) });
 export const confirm = (pick: OwnerPick, { places, today }: OwnerChoosing): Shown => ({ text: fill(copy.askThis, { what: phrase(whereName(pick, places), pick, today) }), options: [{ label: copy.yes, pick }, OTHER] });
 /** A room that isn't in the home beside it, or names that fit in too many ways. Nothing else of the question is kept: nobody could see it on the card. */
 export function lost(why: "nowhere" | "which", question: OwnerQuestion, at: OwnerChoosing): OwnerStep {
-  if (!at.lists || why === "which") return say(copy[why]);
+  if (!at.lists || why === "which" || oneName(at.places)) return say(copy[why]);
   const step = nextStep({ question }, at);
   return "text" in step ? { ...step, text: copy.nowhereHome } : step;
+}
+
+/** Nothing fits a question about the repairs of all homes: one home is chosen, and then all its repairs are asked about. Null = the answer itself says more: it names the home or the month that was asked about, or counts repairs without a room. */
+export function noRepair(pick: OwnerPick, facts: OwnerFacts, at: OwnerChoosing): Shown | null {
+  if (facts.kind !== "no_repair" || facts.month || facts.loose || pick.homes || !at.lists || oneName(at.places)) return null;
+  const step = nextStep({ question: "repair" }, at);
+  return "text" in step ? { ...step, text: copy.noRepairHome } : null;
 }
 
 /** The next card, or that everything is known. A step with one possibility is left out. */
@@ -77,8 +86,12 @@ export function nextStep(asked: OwnerPick, at: OwnerChoosing): OwnerStep {
   }
   if (!only && !lists && !pick.homes) return say(copy.whichHome);
   if (only && !pick.homes) pick = { ...pick, homes: [places[0].home] };
-  if (pick.homes === undefined) return { text: fill(copy.chooseHome, { what: copy.kinds[pick.question!] }), row: 1,
-    options: [...pick.question === "report" && !fromOf("home", names.length) ? [{ label: copy.allHomes, pick: { ...pick, homes: null } }] : [], ...page("home", names.map(name => ({ label: name, pick: { ...pick, homes: homesOf(name) } })), ROWS)] };
+  // Each owner has a report of their own, so with several one home is chosen, however many reports there are. What is known already stays, and stands in front. Homes of one name are asked about together, and the answer leads to the page.
+  const each = pick.question === "report" && at.several;
+  if (each && !pick.homes && names.length === 1) pick = { ...pick, homes: homesOf(names[0]) };
+  if (each && pick.homes === null && pick.month) return { text: fill(copy.pickHome, { what: phrase("", pick, today) }), row: 1, options: [...page("home", names.map(name => ({ label: name, pick: { ...pick, homes: homesOf(name) } })), ROWS), OTHER] };
+  if (pick.homes === undefined || (each && !pick.homes)) return { text: fill(copy.chooseHome, { what: copy.kinds[pick.question!] }), row: 1,
+    options: [...pick.question === "report" && !each && !fromOf("home", names.length) ? [{ label: copy.allHomes, pick: { ...pick, homes: null } }] : [], ...page("home", names.map(name => ({ label: name, pick: { ...pick, homes: homesOf(name) } })), ROWS)] };
   if (pick.spaces === undefined) {
     const here = inHomes(places, pick.homes);
     if (pick.question === "report" || here.length < 2 || pick.homes!.length > 1) pick = { ...pick, spaces: null };

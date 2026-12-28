@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { alike, askedNames, askedOf, choiceMessage, confirm, lost, mayList, monthBy, nextStep, pressedOf, sealed, start, stillHere, type OwnerOption, type OwnerPick, type OwnerStep } from "./choice";
+import { alike, askedNames, askedOf, choiceMessage, confirm, lost, mayList, monthBy, nextStep, noRepair, pressedOf, sealed, start, stillHere, type OwnerOption, type OwnerPick, type OwnerStep } from "./choice";
 import type { OwnerPlace, OwnerSpace } from "./places";
+import type { OwnerFacts } from "./store";
 
 const place = (name: string, unitLabel: string, roomLabel: string | null = null, home = name): OwnerPlace => ({ home, name, unit: `${home}/${unitLabel}`, unitLabel, room: roomLabel, roomLabel });
 const space = (home: string, unit: string, room: string | null = null): OwnerSpace => ({ home, unit: `${home}/${unit}`, room });
 const places = [place("安和樓", "101"), place("安和樓", "302"), place("範例小屋", "302"), place("範例小屋", "305"), place("獨棟", "1F")], today = "2026-12-26";
-const at = (over: { places?: OwnerPlace[]; today?: string; lists?: boolean } = {}) => ({ places, today, lists: true, ...over });
+const at = (over: { places?: OwnerPlace[]; today?: string; lists?: boolean; several?: boolean } = {}) => ({ places, today, lists: true, several: false, ...over });
 const card = (step: OwnerStep) => { assert.ok("text" in step, JSON.stringify(step)); return step; };
 const labels = (step: OwnerStep) => card(step).options.map(one => one.label), press = (step: OwnerStep, label: string) => { const got = card(step).options.find(one => one.label === label); assert.ok(got, `${label}: ${labels(step)}`); return got.pick; };
 const paid = (over: OwnerPick = {}): OwnerPick => ({ question: "paid", homes: ["範例小屋"], spaces: [space("範例小屋", "302")], month: "2026-08", ...over });
@@ -59,8 +60,28 @@ test("PLT-84-AC4d many homes and rooms: ten homes, twelve short rooms or ten lon
   const rooms = Array.from({ length: 14 }, (_, n) => place("範例公寓", `${201 + n}`)), short = nextStep({ question: "paid" }, at({ places: rooms })); assert.equal(labels(short).length, 14); assert.equal(card(short).row, 3); assert.deepEqual(labels(nextStep(press(short, "顯示更多"), at({ places: rooms }))), ["213", "214"]);
   const long = nextStep({ question: "paid" }, at({ places: rooms.map(one => place("範例公寓", `${one.unitLabel} 靠馬路的大套房`)) })); assert.equal(labels(long).length, 12); assert.equal(card(long).row, 1);
 });
-test("PLT-84-AC4d several owners in the group: no home and no room is listed, the asker writes the name", () => {
-  assert.deepEqual([0, 1, 2, 5].map(mayList), [false, true, false, false]);
+test("PLT-84-AC4d homes and rooms are listed however many owners are linked (Ron, 2026-12-28)", () => {
+  assert.deepEqual([1, 2, 5].map(mayList), [true, true, true]);
+});
+test("PLT-84-AC4d several owners: a report is one home's, so 「全部物件」 isn't offered, and a question about all of them gets the homes with its month kept", () => {
+  const many = at({ several: true }), homes = ["安和樓", "範例小屋", "獨棟"], menu = nextStep({ question: "report" }, many); assert.equal(card(menu).text, "請選擇要查詢月報的物件。"); assert.deepEqual(labels(menu), homes); assert.deepEqual(labels(nextStep({ question: "report" }, at())), ["全部物件", ...homes], "one owner: as before");
+  const all: OwnerPick = { question: "report", homes: null, spaces: null }, asked = nextStep({ ...all, month: "2026-11" }, many); assert.equal(card(asked).text, "11 月月報，請選擇物件。"); assert.deepEqual(labels(asked), [...homes, "選其他"]); assert.deepEqual(nextStep(press(asked, "範例小屋"), many), { done: { question: "report", homes: ["範例小屋"], spaces: null, month: "2026-11" } }); assert.deepEqual(nextStep({ ...all, month: "2026-11" }, at()), { done: { ...all, month: "2026-11" } });
+  const months = nextStep({ ...all, months: ["2026-11", "2026-12"] }, many); assert.equal(card(months).text, "請選擇要查詢月報的物件。"); assert.deepEqual(labels(months), homes); assert.deepEqual(labels(nextStep(press(months, "獨棟"), many)), ["11 月", "12 月", "選其他"]); assert.deepEqual(labels(nextStep(all, many)), homes, "an old button of all homes");
+  const long = at({ several: true, places: Array.from({ length: 13 }, (_, n) => place(`範例${n}`, "1F")) }), first = nextStep({ ...all, month: "2026-11" }, long), next = nextStep(press(first, "顯示更多"), long); assert.equal(labels(first).length, 12); assert.equal(card(next).text, "11 月月報，請選擇物件。"); assert.deepEqual(labels(next), ["範例10", "範例11", "範例12", "選其他"]);
+  // Two homes of one name can't be told apart on a card: asked about together, and never asked back again.
+  const twins = [place("範例小屋", "1F", null, "a"), place("範例小屋", "2F", null, "b")]; assert.deepEqual(nextStep({ ...all, month: "2026-11" }, at({ several: true, places: twins })), { done: { ...all, homes: ["a", "b"], month: "2026-11" } }); assert.deepEqual(nextStep(press(nextStep({ ...all, month: "2026-11" }, at({ several: true, places: [...twins, ...places.slice(0, 2)] })), "範例小屋"), at({ several: true, places: [...twins, ...places.slice(0, 2)] })), { done: { ...all, homes: ["a", "b"], month: "2026-11" } });
+  for (const question of ["paid", "repair"] as const) assert.deepEqual(nextStep({ ...all, question, month: "2026-11" }, many), { done: { ...all, question, month: "2026-11" } }, "the others are about all homes at once");
+});
+test("PLT-84-AC4c with one home no sentence asks to choose a home", () => {
+  const small = at({ places: places.slice(2, 4) }); for (const question of ["report", "paid", "repair"] as const) assert.deepEqual(lost("nowhere", question, small), { text: "在此群組查不到這一間，請確認物件名稱和房號。", options: [] });
+  assert.equal(noRepair({ question: "repair", homes: null, spaces: null, month: null, broken: "hvac" }, { kind: "no_repair", where: ["範例小屋"] }, small), null);
+});
+test("PLT-84-AC4c a repair that fits nowhere in all homes: a home is chosen, and then all its repairs are asked about", () => {
+  const none: OwnerFacts = { kind: "no_repair", where: ["安和樓", "範例小屋", "獨棟"] }, all: OwnerPick = { question: "repair", homes: null, spaces: null, month: null, broken: "hvac" }, got = noRepair(all, none, at()); assert.ok(got);
+  assert.equal(got.text, "找不到符合的報修，請選擇物件。"); assert.deepEqual(labels(got), ["安和樓", "範例小屋", "獨棟"]); const home = nextStep(press(got, "範例小屋"), at()); assert.equal(card(home).text, "範例小屋，請選擇房號。"); assert.deepEqual(nextStep(press(home, "302"), at()), { done: { question: "repair", homes: ["範例小屋"], spaces: [space("範例小屋", "302")], month: null } }, "without the kind, so it can't end here again");
+  for (const [pick, facts, over] of [[{ ...all, homes: ["範例小屋"] }, none, {}], [all, { ...none, month: "2026-11" }, {}], [all, { ...none, loose: 1 }, {}], [all, { kind: "repairs", n: 0, repairs: [], where: [] }, {}], [all, { kind: "nowhere" }, {}], [all, none, { lists: false }]] as [OwnerPick, OwnerFacts, { lists?: boolean }][]) assert.equal(noRepair(pick, facts, at(over)), null, JSON.stringify([pick, facts]));
+});
+test("PLT-84-AC4d where homes may not be listed no home and no room is, the asker writes the name", () => {
   const off = at({ lists: false }), say = (pick: OwnerPick, over = off) => { const got = card(nextStep(pick, over)); return [got.text, got.options.length]; };
   assert.deepEqual(say({ question: "paid" }), ["有多個物件符合。請再次 @我，並加上物件名稱。", 0]); assert.deepEqual(say({ question: "paid", homes: null, spaces: null, month: "2026-12" }), ["有多個物件符合。請再次 @我，並加上物件名稱。", 0], "a question about all homes as well"); assert.deepEqual(say({ question: "report", homes: null, spaces: null, month: "2026-11" }), ["有多個物件符合。請再次 @我，並加上物件名稱。", 0]);
   const both = "有多間符合。請再次 @我，並加上物件名稱和房號。"; assert.deepEqual(say({ question: "paid", among: at302 }), [both, 0]); assert.deepEqual(say({ question: "paid", homes: ["範例小屋"] }), [both, 0]);

@@ -24,7 +24,7 @@ export const ownerGroupCopy = {
   // What was understood, and the choice (PLT-84-AC4c, AC4d). No card says anything about how something stands, nor whether there is anything.
   askThis: "你要問的是{what}嗎？", /** A report is its owner's, also when one room was named. */ ownerOf: "{room} 屋主", yes: "是", other: "選其他", choose: "請選擇要查詢的項目。", kinds: { report: "月報", paid: "繳款", repair: "報修" },
   chooseHome: "請選擇要查詢{what}的物件。", chooseRoom: "{home}，請選擇房號。", chooseMonth: "{where}，請選擇月份。", pickHome: "{what}，請選擇物件。", pickRoom: "{what}，請選擇房號。", pickMonth: "{what}，請選擇月份。",
-  allHomes: "全部物件", allRooms: "全部房間", more: "顯示更多", older: "更早的月份", expired: "這張卡片已失效，請再次 @我 詢問。",
+  allHomes: "全部物件", allRooms: "全部房間", more: "顯示更多", older: "更早的月份", expired: "此卡片已失效，請再次 @我 詢問。",
   reportMonth: "請登入查看 {month} 月月報的進度。", reportAny: "請登入查看月報。", paid: "請登入查看各房的繳款狀況。", repair: "請登入查看報修進度和待核准的項目。",
   report: "查看月報", homes: "查看我的物件",
   // The answers themselves. Drafts (hub: owner-group-answers-design), for building and staging only. {month} = 「11 月」, {room} = 「範例小屋 302」, always with its home. Whatever names no room begins with its homes, {where}.
@@ -44,7 +44,7 @@ export const ownerGroupCopy = {
   repairStates: { open: "待派工", triaged: "待派工", assigned: "已派工", in_progress: "處理中", on_hold: "暫停", resolved: "已解決", closed: "已結案" },
   repairKinds: { 漏水: "漏水", 電力: "電力", 冷氣: "冷氣", 熱水器: "熱水器", 門鎖: "門鎖", 其他: "其他報修", plumbing: "給排水", electrical: "電力", appliance: "家電", hvac: "冷氣", structural: "結構", pest: "蟲害", locks_keys: "鎖與鑰匙", internet: "網路", cleaning: "清潔", other: "其他報修" },
   which: "有多間符合。請再次 @我，並加上物件名稱和房號。", /** Several owners' reports, where the home's name tells them apart. */ whichReport: "有多份月報符合。請再次 @我，並加上物件名稱。", whichHome: "有多個物件符合。請再次 @我，並加上物件名稱。",
-  nowhere: "在此群組查不到這一間，請確認物件名稱和房號。", nowhereHome: "在此群組查不到這一間，請選擇物件。", /** No owner is known here, or all have stopped, and that is certain. A draft until Ron has read it. */ noHome: "此群組目前沒有可以查詢的物件，請直接聯絡管理公司。",
+  nowhere: "在此群組查不到這一間，請確認物件名稱和房號。", nowhereHome: "在此群組查不到這一間，請選擇物件。", /** Asked about all homes, and nothing fits. */ noRepairHome: "找不到符合的報修，請選擇物件。", /** No owner is known here, or all have stopped, and that is certain. Ron's yes: 2026-12-28. */ noHome: "此群組目前沒有可以查詢的物件，請直接聯絡管理公司。",
   none: "{month}目前沒有資料。", whichMonth: "有多件符合的報修。請再次 @我，並加上月份。",
 } as const;
 
