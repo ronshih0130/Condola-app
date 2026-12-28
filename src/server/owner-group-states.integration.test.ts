@@ -61,12 +61,12 @@ async function vendorAccount(contact: string, user: string) {
   const invite = await one("INSERT INTO app.b026_vendor_account_invites(org_id,contact_id,user_id,token_hash,created_by,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '1 day') RETURNING id::text", [ORG_ID, contact, user, hex(), USERS.admin]);
   await q("INSERT INTO app.b026_vendor_accounts(org_id,contact_id,user_id,invite_id) VALUES($1,$2,$3,$4)", [ORG_ID, contact, user, invite]);
 }
-/** A bill that was withdrawn: only with its record, in one transaction. */
-async function withdraw(invoice: string) {
+/** A bill that was withdrawn or written off: only with its record, in one transaction. */
+async function withdraw(invoice: string, kind: "void" | "written_off" = "void") {
   await q("BEGIN"); try {
-    const request = randomUUID(); await q("INSERT INTO app.b124_stop_commands(org_id,actor_id,request_id,lease_id,bill_month,kind,reason_digest,invoice_ids,outcome) SELECT org_id,$2,$3,lease_id,date_trunc('month',period_start)::date,'void',$4,ARRAY[id],'stopped' FROM invoices WHERE id=$1", [invoice, USERS.admin, request, "a".repeat(64)]);
-    await q("INSERT INTO app.b124_invoice_stops(org_id,lease_id,invoice_id,bill_month,actor_id,request_id,kind,reason,amount_minor,currency,tx_id) SELECT org_id,lease_id,id,date_trunc('month',period_start)::date,$2,$3,'void','Synthetic',1200000,'TWD',txid_current() FROM invoices WHERE id=$1", [invoice, USERS.admin, request]);
-    await q("UPDATE invoices SET status='void',voided_at=clock_timestamp(),void_reason='b124:stopped' WHERE id=$1", [invoice]); await q("COMMIT");
+    const request = randomUUID(); await q("INSERT INTO app.b124_stop_commands(org_id,actor_id,request_id,lease_id,bill_month,kind,reason_digest,invoice_ids,outcome) SELECT org_id,$2,$3,lease_id,date_trunc('month',period_start)::date,$5,$4,ARRAY[id],'stopped' FROM invoices WHERE id=$1", [invoice, USERS.admin, request, "a".repeat(64), kind]);
+    await q("INSERT INTO app.b124_invoice_stops(org_id,lease_id,invoice_id,bill_month,actor_id,request_id,kind,reason,amount_minor,currency,tx_id) SELECT org_id,lease_id,id,date_trunc('month',period_start)::date,$2,$3,$4,'Synthetic',1200000,'TWD',txid_current() FROM invoices WHERE id=$1", [invoice, USERS.admin, request, kind]);
+    await q(kind === "void" ? "UPDATE invoices SET status='void',voided_at=clock_timestamp(),void_reason='b124:stopped' WHERE id=$1" : "UPDATE invoices SET status='written_off' WHERE id=$1", [invoice]); await q("COMMIT");
   } catch (problem) { await q("ROLLBACK"); throw problem; }
 }
 /** A group that is started and told an hour ago. */
@@ -138,6 +138,7 @@ test("PLT-60 a room in a month: paid, open, a part, a waiting report, no bill, n
 test("PLT-60 a room in a month: where the words would be wrong it says so, and doesn't guess", async () => {
   const fresh = async () => { const at = await home(), of = await unit(at, "302"), rents = await lease(at, of); return { at, of, rents }; };
   const a = await fresh(), used = await bill(a.rents); await q("ALTER TABLE invoices DISABLE TRIGGER USER"); try { await q("UPDATE invoices SET deposit_settled_minor=100 WHERE id=$1", [used]); } finally { await q("ALTER TABLE invoices ENABLE TRIGGER USER"); } assert.equal((await state(a.at))[0], "unclear", "a deposit was used");
+  const w = await fresh(), given = await bill(w.rents); assert.equal((await state(w.at))[0], "open"); await withdraw(given, "written_off"); assert.equal((await state(w.at))[0], "unclear", "a bill that was written off isn't owed, and isn't paid either"); await bill(w.rents); assert.equal((await state(w.at))[0], "unclear", "nor beside another one");
   const b = await fresh(); await bill(b.rents, month(-1), { to: month(1, "05") }); assert.equal((await state(b.at))[0], "unclear", "one bill for several months"); assert.equal((await state(b.at, [month(-1)]))[0], "open");
   const c = await fresh(), old = await lease(c.at, c.of, null, { status: "ended", start: "2000-01-01" }); await bill(c.rents); assert.equal((await state(c.at))[0], "open"); await bill(old); assert.equal((await state(c.at))[0], "unclear", "two leases with a bill in the month");
   const d = await home(), empty = await unit(d, "303"); await lease(d, empty, null, { start: month(1) }); assert.equal((await state(d))[0], "unclear", "somebody is about to move in");

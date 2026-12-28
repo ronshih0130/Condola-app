@@ -1,4 +1,4 @@
-import { AI_TEXT_MAX, PEOPLE_AND_PLACES, plain, withoutEntry, NO_NAME, SURNAME } from "../line/helper/ai-text";
+import { AI_TEXT_MAX, PEOPLE_AND_PLACES, PLACES, plain, withoutEntry, NO_NAME, SURNAME } from "../line/helper/ai-text";
 
 /** One number the person typed. The model gets only its place and its kind, `[#1 5 digits]`; what stands behind it stays here. */
 export type Kept = {
@@ -95,7 +95,7 @@ const COUNT = "[0-9零〇一二兩三四五六七八九十百半幾]", TIMES = [
 ], times = (text: string) => TIMES.map(one => text.match(one)?.length ?? 0), fewer = (left: number[], had: number[]) => left.some((one, n) => one < had[n]);
 /** An account or a link may begin a month too: 「@小明2025/8」. */
 const GLUED = /(?:@|https?:\/\/|www\.)\S*[0-9]/;
-const MONTH_WORDS = `[0-9一二三四五六七八九十]月[底初]?|月[底初]|(?<![0-9一二三四五六七八九十百千萬])${ONE_MONTH}\\s+月|元月|[去今前明]年|[上下這本當前後]+一?個?月|[0-9一二兩三四五六七八九十半幾]+\\s*個\\s*月|[上下前後]半年|第?[一二三四1-4]\\s*季`;
+const MONTH_WORDS = `[0-9一二三四五六七八九十]月|(?<![0-9一二三四五六七八九十百千萬])${ONE_MONTH}\\s+月|元月|[去今前明]年|[上下這本當前後]+一?個?月|[0-9一二兩三四五六七八九十半幾]+\\s*個\\s*月|[上下前後]半年|第?[一二三四1-4]\\s*季`;
 /** 「這個月陳小姐」, 「8月大樓管理費」: the rules for people take up to four signs before a title or a building, and the month with them. A space between the two keeps it. Before a title every sign of a time counts, before a building only a plain month: 「藍天大樓」 is a name. Not behind a family name: 「王八月英小姐」 is one name. */
 const TIME_BEFORE = new RegExp(`(?<!${SURNAME})[年月季期天日號節假週底初](?:的)?(?=\\p{Script=Han}{1,3}(?:先生|小姐|太太|女士))|(?<!${SURNAME})(?:${MONTH_WORDS}|[0-9]\\s*[年日號])(?:的)?(?=\\p{Script=Han}{0,3}(?:社區|公寓|大廈|華廈|大樓)|\\p{Script=Han}{0,8}(?:有限公司|物業公司|物業管理公司))`, "gu");
 function apart(text: string, names: readonly RegExp[]): string {
@@ -144,8 +144,12 @@ const PLACE_NO = "[0-9一二三四五六七八九十]", UNKNOWN_PLACE = new RegE
   `(?<![0-9A-Za-z]|${PLACE_NO})${PLACE_NO}+\\s*(?:樓|[Ff](?![A-Za-z]))(?!\\s*的?\\s*${PLACE})`,
   `(?:${PLACE}|[0-9號樓])\\s*之\\s*${PLACE_NO}`, `(?:${PLACE_NO}|[A-Za-z])\\s*棟`, `${PLACE_NO}\\s*(?:巷|弄\\s*${PLACE_NO}|號房|室)`,
 ].join("|"), "u");
-/** A room behind somebody else's road, district or building: 「板橋區的302」. The rules for our own names leave it out, so beside one of ours it is a second place, and the first may only be a year: 「114 8月板橋區的302」. */
-const STRANGER = /[棟巷弄街路段廈區寓園苑村院]\s*的?\s*[0-9]{2,4}(?![0-9]|\s*[年月日號點元塊度,.:/-])/;
+/** A room behind somebody else's road, district or building: 「板橋區的302」. The rules for our own names leave it out. 「我們社區302」 may be ours. */
+const STRANGER = /(?<!(?:我們?|咱們|這個?|本)(?:社|大|公|整)?)(?:[棟巷弄街路段廈區寓園苑村院]|大樓)\s*的?\s*[0-9]{2,4}(?![0-9]|\s*[年月日號點元塊度,.:/-])/;
+
+/** A city, a road, a community or a building that is none of ours, wherever it stands in the message. 「大樓管理費」 and 「這個月社區的公告」 name none. */
+const NAMED_BUILDING = /\p{Script=Han}{2}(?<![年月季期日號了的嗎呢和跟是在有繳付匯這那本全整個我們你他她]|[今昨明前後每幾整]天)(?:社區|公寓|大廈|華廈|大樓)/u;
+const placeOfOthers = (seen: string) => NAMED_BUILDING.test(seen) || PLACES.some(([one]) => seen.search(one) >= 0);
 
 /** 一萬二 = 12,000, 三千五 = 3,500, 1萬2 = 12,000, 1.2萬 = 12,000, 12,345. Null when it isn't one plain amount. */
 export function amountOf(text: string): number | null {
@@ -171,6 +175,10 @@ export function amountOf(text: string): number | null {
   return Number.isInteger(sum) && sum > 0 ? sum : null;
 }
 
+/** One blank for every run of them. Some rules try every way of splitting a run, and a message of a thousand tabs took seconds. */
+const oneBlank = (text: string) => text.replace(/\s+/g, run => run.includes("\n") ? "\n" : " ");
+/** How long a message is without the blanks nobody reads. */
+export const lengthOf = (text: string) => [...oneBlank(plain(text)).trim()].length;
 const IDS = /U[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/gi;
 /**
  * Puts our marks in the place of the names, and hides what the rules for people hide in the same message without a mark: a name or an account doesn't
@@ -211,7 +219,7 @@ function withMarks(text: string, names: readonly RegExp[], homes: number): { tex
   }
   rest(text.length);
   const yearly = roomYear(text, found.filter(one => one.index >= homes));
-  return { text: out, named, yearly, times: times(seen), elsewhere: cut || found.length > 0 && STRANGER.test(seen) || UNKNOWN_PLACE.test(seen) || seen.search(ON_ROAD) >= 0 };
+  return { text: out, named, yearly, times: times(seen), elsewhere: cut || STRANGER.test(seen) || found.some(one => one.index >= homes) && placeOfOthers(seen) || UNKNOWN_PLACE.test(seen) || seen.search(ON_ROAD) >= 0 };
 }
 
 /**
@@ -221,7 +229,7 @@ function withMarks(text: string, names: readonly RegExp[], homes: number): { tex
  * `homes` of them are whole homes, the others rooms.
  */
 export function clean(text: string, names?: readonly RegExp[], homes = 0): Cleaned {
-  const all = plain(text).replace(/[\ufe0f\u20e3]/g, "").replace(/[<>[\]{}#【】〔〕「」『』\ue000-\uf8ff]/g, " ");
+  const all = oneBlank(plain(text).replace(/[\ufe0f\u20e3]/g, "").replace(/[<>[\]{}#【】〔〕「」『』\ue000-\uf8ff]/g, " "));
   if ([...all].length > 2 * AI_TEXT_MAX || FOREIGN.test(all)) return { status: "refused" };
   // Another writing of the dash, 「24–8」.
   const { text: open, held } = withoutEntry(names ? apart(all.replace(/[\u2010-\u2015\u2212]/g, "-"), names) : all);

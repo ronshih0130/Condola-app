@@ -40,8 +40,16 @@ export const SURNAME = "(?:歐陽|司馬|上官|諸葛|張簡|范姜|[陳林黃�
 export const NO_NAME = "(?!謝謝|馬[桶上]|方[便法向才案面]|何[時必況處]|許[多久]|曾經|簡[單訊]|嚴[重格]|[黃藍][色燈]|石頭|夏[天季]|顏色|程[度式]|施工|古早|余額|[週周][一二三四五六日天末圍]|江湖|康復|錢|石[膏英]|馬[達克賽]|藍[芽牙]|游泳|羅馬|方[塊格形]|高[雄鐵中低度速溫樓壓分音級興]|張[桌椅床收單紙]|鐘點|余下|溫[度水泉控差熱]|白[色天蟻鐵板線燈牆膠紙光]|連[續假絡結接線同帶我也這一])";
 const NICK = `[小阿]${HAN}`, NAME = `${NO_NAME}${SURNAME}(?!便|法|時)${HAN}{1,2}`, LATIN = "[A-Za-z][A-Za-z.'-]*(?: [A-Z][A-Za-z.'-]*)?";
 const rules = (sources: string[]): [RegExp, string][] => sources.map(source => [new RegExp(source, "giu"), HIDDEN]);
+/** A city, a district, a road. */
+export const PLACES = rules([
+  // Addresses: a road (not 網路, 電路, 水路…), a city or district, a named building, a floor, a room.
+  `${HAN}{2}[市縣]${HAN}{1,3}[區鄉鎮市]`, `${HAN}{1,2}(?<![社園地衣物廚浴機雜工客分藏廳箱台臺餐休室用])區(?!域|分|塊)`, `${HAN}{2}(?<![城超夜菜都門家冰故老])[市縣鄉鎮](?!場|區|政)`,
+  "(?<![陽窗平])(?:[台臺][北中南東]|新北|桃園|高雄|基隆|新竹|苗栗|彰化|南投|雲林|嘉義|屏東|宜蘭|花蓮)[市縣]?",
+  `${HAN}{1,4}(?:路|街|大道)(?:${NUMBER}段)?(?:${NUMBER}[巷弄號樓](?:之${NUMBER})?)+`,
+  `${HAN}{1,4}(?<![網線電水管迴回馬走上一短通迷道半鐵氣油瓦])(?:路|街|大道)(?!由|燈|邊|人|過|口)(?:${NUMBER}段)?`,
+]);
 /** Links, accounts, names and addresses. The assistant's reader (server/assistant/clean.ts) uses these too. */
-export const PEOPLE_AND_PLACES = rules([
+export const PEOPLE_AND_PLACES = [...rules([
   "https?:\\/\\/\\S+|www\\.\\S+",
   "[^\\s@，。]+@[^\\s@，。]+\\.[A-Za-z]{2,}", "@\\S+",
   "(?:line|賴)\\s*(?:id|帳號)?\\s*[:是]?\\s*[a-z0-9][\\w.-]{2,}", "(?<![a-z])(?:微信|wechat|instagram|telegram|(?:ig|tg)(?![a-z]))\\s*(?:id|帳號)?\\s*[:是]?\\s*[a-z0-9][\\w.-]{2,}", "(?<![a-z])id\\s*[:是]?\\s*[a-z0-9][\\w.-]{2,}",
@@ -55,15 +63,11 @@ export const PEOPLE_AND_PLACES = rules([
   `(?<=(?:戶名|帳戶名稱|[收受匯付存]款人|轉帳人)(?:姓名)?(?:是|為|叫|:)*\\s*)(?:${LATIN}|${NO_NAME}${SURNAME}${HAN}{1,2})`,
   // Banks hide a part of it: 林○文.
   `${NO_NAME}${SURNAME}(?:[○*]${HAN}{0,2}|[〇Oox×]${HAN}{1,2})`,
-  // Addresses: a road (not 網路, 電路, 水路…), a city or district, a named building, a floor, a room.
-  `${HAN}{2}[市縣]${HAN}{1,3}[區鄉鎮市]`, `${HAN}{1,2}(?<![社園地衣物廚浴機雜工客分藏廳箱台臺餐休室用])區(?!域|分|塊)`, `${HAN}{2}(?<![城超夜菜都門家冰故老])[市縣鄉鎮](?!場|區|政)`,
-  "(?<![陽窗平])(?:[台臺][北中南東]|新北|桃園|高雄|基隆|新竹|苗栗|彰化|南投|雲林|嘉義|屏東|宜蘭|花蓮)[市縣]?",
-  `${HAN}{1,4}(?:路|街|大道)(?:${NUMBER}段)?(?:${NUMBER}[巷弄號樓](?:之${NUMBER})?)+`,
-  `${HAN}{1,4}(?<![網線電水管迴回馬走上一短通迷道半鐵氣油瓦])(?:路|街|大道)(?!由|燈|邊|人|過|口)(?:${NUMBER}段)?`,
+]), ...PLACES, ...rules([
   `${HAN}{2,4}(?=社區|公寓|大廈|華廈|大樓)`,
   `${NUMBER}\\s*(?:巷|弄|樓|室|棟)(?:之${NUMBER})?`,
   "(?<![A-Za-z0-9])[0-9]{1,3}[A-Za-z](?![A-Za-z0-9])", "(?<![A-Za-z0-9])[A-Za-z]-?[0-9]{0,4}\\s*[房室棟座戶]",
-]);
+])];
 const HOUSE_NUMBERS = rules([`(?<!月|[0-9])(?:[0-9]+-)?${NUMBER}\\s*號(?!\\s*(?:開始|起|早上|晚上|下午|中午|那天|之?後|之?前|左右))(?:之${NUMBER})?`]);
 // Amounts and long numbers, also in Chinese digits.
 const NUMBERS = rules([

@@ -1,4 +1,4 @@
-import { clean } from "../../assistant/clean";
+import { clean, lengthOf } from "../../assistant/clean";
 import { placeNames, placesMeant, type OwnerAbout, type OwnerPlace } from "./places";
 import { aiKey, askModel, HELPER_AI_MODEL, type AiDeps, type AiRequest } from "../helper/ai-call";
 
@@ -81,6 +81,8 @@ export function ownerChecked(answer: unknown, marks = 0): OwnerReading | null {
   return { wish: wish as OwnerWish, month: month as string | null, ...until !== null && { until: until as string }, places: numbers, elsewhere, broken: wish === "repair" ? broken as OwnerBroken | null : null };
 }
 
+/** Nobody needs more for one question. A longer message isn't looked at: a call by @ then gets the fixed reply. */
+export const OWNER_TEXT_MAX = 300;
 const READ_MS = 8_000, MIN_READ_MS = 250;
 export type OwnerReadInput = { text: string; today: string; readBy?: number; /** The homes and rooms this group is about. */ places: readonly OwnerPlace[]; /** Takes one of the day's places. */ mayRead: () => Promise<boolean> };
 /** Null = silence, whatever the reason. */
@@ -90,7 +92,7 @@ export type OwnerReader = (input: OwnerReadInput) => Promise<{ question: OwnerQu
 export async function readOwnerWish(input: Omit<OwnerReadInput, "readBy"> & { signal: AbortSignal }, deps: AiDeps): Promise<(OwnerReading & { about: OwnerAbout }) | null> {
   try {
     const key = aiKey(deps.env);
-    if (!key) return null;
+    if (!key || lengthOf(input.text) > OWNER_TEXT_MAX) return null;
     const names = placeNames(input.places), cleaned = clean(input.text, names.map(one => one.pattern), names.filter(one => one.home).length);
     // 「25年8月」 was hidden like a birthday. The reader would find no month, and the answer would be about another one.
     if (cleaned.status !== "ok" || cleaned.undated || !await input.mayRead()) return null;
