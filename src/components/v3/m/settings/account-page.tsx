@@ -27,8 +27,8 @@ import type { Session } from "../../../../server/types";
 import { AccountAlert } from "./account-alert";
 import { ACCOUNT_CSS_HREF, ACCOUNT_PAGE_HREF, AccountError, AccountLayout, AccountLoading } from "./account";
 
-/** The query today's account actions send back (`/m/account?…`); read the same way as today. */
-export type AccountParams = { error?: string; saved?: string; enroll?: string; backup?: string; profile?: string; panel?: string };
+/** The query today's account actions send back (`/m/account?…`); read the same way as today. `line` = how connecting LINE went (4.0). */
+export type AccountParams = { error?: string; saved?: string; enroll?: string; backup?: string; profile?: string; panel?: string; line?: string };
 type V4 = typeof import("../../../v4/account");
 const PROFILE_RESULTS = ["stale", "invalid", "unavailable"] as const;
 
@@ -45,13 +45,22 @@ export async function AccountSection({ session, params, v4 }: { session: Session
     : <ErrorBanner t={makeT(session.locale)} error={params.error} />}</AccountAlert> : null;
   if (read.state !== "ready") return v4 ? <v4.AccountErrorV4 locale={session.locale} /> : <>{banner}<AccountError locale={session.locale} /></>;
   const backup = params.backup === "1" ? backupDisplay(jar.get(cookieName(BACKUP_COOKIE))?.value) : null;
-  const content = AccountContent({ session, params, read, backup, v4 });
+  const content = AccountContent({ session, params, read, backup, v4, staffLine: v4 ? await staffLineV4(v4, session, params) : null });
   return banner ? <>{banner}{content}</> : content;
 }
 
-export function AccountContent({ session, params, read, backup, v4 }: {
+/** The LINE row and its panel: only in 4.0, and only for whoever may start owners' groups (PLT-60). */
+async function staffLineV4(v4: V4, session: Session, params: AccountParams) {
+  const line = await (await import("../../../../server/line/staff-connect")).staffLine(session);
+  if (!line) return null;
+  const { actionConnectStaffLine: connect, actionDisconnectStaffLine: disconnect } = await import("../../../../server/line/staff-connect-actions");
+  return { row: <v4.StaffLineRowV4 locale={session.locale} line={line} />,
+    panel: <v4.StaffLinePanelV4 locale={session.locale} line={line} panel={params.panel} said={params.line} connect={connect} disconnect={disconnect} /> };
+}
+
+export function AccountContent({ session, params, read, backup, v4, staffLine }: {
   session: Session; params: AccountParams; read: Extract<AccountRead, { state: "ready" }>;
-  backup: ReturnType<typeof backupDisplay> | null; v4?: V4;
+  backup: ReturnType<typeof backupDisplay> | null; v4?: V4; staffLine?: Awaited<ReturnType<typeof staffLineV4>>;
 }) {
   const t = makeT(session.locale);
   const profileCopy = staffProfileCopy(session.locale);
@@ -180,7 +189,7 @@ export function AccountContent({ session, params, read, backup, v4 }: {
     return <v4.AccountLayoutV4 locale={session.locale} t={t} name={session.name} email={session.email}
       phone={read.phone} line={read.line} mfaOn={read.mfa.enabled} deviceCount={read.devices.length}
       nameEdit={nameEdit} basicsNote={basicsNote} password={password} mfa={mfa} devices={devices}
-      panel={panel} mfaTitle={challenge?.secret ? words.twoStep.setup : copy.mfa}
+      staffLine={staffLine} panel={panel} mfaTitle={challenge?.secret ? words.twoStep.setup : copy.mfa}
       codesTitle={words.codes.title}
       codes={backup?.clearCookie ? <v4.BackupCodesV4 codes={backup.codes} words={{ ...words.codes, say: t("i_backup_once") }} gone={`${ACCOUNT_PAGE_HREF}?panel=mfa`} /> : null}
       notice={<>

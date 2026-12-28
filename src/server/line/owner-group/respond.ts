@@ -1,16 +1,16 @@
 import { ownerGroupCopy as copy } from "@/i18n/lanes/line-owner-group";
 import { taipeiToday } from "../../money";
-import { newStartToken, startLink, startTokenHash } from "../group-link";
+import { startLink, startTokenHash, startTokenOf } from "../group-link";
 import type { HelperEvent } from "../helper/events";
 import { cardMessage, textMessage } from "../helper/messages";
 import type { HelperAnswer } from "../helper/respond";
-import type { LineReplyMessage } from "../transport";
+import type { LineReplyAction, LineReplyMessage } from "../transport";
 import { buildLiffUrl, LIFF_ID } from "../liff-url";
 import { createGroupLook, type GroupLook } from "./look";
 import type { OwnerQuestion, OwnerReader } from "./read";
 import { ownerGroupStore, type OwnerGroupStep, type OwnerGroupStore } from "./store";
 
-type At = { channelId: string; group: string; person: string | null; readBy?: number };
+type At = { channelId: string; group: string; person: string | null; /** The server's key behind the button's token. */ pepper: string; readBy?: number };
 /** null = not a group of owners: the caller goes on as if this file weren't there. */
 export type OwnerGroupResponder = (event: HelperEvent, at: At, fresh: boolean) => Promise<HelperAnswer | null>;
 const SILENT: HelperAnswer = { messages: [] };
@@ -25,7 +25,8 @@ export function ownerAnswer(question: OwnerQuestion, month: string | null, link:
 }
 
 /**
- * PLT-60, a LINE group of owners. When the account joins it shows the button that starts the group; then it says the notice and answers three
+ * PLT-60, a LINE group of owners. When the account joins it shows the button that starts the group: whoever is recognised starts it with the tap, everybody
+ * else signs in on our page. Until then no text is looked at but this button's own sentence. Then the helper says the notice and answers three
  * questions with a sentence and a button. Whoever calls it by @ and gets no answer reads one fixed sentence. Everything else is silence, also when the AI is
  * down, slow, over its limit or unsure. Nobody's words are stored or logged. `keep` tries again what LINE tells only once.
  */
@@ -37,13 +38,24 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     const seen = await look(channelId, groupId);
     if (seen) await deps.keep(() => store.named(channelId, group, seen), "owner_group_name_not_saved"); else deps.log("owner_group_no_name");
   };
-  /** The button. Whoever taps it proves on our page who they are. */
-  async function invite(groupId: string, { channelId, group }: At, when: Date): Promise<HelperAnswer | null> {
-    const token = newStartToken(), uri = (deps.startLink ?? startLink)(token);
+  const button = ({ channelId, group, pepper }: At, joined: Date) => { const token = startTokenOf(pepper, channelId, group, joined); return { token, uri: (deps.startLink ?? startLink)(token) }; };
+  /** The button. A tap posts its sentence in the tapper's name, which is how LINE tells us who it was; without that switch it opens our page. */
+  async function invite(groupId: string, at: At, when: Date): Promise<HelperAnswer | null> {
+    const { channelId, group } = at, { token, uri } = button(at, when);
     if (!uri) { deps.log("owner_group_no_link"); return null; }
     if (await deps.keep(() => store.invite(channelId, group, startTokenHash(token), when), "owner_group_invite_not_saved") !== true) return null;
     await name(channelId, group, groupId);
-    return { messages: [cardMessage([copy.start], [{ type: "uri", label: copy.startButton, uri }])] };
+    const action: LineReplyAction = await quick(store.tappable, "owner_group_tap_unknown") ? { type: "message", label: copy.startButton, text: copy.startButton } : { type: "uri", label: copy.startButton, uri };
+    return { messages: [cardMessage([copy.start], [action])] };
+  }
+  const notice = (round: number, { channelId, group }: At): HelperAnswer =>
+    ({ messages: [textMessage(copy.notice)], accepted: async () => { await deps.keep(() => store.told(channelId, group, round), "owner_group_told_not_saved"); } });
+  /** The button's sentence. Whoever isn't recognised gets the way to our page, in the same words for everybody. */
+  async function tapped(at: At, person: string, when: Date): Promise<HelperAnswer> {
+    const said = await quick(() => store.tap(at.channelId, at.group, person, when), "owner_group_tap_not_saved");
+    if (said?.do === "tell") return notice(said.round, at);
+    const uri = said?.do === "card" ? button(at, new Date(said.joined)).uri : null;
+    return uri ? { messages: [cardMessage([copy.signIn], [{ type: "uri", label: copy.signInButton, uri }])] } : SILENT;
   }
   /** One message of an owner whose words may be read. */
   async function reply(text: string, groupId: string, { channelId, group, person, readBy }: At, when: Date): Promise<HelperAnswer> {
@@ -73,8 +85,7 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
 
   return async (event, at, fresh) => {
     const { channelId, group } = at;
-    const act = (step: OwnerGroupStep | null): HelperAnswer | null => !step ? null : step.do !== "tell" ? SILENT
-      : { messages: [textMessage(copy.notice)], accepted: async () => { await deps.keep(() => store.told(channelId, group, step.round), "owner_group_told_not_saved"); } };
+    const act = (step: OwnerGroupStep | null): HelperAnswer | null => !step ? null : step.do === "tell" ? notice(step.round, at) : SILENT;
 
     // Both tables forget: the caller ends a tenants' group the same way.
     if (event.kind === "leave") { await deps.keep(() => store.removed(channelId, group, event.at), "owner_group_removed_not_saved"); return null; }
@@ -82,8 +93,12 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     if (event.kind === "join") return invite(event.groupId, at, event.at);
     if (event.kind === "joined") return act(await deps.keep(() => store.joined(channelId, group), "owner_group_joined_not_saved"));
     const step = await quick(() => store.heard(channelId, group, at.person, event.at), "owner_group_heard_not_saved");
-    // Nobody has started it yet: a tenants' code posted here still counts.
-    if (step?.do === "look") { await name(channelId, group, event.groupId); return null; }
+    if (step?.do === "look") {
+      if (step.name !== false) await name(channelId, group, event.groupId);
+      // Nothing but this one sentence of our own is compared, and the whole message has to be it.
+      if (step.tap && at.person && event.kind === "message" && event.raw === copy.startButton) return tapped(at, at.person, event.at);
+      return step.text === false ? SILENT : null;
+    }
     if (event.kind !== "message") return act(step);
     const answer = step?.do === "read" ? await reply(event.text, step.groupId, at, event.at) : act(step);
     return event.called && (step?.do === "unread" || (step?.do === "read" && !answer?.messages.length)) ? called(at, event.at) : answer;

@@ -3746,7 +3746,7 @@ test("MGT-185a-AC5/AC10 bulk security deposit registry covers every entry with t
 });
 
 test("PLT-60 the owners' group page and both presses on it are for admin and manager of a live company on 4.0, whoever asks", async () => {
-  const good = { kind:"staff", role:"admin", userId:UNIT, orgId:ORG, environment:"live", customRole:undefined as unknown }, link = requireHere("./line/group-link") as typeof import("./line/group-link"), token = link.newStartToken();
+  const good = { kind:"staff", role:"admin", userId:UNIT, orgId:ORG, environment:"live", customRole:undefined as unknown }, link = requireHere("./line/group-link") as typeof import("./line/group-link"), token = link.startTokenOf("key", "channel", "group", new Date());
   const nobody: [string, object, boolean][] = [["accountant", { ...good, role:"accountant" }, true], ["maintenance", { ...good, role:"maintenance" }, true], ["an owner", { ...good, kind:"owner", role:null }, true],
     ["a tenant", { ...good, kind:"tenant", role:null }, true], ["a vendor", { ...good, kind:"vendor", role:null }, true], ["a sandbox", { ...good, environment:"sandbox" }, true],
     ["a role of the company's own", { ...good, customRole:{ assigned:true, keys:[] } }, true], ["3.0", good, false]];
@@ -3764,7 +3764,7 @@ test("PLT-60 the owners' group page and both presses on it are for admin and man
 });
 
 test("PLT-60 a start reaches the database as a hash, a lost answer is asked again, and another company's page presses nothing", async () => {
-  const link = requireHere("./line/group-link") as typeof import("./line/group-link"), token = link.newStartToken(), calls: [string, unknown[]][] = [], paths: string[] = []; let answers: (string | Error)[] = [];
+  const link = requireHere("./line/group-link") as typeof import("./line/group-link"), token = link.startTokenOf("key", "channel", "group", new Date()), calls: [string, unknown[]][] = [], paths: string[] = []; let answers: (string | Error)[] = [];
   const mocks = {
     "next/navigation": { notFound: () => { throw new Error("404"); } }, "next/cache": { revalidatePath: (path: string) => { paths.push(path); } }, "./line/group-link": link, "./b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => s },
     "./consent-gate": { requireCurrentConsent: async () => {} }, "./session": { getSession: async () => ({ kind:"staff", role:"manager", userId:UNIT, orgId:ORG, environment:"live" }) }, "./brand-v4": { pageBrandV4: async () => true }, "./company-switches": {}, "./b057-daily-ops-flags": {}, "./repair-rules": { isUuid },
@@ -3782,7 +3782,7 @@ test("PLT-60 a start reaches the database as a hash, a lost answer is asked agai
 });
 
 test("PLT-60 the button in the group leads everybody the same way: to the page, or to the sign-in and then the page", async () => {
-  const link = requireHere("./line/group-link") as typeof import("./line/group-link"), token = link.newStartToken(); let session: object | null = null, terms = false;
+  const link = requireHere("./line/group-link") as typeof import("./line/group-link"), token = link.startTokenOf("key", "channel", "group", new Date()); let session: object | null = null, terms = false;
   const { GET } = compile(read("src/app/line-group/[token]/route.ts"), { "@/server/line/group-link": link, "@/server/session": { readSession: async () => session }, "@/server/consent-gate": { resolveEntryLocation: async (next: string) => terms ? `/consent?next=${encodeURIComponent(next)}` : next } }) as typeof import("../app/line-group/[token]/route");
   const go = async (value: string) => { const answer = await GET(new Request(`https://local.invalid/line-group/${value}?openExternalBrowser=1`), { params:Promise.resolve({ token:value }) }); assert.deepEqual([answer.status, answer.headers.get("referrer-policy"), answer.headers.get("cache-control")], [303, "no-referrer", "private, no-store"]); return answer.headers.get("location"); };
   assert.equal(await go(token), `/login?next=${encodeURIComponent(`/m/owner-groups?start=${token}`)}`); assert.equal(await go("//evil.example"), "/login?next=%2Fm%2Fowner-groups");

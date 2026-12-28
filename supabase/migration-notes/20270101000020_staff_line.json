@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "PLT-60: two new tables (row security on, no policy, no direct grants), one new column on app.owner_group_invites, new functions, a new trigger on public.org_members that takes a person's LINE connection away when they are suspended or removed and never stops that change, and a new body for app.owner_group_heard, which also says whether the text of a message may be looked at in a group nobody has set up. No row is seeded and no data changes; off until platform_settings.staff_line is on, besides the switches of the owners' groups."
+}

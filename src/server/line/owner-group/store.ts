@@ -7,12 +7,16 @@ export const OWNER_GROUP_NOTICE_VERSION = "owner-group-notice-3";
 /** The privacy policies that name groups and the AI. None does yet, so nobody's message is read. */
 export const OWNER_GROUP_POLICIES: readonly string[] = [];
 
-/** What may be done with this event. look = the button waits without the group's name, tell = the notice is due, read = this person's words may be read, unread = they may not, but whoever calls the helper by @ gets the one fixed reply. */
-export type OwnerGroupStep = { do: "silent" } | { do: "unread" } | { do: "look" } | { do: "tell"; round: number } | { do: "read"; groupId: string };
+/** What may be done with this event. look = the button waits (`name` = LINE's name for the group is missing, `tap` = our own sentence in the button starts it, `text` = a tenants' code may be posted here, so the text goes on to it), tell = the notice is due, read = this person's words may be read, unread = they may not, but whoever calls the helper by @ gets the one fixed reply. */
+export type OwnerGroupStep = { do: "silent" } | { do: "unread" } | { do: "look"; name?: boolean; tap?: boolean; text?: boolean } | { do: "tell"; round: number } | { do: "read"; groupId: string };
 /** Everywhere null = this is not a group of owners; hashes only, never LINE's own numbers. */
 export interface OwnerGroupStore {
   /** The account was added. True = show the button with this token. `at` = LINE's time. */
   invite(channelId: string, group: string, token: string, at: Date): Promise<boolean>;
+  /** May the button be tapped instead of opened? False = as before, it only opens our page. */
+  tappable(): Promise<boolean>;
+  /** Our own sentence came from this person. tell = started, card = the way to our page (`joined` = when the account came), null = nothing waits here. */
+  tap(channelId: string, group: string, person: string, at: Date): Promise<OwnerGroupTap | null>;
   named(channelId: string, group: string, name: string): Promise<void>;
   heard(channelId: string, group: string, person: string | null, at: Date): Promise<OwnerGroupStep | null>;
   /** People joined who haven't seen the notice. */
@@ -33,13 +37,16 @@ export interface OwnerGroupStore {
   /** The owners' LIFF entry on this channel, or null when it isn't set up. */
   entry(channelId: string, orgId: string): Promise<{ mode: LiffMode; liffId: string } | null>;
 }
+export type OwnerGroupTap = { do: "silent" } | { do: "tell"; round: number } | { do: "card"; joined: number };
 /** Which company's page the button opens, and for which month. Nothing about its state. */
 export type OwnerGroupSaid = { id: string; orgId: string; month: string | null };
 
 const value = <T>(sql: string, params: unknown[]): Promise<T> => svc(null, async c => (await c.query<{ value: T }>(sql, params)).rows[0].value);
-/** The database gateways (20261231235985, 20261231235990). Each one checks both switches, the company, the channel and the group itself. */
+/** The database gateways (20261231235985, 20261231235990, 20270101000020). Each one checks both switches, the company, the channel and the group itself. */
 export const ownerGroupStore: OwnerGroupStore = {
   invite: (channel, group, token, at) => value("SELECT app.owner_group_invite($1,$2,$3,$4) AS value", [channel, group, token, at]),
+  tappable: () => value("SELECT app.staff_line_on() AS value", []),
+  tap: (channel, group, person, at) => value("SELECT app.owner_group_tap($1,$2,$3,$4) AS value", [channel, group, person, at]),
   named: async (channel, group, name) => { await value("SELECT app.owner_group_named($1,$2,$3) AS value", [channel, group, name]); },
   heard: (channel, group, person, at) => value("SELECT app.owner_group_heard($1,$2,$3,$4,$5,$6) AS value", [channel, group, person, at, OWNER_GROUP_NOTICE_VERSION, OWNER_GROUP_POLICIES]),
   joined: (channel, group) => value("SELECT app.owner_group_joined($1,$2) AS value", [channel, group]),

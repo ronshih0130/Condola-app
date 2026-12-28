@@ -64,7 +64,7 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
     const person = event.userId ? providerUserHash(channel.providerId, event.userId, channel.identityPepper) : null;
     const at: Where = { channelId: channel.channelId, pepper: channel.identityPepper, group, person, readBy, onAccepted };
     const people = event.kind === "joined" || event.kind === "parted" ? event.people.map(one => providerUserHash(channel.providerId, one, channel.identityPepper)) : [];
-    const owned = await owners(event, { channelId: channel.channelId, group, person, readBy }, fresh);
+    const owned = await owners(event, { channelId: channel.channelId, group, person, pepper: channel.identityPepper, readBy }, fresh);
     if (owned) { if (owned.accepted) onAccepted(owned.accepted); if (owned.still) onStill(owned.still); return owned.messages; }
     if (!open && (event.kind === "joined" || event.kind === "parted")) return [];
     if (event.kind === "leave") { await store.left(channel.channelId, group, event.at); return []; }
