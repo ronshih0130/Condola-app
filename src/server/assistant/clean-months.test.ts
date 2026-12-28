@@ -17,14 +17,16 @@ const PEOPLE = ["陳小姐", "陳大文先生", "林大文", "林大文的房租
 const BEFORE = ["", "302", "302 ", "302的", "302連", "三樓的302 ", ...PEOPLE.map(one => `302${one}`), "林大文 ", "租客林大文", "0912345678 302 ", "302 0912345678 ", "302 0912-345-678 ", "302 12000 ", "302 12000元 ", "302末五碼12345 ", "302匯了12000元 ", "302 一萬二 ", "@小明 302 ", "302@小明", "範例小屋302"];
 const AFTER = ["繳了嗎", "的房租繳了嗎", "房租繳了嗎", "的月報好了嗎", "月報好了嗎", "冷氣修好了嗎", "302繳了嗎", "的302繳了嗎", ...PEOPLE.map(one => `${one}繳了嗎`), "大樓管理費繳了嗎", "幸福社區管理費繳了嗎", "物業公司收到了嗎", "新北市板橋區的302繳了嗎", " 0912345678 繳了嗎", " 0912-345-678 繳了嗎", "匯了12000元收到了嗎", "12000元繳了嗎", "一萬二收到了嗎", "2000元電費繳了嗎", "末五碼12345收到了嗎", "@小明 繳了嗎"];
 const ENDS = ["繳了嗎", "陳小姐繳了嗎"], STARTS = ["", "302", "302林大文"];
-const bare = (text: string) => text.replace(/\s/g, ""), NUMERAL = "[0-9零〇一二兩三四五六七八九十百]";
+/** 〇 is our own sign for something hidden, so it is no numeral here. */
+const bare = (text: string) => text.replace(/\s/g, ""), NUMERAL = "[0-9零一二兩三四五六七八九十百]";
 
 for (const [title, rooms] of [["", ["302", "305"]], [", with rooms that are called like years", ["302", "305", "112", "113", "114"]]] as const)
   test(`PLT-60 a month leaves whole or nothing is said about one: every spelling between names, rooms, phone numbers and sums${title}`, () => {
     const names = placeNames(rooms.map(place)), patterns = names.map(one => one.pattern), homes = names.filter(one => one.home).length;
     const whole = (text: string, month: string): "whole" | "silent" | "lost" => {
       const got = clean(text, patterns, homes); if (got.status !== "ok" || got.undated || got.unsure) return "silent";
-      const words = bare(got.words), wanted = bare(plain(month));
+      // 「8月份」, 「8月中」 and 「今年度」 without their last sign are still that month and that year.
+      const words = bare(got.words), wanted = bare(plain(month)).replace(/(?<=[月年])[份中度]$/, "");
       for (let at = words.indexOf(wanted); at >= 0; at = words.indexOf(wanted, at + 1)) if (!new RegExp(`^${NUMERAL}`).test(wanted) || !new RegExp(`${NUMERAL}$`).test(words.slice(0, at))) return "whole";
       return "lost";
     };
@@ -34,7 +36,9 @@ for (const [title, rooms] of [["", ["302", "305"]], [", with rooms that are call
       if (!ENDS.includes(after) && !STARTS.includes(before)) continue;
       // Two numbers without anything between them are one number. A month right behind a room, 「3028月」, is kept.
       const gap = /[0-9]$/.test(before) && /^[0-9]/.test(month) && !/^[0-9]{1,2}月/.test(month) ? " " : "", next = /[0-9A-Za-z]$/.test(month) && /^[0-9]/.test(after) ? " " : "", text = `${before}${gap}${month}${next}${after}`;
-      const how = whole(text, month); seen[how]++; if (how === "lost") lost.push(`${text} -> ${JSON.stringify(clean(text, patterns, homes))}`);
+      // Where a room is called 114, 「114 8月」 is that room in August, and 「113」 only the room. Beside another room it is the year again, and hidden.
+      const room = /^(11[234])(?=$|[\s的])/.exec(month)?.[1], own = room !== undefined && (rooms as readonly string[]).includes(room); if (own && month === room) continue;
+      const how = whole(text, own && !/302/.test(before + after) ? month.replace(/^11[234][\s的]*/, "") : month); seen[how]++; if (how === "lost") lost.push(`${text} -> ${JSON.stringify(clean(text, patterns, homes))}`);
     }
     assert.ok(seen.whole + seen.silent + seen.lost > 10_000);
     assert.equal(lost.length, 0, `${lost.length} lost:\n${lost.filter((_, n) => n % Math.ceil(lost.length / 40) === 0).join("\n")}`);

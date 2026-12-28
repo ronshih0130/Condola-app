@@ -91,7 +91,7 @@ function maybeWhen(whole: string, digits: string | null, value: number | null, b
 const COUNT = "[0-9零〇一二兩三四五六七八九十百半幾]", TIMES = [
   new RegExp(`[年季期節假]|(?<!${SURNAME})月|月(?!\\p{Script=Han})|月[底初中份報]`, "gu"),
   new RegExp(`${COUNT}(?=個?[月年季])|(?<!${COUNT})${ONE_MONTH}(?=\\s+個?月)`, "g"),
-  /(?<![A-Za-z])(?:[Jj]an(?:uary)?|[Ff]eb(?:ruary)?|[Mm]ar(?:ch)?|[Aa]pr(?:il)?|May|[Jj]une?|[Jj]uly?|[Aa]ug(?:ust)?|[Ss]ept?(?:ember)?|[Oo]ct(?:ober)?|[Nn]ov(?:ember)?|[Dd]ec(?:ember)?|[Mm]onths?|[Yy]ears?|[Qq]uarter)(?![a-z])|[Qq][1-4]|[1-4][Qq]/g,
+  /(?<![A-Za-z])(?:[Jj]an(?:uary)?|[Ff]eb(?:ruary)?|[Mm]ar(?:ch)?|[Aa]pr(?:il)?|May|[Jj]une?|[Jj]uly?|[Aa]ug(?:ust)?|[Ss]ept?(?:ember)?|[Oo]ct(?:ober)?|[Nn]ov(?:ember)?|[Dd]ec(?:ember)?|[Mm]onths?|[Yy]ears?|[Qq]uarter|[Tt]his|[Ll]ast|[Nn]ext|[Pp]ast|[Pp]revious|[Cc]urrent|[Ee]very|[Ee]ach)(?![a-z])|[Qq][1-4]|[1-4][Qq]/g,
 ], times = (text: string) => TIMES.map(one => text.match(one)?.length ?? 0), fewer = (left: number[], had: number[]) => left.some((one, n) => one < had[n]);
 /** An account or a link may begin a month too: 「@小明2025/8」. */
 const GLUED = /(?:@|https?:\/\/|www\.)\S*[0-9]/;
