@@ -67,7 +67,7 @@ const NOTHING = { n: [0, 0, 0, 0, 0], bill: [0, 100000] }, ONCE = { n: [1, 1, 1,
 type Stop = {
   /** Which connection of this save, counted from 0, and which of its statements. */ connection: number; statement: number;
   /** Before the statement reaches the database, or once it was answered; that answer never comes back. */ when: "before" | "answered";
-  /** What happens meanwhile. `port`: the session's, as the database sees it. */ meanwhile?: (port: number) => Promise<void>;
+  /** What happens meanwhile. `pid`: the session's, as the database itself names it. Not its port: behind Docker the database sees another one. */ meanwhile?: (pid: number) => Promise<void>;
 };
 /** A line to the database that knows the statements passing through it and can stop at one of them. */
 async function relay(url: string, stop?: Stop) {
@@ -77,7 +77,7 @@ async function relay(url: string, stop?: Stop) {
     const nth = seen.push([]) - 1, texts = seen[nth], base = connect(Number(to.port || 5432), to.hostname.replace(/^\[|\]$/g, ""));
     sockets.push(app, base);
     for (const socket of [app, base]) socket.on("error", () => {});
-    let rest = Buffer.alloc(0), first = true, waits = false, up = Promise.resolve(), down = Promise.resolve();
+    let rest = Buffer.alloc(0), greeting: Buffer | undefined = Buffer.alloc(0), pid = 0, first = true, waits = false, up = Promise.resolve(), down = Promise.resolve();
     const drop = (error: unknown) => { trouble.push(error); app.destroy(); base.destroy(); };
     const send = async (message: Buffer, kind: string) => {
       const body = message.subarray(5);
@@ -85,7 +85,7 @@ async function relay(url: string, stop?: Stop) {
       if (kind === "Q" || kind === "P") {
         const from = kind === "P" ? body.indexOf(0) + 1 : 0, text = body.subarray(from, body.indexOf(0, from)).toString();
         const statement = texts.push(text) - 1;
-        if (stop?.connection === nth && stop.statement === statement) { stopped = text; if (stop.when === "answered") waits = true; else await stop.meanwhile?.(base.localPort!); }
+        if (stop?.connection === nth && stop.statement === statement) { stopped = text; if (stop.when === "answered") waits = true; else await stop.meanwhile?.(pid); }
       }
       if (!base.destroyed) base.write(message);
     };
@@ -100,11 +100,15 @@ async function relay(url: string, stop?: Stop) {
       }
     });
     base.on("data", (part) => {
+      // On the way to its first ReadyForQuery the database says which session this is: BackendKeyData (K), first the pid.
+      for (greeting = greeting && Buffer.concat([greeting, part]); greeting && greeting.length >= 9 && greeting.length > greeting.readUInt32BE(1);) {
+        if (greeting[0] === 0x4b) { pid = greeting.readUInt32BE(5); greeting = undefined; } else greeting = greeting.subarray(1 + greeting.readUInt32BE(1));
+      }
       down = down.then(async () => {
         if (!waits) { if (!app.destroyed) app.write(part); return; }
         // ReadyForQuery ends the answer: the statement has taken effect.
         if (part.length < 6 || part[part.length - 6] !== 0x5a || part.readUInt32BE(part.length - 5) !== 5) return;
-        await stop!.meanwhile?.(base.localPort!);
+        await stop!.meanwhile?.(pid);
         app.destroy(); base.destroy();
       });
       down.catch(drop);
@@ -144,15 +148,15 @@ async function again(input: Input, hint: string) {
   assert.deepEqual([await kept(input), await q("SELECT id::text FROM payments WHERE lease_id=$1", [input.leaseId])], [ONCE, [{ id: paymentId }]], hint);
 }
 
-const session = async (port: number) => (await q<{ pid: number; state: string }>("SELECT pid,state FROM pg_stat_activity WHERE client_port=$1 AND datname=current_database()", [port]))[0];
-async function gone(port: number, ms: number) {
-  await within(ms, "the session has ended", (async () => { for (const end = Date.now() + ms; Date.now() < end && await session(port); await later(5)); })());
-  assert.equal(await session(port), undefined);
+const session = async (pid: number) => (await q<{ state: string }>("SELECT state FROM pg_stat_activity WHERE pid=$1 AND datname=current_database()", [pid]))[0];
+async function gone(pid: number, ms: number) {
+  await within(ms, "the session has ended", (async () => { for (const end = Date.now() + ms; Date.now() < end && await session(pid); await later(5)); })());
+  assert.equal(await session(pid), undefined);
 }
-async function endSession(port: number) {
-  const { pid } = await session(port);
+async function endSession(pid: number) {
+  assert.ok(await session(pid), "the session is there");
   assert.deepEqual(await q("SELECT pg_terminate_backend($1) ok", [pid]), [{ ok: true }]);
-  await gone(port, 20_000);
+  await gone(pid, 20_000);
 }
 
 type Plan = { connection: number; statements: string[] };
@@ -175,7 +179,7 @@ const inserts = (text: string) => text.startsWith("INSERT INTO payments ("), com
 
 test("the session ends while it is idle, before the save begins: nothing is saved, the same request saves once", async () => {
   const input = await payment();
-  const first = await press(input, { ...await at((text) => text === "BEGIN"), when: "before", meanwhile: (port) => gone(port, 30_000) }, IDLE_MS);
+  const first = await press(input, { ...await at((text) => text === "BEGIN"), when: "before", meanwhile: async (pid) => { assert.ok(await session(pid), "the session is there"); await gone(pid, 30_000); } }, IDLE_MS);
   assert.deepEqual([first.stopped, first.error, await kept(input)], ["BEGIN", "errors.generic", NOTHING]);
   await again(input, "after the idle limit");
 });
@@ -200,7 +204,7 @@ test("COMMIT is done and its answer gets lost: saved once although the answer is
 
 test("a transaction that stays open for three times the idle limit is saved", async () => {
   const input = await payment();
-  const first = await press(input, { ...await at(inserts), when: "before", meanwhile: async (port) => { await later(3 * IDLE_MS); assert.equal((await session(port))?.state, "idle in transaction"); } }, IDLE_MS);
+  const first = await press(input, { ...await at(inserts), when: "before", meanwhile: async (pid) => { await later(3 * IDLE_MS); assert.equal((await session(pid))?.state, "idle in transaction"); } }, IDLE_MS);
   assert.deepEqual([inserts(first.stopped!), first.error, await kept(input)], [true, undefined, ONCE]);
   await again(input, "after a long transaction");
 });

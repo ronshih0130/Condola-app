@@ -32,9 +32,9 @@ export function firstMonthNote(locale: Locale, rows: number[], done: boolean): s
   if (!rows.length) return "";
   const n = rows.length, more = n > 10, zh = locale !== "en", list = rows.slice(0, 10).join(zh ? "、" : ", ");
   if (zh) return `${n} 份租約不是從 1 日起租，第一個月會收整月租金。${done ? "匯入後無法改為按天數計算。"
-    : `在檔案的第 ${list} ${more ? "等" : ""}列。如要按天數計算，請先清空該列的租客資料、起租日、到期日與押金，只匯入空房，再用「新增租約」建立，並勾選「首月未滿月時按日計算租金」。匯入後無法更改。`}`;
+    : `在檔案的第 ${list} ${more ? "等" : ""}列。如要按天數計算，請先清空該列的租客資料、起租日、到期日與押金，只匯入空房，再用「新增租約」建立，並確認已勾選「首月未滿月時按日計算租金」。匯入後無法更改。`}`;
   return `${n === 1 ? "1 lease doesn't start on the 1st. Its first month is billed as a full month." : `${n} leases don't start on the 1st. Their first month is billed as a full month.`} ${done ? "This can't be changed to charging by day after the import."
-    : `${n === 1 ? "Row" : "Rows"} ${list}${more ? " and others" : ""} of the file. To charge by day, please clear the tenant's details, start date, end date and security deposit in that row so that only the vacant room is imported. Then create the lease with "New lease" and tick "Calculate partial first-month rent by day". This can't be changed after the import.`}`;
+    : `${n === 1 ? "Row" : "Rows"} ${list}${more ? " and others" : ""} of the file. To charge by day, please clear the tenant's details, start date, end date and security deposit in that row so that only the vacant room is imported. Then create the lease with "New lease" and make sure "Calculate partial first-month rent by day" is ticked. This can't be changed after the import.`}`;
 }
 
 /** Leases imported although their end date has passed: the tenant still lives there, and no reminder comes later. */

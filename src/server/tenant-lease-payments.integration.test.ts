@@ -170,7 +170,7 @@ test("after-start 12/24: both who signed read the total that waits for the lease
     const sessionId = randomUUID();
     await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [sessionId, one.user, randomUUID()]);
     const session: Session = { userId: one.user, sessionId, email: "", name: "fixture", kind: "tenant", role: null, orgId: org, liveOrgId: org, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null, consent };
-    const view = await tenantPayView(session, lease, { editEnabled: async () => false });
+    const view = await tenantPayView(session, lease, { switches: async () => ({ edit: false, ownerConfirms: false }) });
     return view.state === "ready" ? view : assert.fail(view.state);
   };
   // 600 by the first tenant and 400 by the second one wait.

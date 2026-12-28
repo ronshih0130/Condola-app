@@ -139,7 +139,7 @@ export function TenantPayV4({ view, locale, company, brand, owner, mode, action,
   // TEN-59-AC1: on the page of a lease that has ended, every way out leads back to that page.
   const page = view.home ?? "/t/pay";
   const { pay, detail, account, currency } = view, money = (minor: number) => moneyLabel(minor, currency, locale);
-  const party = account?.kind === "account" && account.payee === "owner" ? copy.payeeOwner : company;
+  const party = view.ownerConfirms ? copy.payeeOwner : company;
   // Also when nothing is owed any more: the company recorded the payment itself while these reports waited.
   const own = view.ownPending ?? [], shown = new Set(own.map(r => r.id));
   // A co-tenant's waiting report counts in the total but is never listed: then the heading names the whole amount.

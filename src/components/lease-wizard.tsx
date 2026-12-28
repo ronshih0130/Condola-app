@@ -182,6 +182,7 @@ export function LeaseWizard({
   const [lineId, setLineId] = useState("");
   const [rent, setRent] = useState("");
   const [prorateFirst, setProrateFirst] = useState(false);
+  const prorateTouched = useRef(false);
   const [months, setMonths] = useState("");
   const [start, setStart] = useState("");
   const [depositMonths, setDepositMonths] = useState("2");
@@ -207,6 +208,12 @@ export function LeaseWizard({
     setDueDay(renewal.dueDay);
   }
   const locked = Boolean(renewal);
+  /** B-008 (Ron, 2026-12-26): a new lease that doesn't begin on the 1st starts with the first month by day, until somebody touches the box. A renewal doesn't. */
+  function chooseStart(value: string) {
+    setStart(value); setStartError(false);
+    if (!renewal && !prorateTouched.current) setProrateFirst(/^\d{4}-\d{2}-(?!01$)\d{2}$/.test(value));
+  }
+  function chooseProrate(on: boolean) { prorateTouched.current = true; setProrateFirst(on); }
   const [templateLang, setTemplateLang] = useState<"zh-TW" | "en">(firmLocale === "en" ? "en" : "zh-TW");
   const [bilingual, setBilingual] = useState(false);
   const [tenantError, setTenantError] = useState(false);
@@ -513,8 +520,8 @@ export function LeaseWizard({
         search: value => { setTenantQuery(value); setTenantContactId(""); setTenant(""); setPhone(""); setTenantPickError(false); }, pick: adoptTenant,
         name: tenant, setName: value => { setTenant(value); setTenantError(false); }, nameBad: tenantError, phone, setPhone: value => { setPhone(value); setPhoneError(false); }, code: phoneCode, setCode: setPhoneCode, phoneBad: phoneError,
         email: tenantEmail, setEmail: noteTenantEmail, duplicate: duplicateTenant, adopt: adoptTenant, line: showLine ? { value: lineId, set: setLineId } : null },
-      terms: { start, setStart: value => { setStart(value); setStartError(false); }, startBad: startError, months, setMonths: value => { setMonths(value); setMonthsError(false); }, monthsBad: monthsError, from: dayText(confirmStart), end: termEnd ? dayText(termEnd) : "",
-        rent, setRent: value => { setRent(value); setRentError(false); }, rentBad: rentError, prorate: billingEnabled ? { on: prorateFirst, set: setProrateFirst } : null,
+      terms: { start, setStart: chooseStart, startBad: startError, months, setMonths: value => { setMonths(value); setMonthsError(false); }, monthsBad: monthsError, from: dayText(confirmStart), end: termEnd ? dayText(termEnd) : "",
+        rent, setRent: value => { setRent(value); setRentError(false); }, rentBad: rentError, prorate: billingEnabled ? { on: prorateFirst, set: chooseProrate } : null,
         deposit: depositMonths, setDeposit: value => { setDepositMonths(value); setDepositError(false); }, depositBad: depositError, reason: depositReason, setReason: setDepositReason,
         dueDay, setDueDay: value => { setDueDay(value); setDueError(false); }, dueBad: dueError, overlap: overlap && !creating ? { start: dayText(overlap.start), end: dayText(overlap.end) } : undefined },
       policy: { checking: policyLoading, failed: !policyLoading && !startBad && !depositPolicy, missing: Boolean(depositPolicy?.regionalEnabled && depositPolicy.maxMonths === null), state: depositState, cap: depositCap },
@@ -757,7 +764,7 @@ export function LeaseWizard({
           <div className="grid3">
             <div className="fg">
               <label className="f">{t("s_28aabc4")}</label>
-              <input className="inp" type="date" data-testid="start-date" readOnly={locked} value={start} aria-invalid={startError || undefined} aria-describedby={startError ? "start-date-error" : undefined} onChange={(event) => { setStart(event.target.value); setStartError(false); }} />
+              <input className="inp" type="date" data-testid="start-date" readOnly={locked} value={start} aria-invalid={startError || undefined} aria-describedby={startError ? "start-date-error" : undefined} onChange={(event) => chooseStart(event.target.value)} />
               {startError ? <p className="hint" role="alert" id="start-date-error" data-testid="start-date-error">{t("i_lease_start_required")}</p> : null}
             </div>
             <div className="fg">
@@ -772,7 +779,7 @@ export function LeaseWizard({
               {room ? <div className="hint">{t("i_base_hint", { amount: money(room.baseRentMinor / 100, currency, locale) })}</div> : null}
             </div>
           </div>
-          {billingEnabled ? <label className="radio"><input type="checkbox" checked={prorateFirst} onChange={(event) => setProrateFirst(event.currentTarget.checked)} /><span>{firstCopy.choice}</span></label> : null}
+          {billingEnabled ? <label className="radio"><input type="checkbox" checked={prorateFirst} onChange={(event) => chooseProrate(event.currentTarget.checked)} /><span>{firstCopy.choice}</span></label> : null}
           {firstPeriod ? <p data-testid="first-period-preview">{firstCopy.summary}{locale === "zh-TW" ? "：" : ": "}{money(firstPeriod.rentMinor / 100, firstPeriod.currency, locale)} · {firstCopy.period}{locale === "zh-TW" ? "：" : ": "}{firstPeriod.periodStart} – {firstPeriod.periodEnd} · {firstPeriod.prorated ? `${firstCopy.formula} (${firstPeriod.days} ${firstCopy.days})` : firstCopy.full}</p> : null}
         </div>
       </div>
