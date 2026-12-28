@@ -52,7 +52,7 @@ function harness(helperOpen = true, { worker = false, inPause = async () => {}, 
       headers: { "x-line-signature": createHmac("sha256", secret).update(raw).digest("base64") }, body: raw })).finally(() => { if (worker) holder[place] = before; });
     await Promise.all(work); assert.equal(work.length > 0, worker);
     assert.equal(response.status, 200);
-    return { replies: transport.calls.length - replies, left: left.slice(gone) };
+    return { replies: transport.calls.length - replies, left: left.slice(gone).sort() }; // several groups are left side by side, in no order
   };
   return send;
 }
