@@ -292,6 +292,8 @@ const CLASSIFIED: Record<string, Entry> = {
   // Somebody who is paused still belongs to it. helper_is_staff is older and is reached from the owner's page since then.
   "app.helper_is_staff(p_org uuid, p_identity_hash text)": { cls: "not_a_caller_grant", active: 3, guarded: 0, fp: "c60413477695716e70c25740bc88571d" },
   "app.owner_group_is_staff(p_org uuid, p_identity_hash text)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "e87cd2b3a827303f5f6c7ab149bc9f98" },
+  // PLT-60 (20270101000040). Counts the companies of one person, paused or not, and admits nobody: a tap in LINE starts a group only where there is one in all.
+  "app.staff_line_alone(p_user uuid)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "66e8661ec4f58b38abeddadaa169784a" },
   // B001-S3-bell 20261124100000: same body plus an e-sign recipient branch (two more staff 'active' literals, on the
   // RECIPIENT's member row; no pause test, as for every other center kind).
   // B001-S3-bell-2 / Round 22 Q4: tenant/owner document-checked kind retained with B-120 recipient validation.
