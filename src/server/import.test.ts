@@ -428,7 +428,7 @@ test("MGT-185a-AC5: the note about a full first month names the leases that star
   const full = (startDate: string, rent = "20000") => Number(hasFullFirstMonth(validateImportRows([lease({ startDate, endDate: "2027-12-31", rent, deposit: "0" })], "2026-10-21")[0], "2026-10-21"));
   assert.deepEqual(["2026-09-30", "2026-10-01", "2026-10-02", "2026-10-21", "2026-11-01", "2026-11-15", "2027-01-31"].map((day) => full(day)), [0, 0, 1, 1, 0, 1, 1]);
   assert.equal(full("2026-10-02", "0"), 0);
-  assert.equal(firstMonthNote("zh-TW", [3, 7], false), "2 份租約不是從 1 日起租，第一個月會收整月租金。在檔案的第 3、7 列。如要按天數計算，請先清空該列的租客資料、起租日、到期日與押金，只匯入空房，再用「新增租約」建立，並勾選「首月未滿月時按日計算租金」。匯入後無法更改。");
+  assert.equal(firstMonthNote("zh-TW", [3, 7], false), "2 份租約不是從 1 日起租，第一個月會收整月租金。在檔案的第 3、7 列。如要按天數計算，請先清空該列的租客資料、起租日、到期日與押金，只匯入空房，再用「新增租約」建立，並確認已勾選「首月未滿月時按日計算租金」。匯入後無法更改。");
   assert.match(firstMonthNote("zh-TW", Array.from({ length: 12 }, (_, at) => at + 2), false), /^12 份.*第 2、3、4、5、6、7、8、9、10、11 等列。/);
   assert.equal(firstMonthNote("zh-TW", [3], true), "1 份租約不是從 1 日起租，第一個月會收整月租金。匯入後無法改為按天數計算。");
   assert.match(firstMonthNote("en", [3], false), /^1 lease doesn't start on the 1st\. Its first month is billed as a full month\. Row 3 of the file\./);

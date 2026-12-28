@@ -123,7 +123,7 @@ test("MGT-185a-AC5: a file with amounts under 期初欠款 says before and after
   await page.getByTestId("import-file").setInputFiles(file(["0", "3,500", "", "NT$800"]));
   await expect(run).toBeEnabled();
   await expect(notice).toHaveText(words("不會"));
-  await expect(deposits).toHaveText(notes("在檔案的第 6 列。如要按天數計算，請先清空該列的租客資料、起租日、到期日與押金，只匯入空房，再用「新增租約」建立，並勾選「首月未滿月時按日計算租金」。匯入後無法更改。"));
+  await expect(deposits).toHaveText(notes("在檔案的第 6 列。如要按天數計算，請先清空該列的租客資料、起租日、到期日與押金，只匯入空房，再用「新增租約」建立，並確認已勾選「首月未滿月時按日計算租金」。匯入後無法更改。"));
   await expect(page.getByTestId("import-ok-count")).toHaveText("4");
   await run.click();
   await expect(page.getByTestId("import-result")).toBeVisible();
@@ -163,7 +163,7 @@ test("MGT-185a-AC5: the 3.0 import table says the same, in the table and on its 
   await page.locator("input[type=file]").first().setInputFiles({ name: "a.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
   const notice = page.getByTestId("imp-notice"), words = (verb: string) => `1 列的「期初欠款」${verb}匯入。欠款不會出現在租多啦，請另外追蹤。`;
   await expect(notice).toHaveText(words("不會"));
-  await expect(page.getByTestId("imp-lease-note")).toHaveText(["1 份已經開始的租約，押金待確認。押金不會列入帳單，租金照常出帳。產生帳單前，請在帳單預覽逐份核對。", "1 份租約不是從 1 日起租，第一個月會收整月租金。在檔案的第 4 列。如要按天數計算，請先清空該列的租客資料、起租日、到期日與押金，只匯入空房，再用「新增租約」建立，並勾選「首月未滿月時按日計算租金」。匯入後無法更改。"]);
+  await expect(page.getByTestId("imp-lease-note")).toHaveText(["1 份已經開始的租約，押金待確認。押金不會列入帳單，租金照常出帳。產生帳單前，請在帳單預覽逐份核對。", "1 份租約不是從 1 日起租，第一個月會收整月租金。在檔案的第 4 列。如要按天數計算，請先清空該列的租客資料、起租日、到期日與押金，只匯入空房，再用「新增租約」建立，並確認已勾選「首月未滿月時按日計算租金」。匯入後無法更改。"]);
   await page.getByTestId("imp-confirm").click();
   await expect(page.getByTestId("imp-done")).toBeVisible();
   await expect(notice).toHaveText(words("未"));
