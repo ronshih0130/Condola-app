@@ -32,7 +32,7 @@ async function view(bills: Bill[], months: string[] = [], over: { older?: boolea
     history: async () => ({ state: "ready", lease: { id: LEASE, status: "ended", currency: "TWD", canReport: false, legacyPayeeVisible: false }, bill: { ...home, pending: false, lines: [] }, monthlyDue: [], reports: [], nextCursor: null,
       turn: { waiting: null, reReport: false } }) as never,
     payee: async () => { assert.ok(home.balanceMinor > 0, "the account isn't read once nothing is owed"); return { enabled: true, last5: null, account: null }; },
-    editEnabled: async () => true,
+    switches: async () => ({ edit: true, ownerConfirms: false }),
   } as never, true);
   assert.equal(result.state, "ready");
   return result as Ready;

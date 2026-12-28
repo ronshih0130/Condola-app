@@ -31,7 +31,7 @@ async function view(ended: boolean, { balance = 100000, pending = 0, canReReport
       bill: { ...bill, pending: !!pending, lines: [] }, monthlyDue: [], reports: [], nextCursor: null, turn: { waiting: null, reReport: false } } as never; },
     payee: async (_s: Session, lease: string) => { accounts.push(lease); return { enabled: true, last5: null,
       account: { id: "a", holder_name: "示範物業", bank_name: "示範銀行", bank_code: "000", branch_code: null, account_number: "000000000000", owner_contact_id: null, details: {} } } as never; },
-    editEnabled: async () => true,
+    switches: async () => ({ edit: true, ownerConfirms: false }),
   } as never, ended);
   assert.equal(result.state, "ready");
   return { view: result as Ready, asked, accounts };
