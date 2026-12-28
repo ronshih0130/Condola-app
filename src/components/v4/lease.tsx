@@ -7,6 +7,7 @@ import { mgt180Copy } from "@/i18n/lanes/brand-v3-mgt180";
 import { mgt202 } from "@/i18n/lanes/brand-v3-mgt202";
 import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
 import { renewalV3Copy } from "@/i18n/lanes/brand-v3-renewal";
+import { prepaidCopy } from "@/i18n/lanes/brand-v3-prepaid-rent";
 import { brandV3TenantPayCopy } from "@/i18n/lanes/brand-v3-tenant-pay";
 import { tenantsCopy } from "@/i18n/lanes/brand-v3-tenants";
 import { rentReminderLines } from "@/i18n/lanes/rent-reminder-left-out";
@@ -107,10 +108,11 @@ export function LeaseTermsV4({ id, lease, lessor, room, edit, locked, depositTab
 /** As a row of 今天: `bill` lets the money page start its list at a bill that stands after the first fifty. */
 const rowHref = (href: string, leaseId: string) => href.replace("#bill-", `&bill=${encodeURIComponent(leaseId)}#bill-`);
 /** 繳款: month, its state, what is due on the right. A line that explains something stays outside the row's link. */
-export function LeaseBillsV4({ id, bills, payRecord, signingComplete, signingLink, noReminder }: Parameters<typeof Mgt180BillsCard>[0]) {
+export function LeaseBillsV4({ id, bills, payRecord, signingComplete, signingLink, noReminder, prepaid }: Parameters<typeof Mgt180BillsCard>[0]) {
   const m = moneyPageCopy(L), pay = brandV3TenantPayCopy(L), leftOut = rentReminderLines(noReminder, L);
   return <section data-testid="mgt180-bills" aria-labelledby="mgt180-bills-title">
     <h2 id="mgt180-bills-title" className="b4-h2">{mgt180Copy.tabs.pay}</h2>
+    {prepaid ? <p><Link className="b4-lk" href={prepaid} data-testid="to-prepaid">{prepaidCopy(L).title}</Link></p> : null}
     {!bills.length ? <p data-testid="mgt180-bills-empty">{signingComplete ? mgt180Copy.noBills : <>{t("i_no_invoice_yet")}{signingLink ? <> <Link className="b4-lk" href={`${page(id)}#${MGT180_SIGNING_ANCHOR}`}>{esignCopy(L).title}</Link></> : null}</>}</p>
       : <ul className="b4-list">{mgt180BillOrder(bills).map(bill => {
         const owned = leaseEndStatus(bill, L), word = bill.status === "stopped" ? null : m[bill.status];

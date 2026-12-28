@@ -13,9 +13,9 @@ for (const name of ["ID_DOC_ENCRYPTION_KEY","ID_DOC_HMAC_KEY","ID_DOC_SIGNING_SE
 process.env.PLAYWRIGHT_NO_COPY_PROMPT="1";
 export default defineConfig({
   testDir:".", testMatch:"b011-handover-comparison.spec.ts", workers:1, timeout:180_000, expect:{timeout:20_000}, reporter:"line",
-  use:{baseURL:"http://127.0.0.1:43148",trace:"off",video:"off",screenshot:"off"},
+  use:{baseURL:"http://127.0.0.1:23148",trace:"off",video:"off",screenshot:"off"},
   webServer:[
     {cwd:resolve(__dirname,".."),command:"node e2e/b011-comparison-bucket.mjs",url:"http://127.0.0.1:4608/health",reuseExistingServer:false,timeout:30_000,stdout:"ignore",stderr:"ignore",env},
-    {cwd:resolve(__dirname,".."),command:"node scripts/third-party-licenses.mjs --check && node scripts/third-party-licenses.mjs --vendor && node node_modules/next/dist/bin/next dev -p 43148 -H 127.0.0.1",url:"http://127.0.0.1:43148",reuseExistingServer:false,timeout:180_000,stdout:"ignore",stderr:"ignore",env},
+    {cwd:resolve(__dirname,".."),command:"node scripts/third-party-licenses.mjs --check && node scripts/third-party-licenses.mjs --vendor && node node_modules/next/dist/bin/next dev -p 23148 -H 127.0.0.1",url:"http://127.0.0.1:23148",reuseExistingServer:false,timeout:180_000,stdout:"ignore",stderr:"ignore",env},
   ], projects:[{name:"chromium",use:{...devices["Desktop Chrome"]}}],
 });

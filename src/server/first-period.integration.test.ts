@@ -7,6 +7,7 @@ import { cloneTestDatabase } from "./test-database-clone";
 import { ORG_ID, USERS } from "./ids";
 import { createLease, createProperty, signLease, updateLease, uploadSignedLeasePdf } from "./domain";
 import { query, svc, withClient } from "./db";
+import { createLeaseFromForm } from "./lease-form";
 import { insertTestAuthSession } from "./test-auth-session";
 import { EsignRepo, type TransactionRunner } from "./esign/repo";
 import { joinSigners } from "./esign/signing-party-fixture";
@@ -147,6 +148,23 @@ test("captured first period survives flag off and is used by tenant-final signin
   assert.equal(paperRent.rows[0].amount,"16000");
   const paperPeriod=await query<{start:string;end:string}>(`SELECT period_start::text AS start,period_end::text AS end FROM invoices WHERE id=$1`,[activated.invoiceId]);
   assert.deepEqual(paperPeriod.rows[0],{start:"2032-12-16",end:"2032-12-31"});
+});
+
+test("B-008: a lease of 12,000 from the 10th: the first bill has 22 days, 8,800; with the box unticked 12,000", async () => {
+  await query(`UPDATE organizations SET feature_flags=feature_flags || '{"billing_previews":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+  await query(`UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='billing_previews'`, [ORG_ID]);
+  try {
+    const property = await createProperty(staff, { name: "B008 by day", city: "台北市", district: "信義區", street: "範例路1號", currency: "TWD", ownerMode: "new", ownerName: "Fixture owner two", ownerPhone: "0912000555", ownerEmail: "b008-day@example.com", canViewTenantPhone: false, unitLabel: "A", floor: "1", rentalMode: "by_room", rooms: [{ label: "A", roomType: "suite", baseRentMajor: 12000 }, { label: "B", roomType: "suite", baseRentMajor: 12000 }] });
+    for (const [n, firstPeriodProrate, amount] of [[0, true, "880000"], [1, false, "1200000"]] as const) {
+      const form = new FormData();
+      for (const [key, value] of Object.entries({ roomId: property.roomIds[n], tenantMode: "new", tenantName: `By day ${n}`, tenantPhone: `091200066${n}`, tenantEmail: `by-day-${n}@example.com`, startDate: "2032-12-10", months: "12", rent: "12000", depositMonths: "2", dueDay: "5", firstPeriodProrate: String(firstPeriodProrate) })) form.set(key, value);
+      const lease = await createLeaseFromForm(staff, form);
+      await identityReady(lease.leaseId);
+      const { invoiceId } = await uploadSignedLeasePdf(staff, lease.leaseId, { bytes: Buffer.from("%PDF-1.4\nfixture\n%%EOF\n"), fileName: "signed.pdf" });
+      const rent = await query<{ amount: string }>("SELECT amount_minor::text AS amount FROM invoice_lines WHERE invoice_id=$1 AND charge_type='rent'", [invoiceId]);
+      assert.deepEqual(rent.rows.map(row => row.amount), [amount]);
+    }
+  } finally { await query(`UPDATE platform_settings SET value='{"enabled":false,"allowed_org_ids":[]}'::jsonb WHERE key='billing_previews'`); }
 });
 
 test("a concurrent B001 signature wins before a waiting basis capture", async () => {

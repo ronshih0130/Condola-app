@@ -62,7 +62,7 @@ export function BillLead({ headline, detail, currency, locale, company, preparin
       : tenantHomeSentence(headline, currency, locale, "", "", detail)}><LateAmount detail={detail} currency={currency} locale={locale} /></ReportedLead>;
   }
   if (headline.kind === "paid") {
-    return <h1 className="b4-done b4-h1"><svg viewBox="0 0 100 100" aria-hidden="true"><path className="h" d="M12 50 L50 18 L88 50 V84 H12 Z" /><path className="k" pathLength="1" d="M34 56 L46 68 L68 44" /></svg><span>{copy.paid.replace("{month}", copy.month(headline.month))}</span></h1>;
+    return <h1 className="b4-done b4-h1"><svg viewBox="0 0 100 100" aria-hidden="true"><path className="h" d="M12 50 L50 18 L88 50 V84 H12 Z" /><path className="k" pathLength="1" d="M34 56 L46 68 L68 44" /></svg><span>{tenantHomeSentence(headline, currency, locale, "", "")}</span></h1>;
   }
   if (headline.kind === "none" && headline.state === "unsigned" && locale === "zh-TW") {
     return <header><h1 className="b4-h1">{signerCopy3.preparing(preparing)}</h1><p>{signerCopy3.afterSigning}</p></header>;

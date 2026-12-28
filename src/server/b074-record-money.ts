@@ -107,7 +107,7 @@ type OwnerRow = ChoiceRow & DepositRow & Pick<OwnerRecordMoneyChoice, "ownerName
  * falls back to /m/payments. */
 export function recordMoneyBackHref(from: unknown): string {
   return typeof from === "string" && /^\/m(?:[/?#]|$)/.test(from) && !from.startsWith("//") && !from.includes("\\")
-    && !/^\/m\/payments\/record(?:[/?#]|$)/.test(from) ? from : "/m/payments";
+    && !/^\/m\/payments\/(?:record|prepaid)(?:[/?#]|$)/.test(from) ? from : "/m/payments";
 }
 
 type Deps = { transaction?: typeof tx };

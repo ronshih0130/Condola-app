@@ -46,6 +46,7 @@ import { mgt180Copy } from "../../../../i18n/lanes/brand-v3-mgt180";
 import { brandV3AuditCopy } from "../../../../i18n/lanes/brand-v3-r5-audit";
 import { mgt202 } from "../../../../i18n/lanes/brand-v3-mgt202";
 import { actionSaveMoveOutDate } from "../../../../server/move-out-date-action";
+import { prepaidLink } from "../../../../server/prepaid-rent-access";
 import { MoveOutForm } from "./move-out-form";
 import { MoveOutBlockedV4, MoveOutDayV4 } from "../../../v4/move-out-day";
 import { SettlementV4 } from "../../../v4/settlement";
@@ -169,6 +170,7 @@ async function Mgt180Body({ id, query, read, v4, noList }: { id: string; query: 
       : route.tab === "pay" ? <Mgt180Error id={id} />
       : <RenewalPageV3 session={viewer} params={Promise.resolve({ id })} />;
   const noReminder = route.tab === "pay" && bills.state === "ready" ? await tenantsWithoutRentReminder(viewer, id) : undefined;
+  const prepaid = route.tab === "pay" && lease.status === "active" ? await prepaidLink(viewer, { lease: id, from: `/m/leases/${id}?tab=pay` }) : null;
   const summary = route.tab === "summary" ? <Summary viewer={viewer} id={id} query={query} lease={lease} tenants={tenants} role={role} cards={cards} joined={joined}
         signingCard={signingCard} signingV3={signingV3} paperV3={paperV3} leasesEdit={leasesEdit} depositTab={gates.deposit} settlementTab={gates.settlement} room={room}
         successor={renewal.successor} v4={v4 ? { headline: line?.kind === "signing", inRow: signing?.inRow ?? [] } : undefined} /> : null;
@@ -183,7 +185,7 @@ async function Mgt180Body({ id, query, read, v4, noList }: { id: string; query: 
     {(lease.cancel || lease.coTenants) && <link rel="stylesheet" href="/brand/v3/esign.css" />}
     {historyOn && query.history === "1" && <LeaseHistory viewer={viewer} id={id} title={title} after={query.after} tab={route.tab} />}
     {summary ?? (route.tab === "pay" && bills.state === "ready"
-      ? <LeaseBillsV4 id={id} bills={bills.months} payRecord={payRecord} signingComplete={mgt180EmptyBills(lease) === "none"} signingLink={signingCard} noReminder={noReminder} />
+      ? <LeaseBillsV4 id={id} bills={bills.months} payRecord={payRecord} signingComplete={mgt180EmptyBills(lease) === "none"} signingLink={signingCard} noReminder={noReminder} prepaid={prepaid} />
       : route.tab === "settlement" ? otherTab() : <div className="b4-keep v3-lease-panel" data-tab={route.tab}>{otherTab()}</div>)}
   </LeaseFrameV4>;
   return <section className="v3-lease" data-testid="mgt180-lease" data-tab={route.tab}>
@@ -207,7 +209,7 @@ async function Mgt180Body({ id, query, read, v4, noList }: { id: string; query: 
     <div className="v3-lease-panel" data-tab={route.tab}>
       {summary ? summary
       : route.tab === "pay" ? bills.state === "ready"
-        ? <Mgt180BillsCard id={id} bills={bills.months} payRecord={payRecord} signingComplete={mgt180EmptyBills(lease) === "none"} signingLink={signingCard} noReminder={noReminder} />
+        ? <Mgt180BillsCard id={id} bills={bills.months} payRecord={payRecord} signingComplete={mgt180EmptyBills(lease) === "none"} signingLink={signingCard} noReminder={noReminder} prepaid={prepaid} />
         : <Mgt180Error id={id} />
       : otherTab()}
     </div>

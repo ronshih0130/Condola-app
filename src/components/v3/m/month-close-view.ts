@@ -1,6 +1,6 @@
 import { translate, makeT, type Locale } from "@/i18n";
 import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
-import { monthCloseCopy } from "@/i18n/lanes/brand-v3-close";
+import { monthCloseContactHref, monthCloseCopy } from "@/i18n/lanes/brand-v3-close";
 import { leftOverCopy } from "@/i18n/lanes/brand-v3-left-over";
 import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
 import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
@@ -39,7 +39,7 @@ export function reportStep(problem: ReportProblem, closing: string, today: strin
     if (kind === "unreadable" && by === "nobody") return [`${text("unread")}${problem.missing ? `${locale === "en" ? " " : ""}${translate(copy, "unreadThenMissing", { month: monthLabel(problem.missing, today, locale) })}` : ""}`,
       plain(copy.retry, `/m/close?month=${closing}`)];
     if (kind === "mixed") return [copy.mixed, null];
-    if (problem.why) return [problem.why === "off" ? copy.correctOff : copy.correctAmounts, plain(copy.contact, "mailto:service@condola.app")];
+    if (problem.why) return [problem.why === "off" ? copy.correctOff : copy.correctAmounts, plain(copy.contact, monthCloseContactHref)];
     if (kind === "fee") {
       const refused = fee.refused.replace("{owner}", owner);
       return by === "me" ? [refused, page(fee.link, `/m/owners/${ownerId}/billing?report=${month}#management-fee`)]

@@ -91,7 +91,7 @@ test("a manager is told about the missing report too, and whose turn it is, with
   const told = draft({ session: as, earlier: missing }); assert.match(told, /10 月報表尚未製作，請先產生 10 月的報表。/); assert.equal(count(told, needs), 1); assert.match(told, /11 月月報<\/h1>/); assert.doesNotMatch(told, /應匯|b4-btn|preview-generate/);
   for (const fixable of [true, false]) { const text = draft({ session: as, preview: null, earlier: { month: "2026-10", unreadable: { statementId: id(22), fixable } } as never }); assert.equal(count(text, needs), fixable ? 1 : 0); assert.doesNotMatch(text, /b4-btn|#correct/); }
   assert.match(draft(), /服務期間：<span class="num">2026\/11\/1 至 2026\/11\/30</);
-  // 3.0 asks only for people who may make a report; that stays.
+  // 3.0 tells only people who may make a report about a missing one; that stays.
   assert.match(readFileSync("src/app/m/statements/preview/page.tsx", "utf8"), /const earlier = can\(session, "stmt\.generate"\) \|\| await v4\(\) \? await previewEarlierReport\(session, owner, month\) : null;/);
 });
 test("a corrected move-out settlement: the owner's sentence, then the staff's own", () => {
