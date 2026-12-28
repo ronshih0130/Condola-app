@@ -28,7 +28,7 @@ const lease = (over: Partial<TenantEndedLeaseSummary> = {}): TenantEndedLeaseSum
   archive: { property: false, unit: false, room: false }, ...over });
 
 test("TEN-64 in 4.0: the same rows, the same words and the same ways as 3.0, for every state", () => {
-  const lists: EndedLeaseBill[][] = [[bill()], [bill({ pendingMinor: 200_000 })], [bill({ pendingMinor: 600_000 }), bill({ leaseId: B, place: "$& B" })], [bill({ pendingMinor: 200_000, payee: "owner" }), bill({ leaseId: B })]];
+  const lists: EndedLeaseBill[][] = [[bill()], [bill({ pendingMinor: 200_000 })], [bill({ pendingMinor: 600_000 }), bill({ leaseId: B, place: "$& B" })], [bill({ pendingMinor: 200_000, confirmer: "owner" }), bill({ leaseId: B })]];
   const results: EndedLeaseBills[] = [{ state: "unavailable" }, ...lists.flatMap(bills => [{ state: "ready" as const, bills, hasEnded: true }, { state: "ready" as const, bills, hasEnded: true, unreadable: true }])];
   for (const locale of ["zh-TW", "en"] as const) for (const result of results) {
     for (const [now, then] of [[html(<EndedBillsV4 result={result} locale={locale} href="/t" />), html(<EndedBills result={result} locale={locale} href="/t" />)],

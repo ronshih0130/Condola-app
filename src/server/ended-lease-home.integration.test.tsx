@@ -322,8 +322,16 @@ test("TEN-64-AC7: somebody else's lease and one that does not exist get the same
   assert.deepEqual([...jar], before);
 });
 
-test("TEN-64-AC2: a row names the owner while the payment account is the owner's, as the lease's own page does, without a payee read", async () => {
-  await flags(true);
+const OWNER_CONFIRMS = ["owner_proxy_confirm", "mgt176_payee_s1", "payment_results_v2", "notification_center_v2"];
+async function ownerConfirms(on: boolean, keys = OWNER_CONFIRMS) {
+  for (const key of keys) {
+    await sql("INSERT INTO platform_settings(key,value) VALUES($1,$2::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",
+      [key, JSON.stringify({ enabled: on, allowed_org_ids: [ORG_ID], expires_at: new Date(Date.now() + 86_400_000).toISOString().replace(/\.\d+Z$/, "Z") })]);
+    await sql("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify({ [key]: on })]);
+  }
+}
+test("TEN-64-AC2: a row names the owner while the owner confirms, as the lease's own page does, without a payee read", async t0 => {
+  await flags(true); await ownerConfirms(true); t0.after(() => ownerConfirms(false));
   const payeeDetails = (on: boolean) => sql("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify({ payee_details: on })]);
   await payeeDetails(true);
   const { tenantPayView } = await import("./b090-tenant-pay"), { getSession } = await import("./session");
@@ -342,6 +350,21 @@ test("TEN-64-AC2: a row names the owner while the payment account is the owner's
   for (const html of [await pay(), await home()]) { assert.match(row(html, old), /已回報 NT\$1,000・等待屋主確認</); assert.match(row(html, other), /已回報 NT\$1,000・等待[^<]+確認</); assert.ok(!row(html, other).includes("屋主")); }
   assert.equal(await reads(), before, "the lists disclose no account");
   assert.deepEqual([await party(old), await party(other)], ["owner", "company"], "the pages say the same");
+  const confirmer = async (id: string, ended: boolean) => { const v = await tenantPayView(await getSession(), id, {}, ended);
+    return v.state === "ready" && v.account?.kind === "account" ? [v.account.payee, v.ownerConfirms, v.editEnabled] : v.state; };
+  assert.deepEqual(await confirmer(old, true), ["owner", true, true]);
+  // The account stays the owner's; without any one of the four switches staff confirm, and every place names the company.
+  for (const v4 of [false, true]) {
+    await flags(true, true, [ORG_ID], v4); await payeeDetails(true); await ownerConfirms(true);
+    assert.match(row(await home(), old), /等待屋主確認</);
+    for (const key of OWNER_CONFIRMS) {
+      await ownerConfirms(false, [key]);
+      const line = row(await home(), old); assert.match(line, /已回報 NT\$1,000[・，]等待[^<]+確認</, key); assert.ok(!line.includes("屋主"), key);
+      assert.deepEqual(await confirmer(old, true), ["owner", undefined, true], key);
+      await ownerConfirms(true, [key]);
+    }
+  }
+  await flags(true); await payeeDetails(true); await ownerConfirms(true);
   for (const change of ["archived_at=now()", "archived_at=NULL,show_to_tenants=false"]) {
     await sql(`UPDATE bank_accounts SET ${change} WHERE id=$1`, [account]);
     assert.ok(!(await home()).includes("屋主"), change); assert.equal(await party(old), "company", change);
@@ -349,6 +372,13 @@ test("TEN-64-AC2: a row names the owner while the payment account is the owner's
   await sql("UPDATE bank_accounts SET show_to_tenants=true WHERE id=$1", [account]); assert.ok((await home()).includes("屋主"));
   await payeeDetails(false);
   assert.ok(!(await home()).includes("屋主")); assert.equal(await party(old), "company");
+  // A running lease of the same owner follows the same four switches.
+  await payeeDetails(true);
+  const running = await lease(t, "active"); await sql("UPDATE leases SET payee_bank_account_id=$2 WHERE id=$1", [running, account]); await reported(running, 100000);
+  assert.deepEqual(await confirmer(running, false), ["owner", true, true]);
+  for (const key of OWNER_CONFIRMS) {
+    await ownerConfirms(false, [key]); assert.deepEqual(await confirmer(running, false), ["owner", undefined, true], key); await ownerConfirms(true, [key]);
+  }
 });
 
 test("TEN-64: a company without Brand 3.0 keeps the page it has", async () => {
