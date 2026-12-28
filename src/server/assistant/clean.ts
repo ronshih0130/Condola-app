@@ -143,7 +143,7 @@ const M = "(?:1[0-2]|0?[1-9]|十[一二]?|[一二三四五六七八九])", D = "
 const Y = "(?:20[1-3][0-9]|(?:民國\\s?)?1[0-3][0-9])\\s?年|[今去前明]年", MON = "[Jj]an(?:uary)?|[Ff]eb(?:ruary)?|[Mm]ar(?:ch)?|[Aa]pr(?:il)?|May(?! (?:I|we)\\b)|[Jj]une?|[Jj]uly?|[Aa]ug(?:ust)?|[Ss]ept?(?:ember)?|[Oo]ct(?:ober)?|[Nn]ov(?:ember)?|[Dd]ec(?:ember)?";
 /** The times this file can work out itself, and a few words that only look like one. Every other sign of a time is a loss. */
 const TIME = new RegExp(`(?<![0-9零〇一二兩三四五六七八九十百千萬][.,/:~-]?|[A-Za-z]|[./:]\\s?)(?:${[
-  `(?<listYear>(?:${Y})(?:度)?\\s?的?\\s?)?(?<list>${M}(?:\\s?[、,/和跟與及到至~-]\\s?${M})+|一二|二三|三四|四五|五六|六七|七八|八九)\\s?月(?:\\s?份)?`,
+  `(?<listYear>(?:${Y})(?:度)?\\s?的?\\s?)?(?<list>${M}(?:\\s?[、,/和跟與及到至~-]\\s?${M})+)\\s?月(?:\\s?份)?`,
   `(?<monthYear>(?:${Y})(?:度)?\\s?的?\\s?)?(?<month>${M}|元)\\s?月${ON}`, `(?<numericYear>20[1-3][0-9]|1[0-3][0-9])[/-](?<numeric>1[0-2]|0?[1-9])(?:[/-](?:3[01]|[12][0-9]|0?[1-9]))?(?![0-9/-])`,
   "(?<dated>1[0-2]|0?[1-9])\\/(?:3[01]|[12][0-9]|0?[1-9])(?![0-9/-])", `(?<halfYear>(?:${Y})\\s?的?\\s?)?(?<half>[上下])半年`, `(?<year>${Y})(?:度|一?整年|全年)?`,
   "(?:最近|近)\\s?(?<recent>[2-9]|1[0-2]|[二兩三四五六七八九十])\\s?個月", `(?<![上下])(?<near>上上|[上這本當下])個?月${ON}`, "(?<![年月]的?\\s?)今[天日早晚]|剛[才剛]", "(?<every>每個?月)", "(?<yesterday>昨[天日晚])",
@@ -233,8 +233,8 @@ function spanOf(got: Record<string, string | undefined>, today: string): Span | 
 function together(times: readonly { span: Span; sign: string; whole: boolean }[], view: string): Span | null | undefined {
   let all: Span | null = null, end = 0, before = false;
   for (const { span, sign, whole } of times) {
-    const at = view.indexOf(sign), gap = view.slice(end, at), after = view.slice(at + 1), range = all && /^\s*(?:到|至|~|-|to)\s*$/i.test(gap), beside = /^\s*(?:[、,和跟與及&]|and)\s*$/i.test(gap) || (!gap.trim() && whole && before);
-    if ((!range && OPEN_BEFORE.test(view.slice(0, at))) || (OPEN_AFTER.test(after) && !new RegExp(`^\\s*(?:到|至|~|-|to)\\s*[${times.map(one => one.sign).join("")}]`, "i").test(after))) return undefined;
+    const at = view.indexOf(sign), gap = view.slice(end, at), after = view.slice(at + 1), range = all && /^\s*(?:到|至|~|-)\s*$/.test(gap), beside = /^\s*[、,和跟與及]\s*$/.test(gap) || (!gap.trim() && whole && before);
+    if ((!range && OPEN_BEFORE.test(view.slice(0, at))) || (OPEN_AFTER.test(after) && !new RegExp(`^\\s*(?:到|至|~|-)\\s*[${times.map(one => one.sign).join("")}]`).test(after))) return undefined;
     const last = all && (all.until ?? all.month);
     if (!all) all = span;
     else if (range && !all.until && !span.until) all = { month: all.month, until: span.month };
