@@ -211,7 +211,8 @@ BEGIN
   SELECT coalesce(jsonb_agg(DISTINCT x.said),'[]'::jsonb),count(*) INTO v_rows,n FROM (SELECT app.owner_group_report(g.org_id,l.contact_id,v_month,v_today,v_all,v_sums) AS said FROM app.owner_group_linked(g.id) l
     WHERE EXISTS (SELECT 1 FROM public.property_owners po WHERE po.org_id=g.org_id AND po.owner_contact_id=l.contact_id AND po.property_id=ANY(v_homes) AND po.effective_from<=v_today AND (po.effective_to IS NULL OR po.effective_to>v_today))) x;
   IF n=0 OR v_rows @> '[{"state":"button"}]' THEN RETURN v; END IF;
-  -- Several owners whose reports stand differently: the asker says which home.
+  -- Several owners whose reports stand differently: the asker says which home. Where that can't tell them apart, because the home has several owners or several homes were named, the reports' page does.
+  IF jsonb_array_length(v_rows)>1 AND (cardinality(v_homes)=1 OR (p_units IS NOT NULL AND p_one IS NOT TRUE)) THEN RETURN v; END IF;
   IF jsonb_array_length(v_rows)>1 THEN RETURN jsonb_build_object('kind','which_report','month',to_char(v_month,'YYYY-MM')); END IF;
   IF v_rows @> '[{"state":"none"}]' THEN RETURN v_none; END IF;
   -- The sum is one owner's.
