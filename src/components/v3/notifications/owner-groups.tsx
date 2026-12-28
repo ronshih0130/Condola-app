@@ -24,7 +24,7 @@ export function OwnerGroupsOwn({ locale, v4, initial, org, account, save }: { lo
     <h2>{c.title}</h2>
     {groups.map(group => { const why = note?.group === group.id ? note.why : null; return <div key={group.id}>
       <h3><bdi>{group.name ?? c.unnamed}</bdi></h3>
-      <p aria-live="polite">{group.stopped ? c.stopped : c.on.replace("{homes}", () => group.homes.join(locale === "en" ? ", " : "、"))}</p>
+      <p aria-live="polite">{group.stopped ? c.stopped : /* Just resumed: which homes stands here after the next opening. */ !group.homes.length ? c.resumed : c.on.replace("{homes}", () => group.homes.join(locale === "en" ? ", " : "、"))}</p>
       {group.stopped ? null : <p>{c.shared}</p>}
       {why ? <p role="alert" className={v4 ? "b4-err" : "v3-notify-error"}>{c[why]}</p> : null}
       {why === "unsure" || why === "changed" ? <button type="button" className={button} onClick={() => window.location.reload()}>{c.reload}</button>

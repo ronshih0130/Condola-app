@@ -109,16 +109,19 @@ END $$;
 
 -- Private. One owner's report of a month that is over. ready = each one of the month is issued, this owner can open each of them now, and each is about homes the group shows.
 -- not_yet = none was ever issued and one can still be expected, because a rent was billed while the home was theirs. none = nothing was billed, so there is none to come. button = anything else: withdrawn, a draft, unreadable, or left out.
+-- An owner without an account has no page. For them the same is asked of the owner the company entered: every home in the report is theirs today. The day is said and never a sum, because no page of theirs shows one.
 CREATE FUNCTION app.owner_group_report(p_org uuid,p_contact uuid,p_month date,p_day date,p_homes uuid[],p_sums boolean) RETURNS jsonb
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- SELECT CASE WHEN r.issued>0 AND r.other=0 AND r.readable AND r.day IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object('state','ready','day',r.day,'sum',CASE WHEN p_sums AND r.issued=1 THEN r.sum::text END,'currency',CASE WHEN p_sums AND r.issued=1 AND r.sum IS NOT NULL THEN r.currency END))
+ SELECT CASE WHEN r.issued>0 AND r.other=0 AND r.readable AND r.day IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object('state','ready','day',r.day,'sum',CASE WHEN p_sums AND r.issued=1 AND r.account THEN r.sum::text END,'currency',CASE WHEN p_sums AND r.issued=1 AND r.account AND r.sum IS NOT NULL THEN r.currency END))
   WHEN r.issued=0 AND r.other=0 AND r.gone=0 AND NOT EXISTS (SELECT 1 FROM public.leases l JOIN public.property_owners po ON po.org_id=l.org_id AND po.property_id=l.property_id AND po.owner_contact_id=p_contact AND po.effective_from<=p_day AND (po.effective_to IS NULL OR po.effective_to>p_day)
     WHERE l.org_id=p_org AND l.property_id=ANY(p_homes) AND l.status::text IN ('active','ended','terminated') AND l.term*daterange(p_month,(p_month+interval '1 month')::date) && daterange(po.effective_from,po.effective_to)
      AND EXISTS (SELECT 1 FROM app.owner_space_bills(p_org,l.id,p_month))) THEN '{"state":"none"}'::jsonb
   WHEN r.issued=0 AND r.other=0 AND r.gone=0 AND NOT EXISTS (SELECT 1 FROM public.owner_statements s WHERE s.org_id=p_org AND s.owner_contact_id=p_contact AND s.status::text='issued' AND s.period_start>=(p_month+interval '1 month')::date) THEN '{"state":"not_yet"}'::jsonb
   ELSE '{"state":"button"}'::jsonb END
  FROM (SELECT count(*) FILTER (WHERE s.status::text='issued') AS issued,count(*) FILTER (WHERE s.status::text='draft') AS other,count(*) FILTER (WHERE s.status::text='void') AS gone,
-   coalesce(bool_and(coalesce(app.owner_report_reader(s.id,c.user_id,h.homes,p_day) AND h.homes<@p_homes,false)) FILTER (WHERE s.status::text='issued'),false) AS readable,
+   coalesce(bool_and(coalesce(h.homes<@p_homes AND CASE WHEN c.user_id IS NOT NULL THEN app.owner_report_reader(s.id,c.user_id,h.homes,p_day)
+     ELSE c.is_owner AND c.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM unnest(h.homes) AS x(id) WHERE NOT EXISTS (SELECT 1 FROM public.property_owners po WHERE po.org_id=p_org AND po.property_id=x.id AND po.owner_contact_id=c.id
+      AND po.effective_from<=p_day AND (po.effective_to IS NULL OR po.effective_to>p_day))) END,false)) FILTER (WHERE s.status::text='issued'),false) AS readable,coalesce(bool_and(c.user_id IS NOT NULL),false) AS account,
    max((s.issued_at AT TIME ZONE o.timezone)::date) FILTER (WHERE s.status::text='issued') AS day,max(h.sum_minor) FILTER (WHERE s.status::text='issued') AS sum,max(s.currency::text) FILTER (WHERE s.status::text='issued') AS currency
   FROM public.owner_statements s JOIN public.organizations o ON o.id=s.org_id JOIN public.contacts c ON c.org_id=s.org_id AND c.id=s.owner_contact_id LEFT JOIN LATERAL app.owner_report_shown(s.id) h ON true
   WHERE s.org_id=p_org AND s.owner_contact_id=p_contact AND s.period_start>=p_month AND s.period_start<(p_month+interval '1 month')::date) r
@@ -136,7 +139,7 @@ $$;
 -- Private. The repairs somebody asks about. p_kind = what is broken, as the reader understood it; other = something our kinds don't have; NULL = nothing was named.
 -- A repair stands for a room only when it was entered for it, as on the owner's page. One for the whole home or flat, or for a room that is gone, is counted as loose, never named.
 -- With a room, repairs entered as "other" are named beside those of the kind: they may be the one that is meant, and their label says what they are.
--- p_from and p_to = the first and the last month that were named: every repair that was open in them counts. Without them the open ones and those finished lately; only if there is none, an older one of the
+-- p_from and p_to = the first and the last month that were named: every repair that was open in them counts, if the home was one of these owners' in one of them. Without them the open ones and those finished lately; only if there is none, an older one of the
 -- same kind or room, and if there are several the asker says which month.
 CREATE FUNCTION app.owner_group_repairs(p_org uuid,p_homes uuid[],p_named boolean,p_units uuid[],p_rooms uuid[],p_one boolean,p_kind text,p_owners uuid[],p_from date,p_to date) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
@@ -147,11 +150,12 @@ BEGIN
   FROM public.properties p JOIN public.units u ON u.org_id=p.org_id AND u.property_id=p.id AND u.archived_at IS NULL
   LEFT JOIN public.rooms r ON u.rental_mode='by_room' AND r.org_id=u.org_id AND r.unit_id=u.id AND r.archived_at IS NULL
   WHERE p.org_id=p_org AND p.id=ANY(p_homes) AND (u.rental_mode='whole_unit' OR r.id IS NOT NULL)),
- found AS (SELECT t.id,t.what,t.status,t.reported,t.done,t.lately,s.*,CASE t.what WHEN '漏水' THEN 'plumbing' WHEN '電力' THEN 'electrical' WHEN '冷氣' THEN 'hvac' WHEN '熱水器' THEN 'heater' WHEN '門鎖' THEN 'locks_keys' WHEN '其他' THEN 'other' ELSE t.what END AS kind
+ found AS (SELECT t.id,t.property_id,t.what,t.status,t.reported,t.done,t.lately,s.*,CASE t.what WHEN '漏水' THEN 'plumbing' WHEN '電力' THEN 'electrical' WHEN '冷氣' THEN 'hvac' WHEN '熱水器' THEN 'heater' WHEN '門鎖' THEN 'locks_keys' WHEN '其他' THEN 'other' ELSE t.what END AS kind
   FROM app.owner_space_repairs(p_org,p_homes,p_owners) t CROSS JOIN LATERAL (SELECT count(*)=1 AND t.unit_id IS NOT NULL AND (t.room_id IS NOT NULL OR bool_and(x.room IS NULL)) AS exact,count(*)=0 AS gone,bool_or(x.asked) AS asked,min(x.name) AS name,min(x.label) AS label,min(x.unit::text||coalesce(x.room::text,'')) AS place FROM spaces x
    WHERE x.home=t.property_id AND (t.unit_id IS NULL OR x.unit=t.unit_id) AND (t.room_id IS NULL OR x.room IS NULL OR x.room=t.room_id)) s WHERE s.asked OR (s.gone AND NOT v_room)),
  meant AS (SELECT f.*,f.exact AND (f.kind=p_kind OR p_kind IS NULL OR v_room) AS clear FROM found f
-  WHERE CASE WHEN p_from IS NULL THEN f.lately ELSE f.reported<(p_to+interval '1 month')::date AND (f.done IS NULL OR f.done>=p_from) END
+  WHERE CASE WHEN p_from IS NULL THEN f.lately ELSE f.reported<(p_to+interval '1 month')::date AND (f.done IS NULL OR f.done>=p_from) AND EXISTS (SELECT 1 FROM public.property_owners po WHERE po.org_id=p_org AND po.property_id=f.property_id
+     AND po.owner_contact_id=ANY(p_owners) AND daterange(po.effective_from,po.effective_to) && daterange(p_from,(p_to+interval '1 month')::date)) END
    AND CASE WHEN p_kind IS NULL THEN v_room OR p_from IS NOT NULL OR f.done IS NULL WHEN p_kind='other' THEN v_room ELSE f.kind IN (p_kind,'other') OR (p_kind='heater' AND f.kind='appliance') END),
  older AS (SELECT f.*,true AS clear FROM found f WHERE p_from IS NULL AND NOT f.lately AND f.exact AND (f.kind=p_kind OR (p_kind IS NULL AND v_room)) AND p_kind IS DISTINCT FROM 'other' AND NOT EXISTS (SELECT 1 FROM meant)),
  -- The open ones first, then the newest.
@@ -221,11 +225,14 @@ BEGIN
    CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM public.property_owners po WHERE po.org_id=g.org_id AND po.property_id=m.property_id AND po.owner_contact_id=ANY(v_who)
     AND daterange(po.effective_from,po.effective_to) && daterange(m.month,(m.month+interval '1 month')::date)) AS own) o
   WHERE p_units IS NULL OR EXISTS (SELECT 1 FROM ROWS FROM (unnest(p_units),unnest(p_rooms)) AS q(unit,room) WHERE q.unit=m.unit_id AND q.room IS NOT DISTINCT FROM m.room_id)),
+ -- The rooms with anything at all in these months. Months without anything are counted for them alone; a room that was named and has nothing is said by name.
+ seen AS (SELECT DISTINCT c.said->>'name' AS name,c.unit_id,c.room_id FROM cells c WHERE c.state NOT IN ('vacant','none')),
  -- Over several months: what isn't paid, first what is open, then what waits, then what these rules can't tell; the newest month first.
  other AS (SELECT c.said,row_number() OVER (ORDER BY CASE c.state WHEN 'partial' THEN 1 WHEN 'open' THEN 1 WHEN 'reported' THEN 2 WHEN 'unclear' THEN 3 ELSE 4 END,c.month DESC,c.place) AS no FROM cells c WHERE c.state NOT IN ('paid','vacant','none'))
  SELECT (SELECT count(DISTINCT (c.unit_id,c.room_id)) FROM cells c),(SELECT count(*) FROM cells c WHERE c.state<>'none' AND (v_to=v_month OR c.state<>'vacant')),
-  CASE WHEN v_to>v_month THEN jsonb_build_object('kind','span','month',to_char(v_month,'YYYY-MM'),'until',to_char(v_to,'YYYY-MM'),'paid',(SELECT count(*) FROM cells c WHERE c.state='paid'),'n',(SELECT count(*) FROM other),'blank',(SELECT count(*) FROM cells c WHERE c.state IN ('vacant','none')),
-    'spaces',(SELECT count(DISTINCT (c.unit_id,c.room_id)) FROM cells c WHERE c.state NOT IN ('vacant','none')),'name',(SELECT min(c.said->>'name') FROM cells c WHERE c.state NOT IN ('vacant','none')),
+  CASE WHEN v_to>v_month THEN jsonb_build_object('kind','span','month',to_char(v_month,'YYYY-MM'),'until',to_char(v_to,'YYYY-MM'),'paid',(SELECT count(*) FROM cells c WHERE c.state='paid'),'n',(SELECT count(*) FROM other),'blank',(SELECT count(*) FROM cells c JOIN seen s ON s.unit_id=c.unit_id AND s.room_id IS NOT DISTINCT FROM c.room_id WHERE c.state IN ('vacant','none')),
+    'spaces',(SELECT count(*) FROM seen),'name',(SELECT min(s.name) FROM seen s),
+    'empty',(SELECT coalesce(jsonb_agg(x.name ORDER BY x.name),'[]'::jsonb) FROM (SELECT DISTINCT c.said->>'name' AS name FROM cells c WHERE p_units IS NOT NULL AND NOT EXISTS (SELECT 1 FROM seen s WHERE s.unit_id=c.unit_id AND s.room_id IS NOT DISTINCT FROM c.room_id) ORDER BY 1 LIMIT 5) x),
     'rooms',(SELECT coalesce(jsonb_agg(x.said ORDER BY x.no),'[]'::jsonb) FROM other x WHERE x.no<=5))
    ELSE jsonb_build_object('kind','rooms','month',to_char(v_month,'YYYY-MM'),'rooms',(SELECT coalesce(jsonb_agg(c.said ORDER BY c.place),'[]'::jsonb) FROM cells c)) END INTO v_spaces,n,v_rows;
  IF v_spaces=0 THEN RETURN CASE WHEN p_units IS NULL THEN v ELSE '{"kind":"nowhere"}'::jsonb END; END IF;

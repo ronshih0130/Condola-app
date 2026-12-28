@@ -8,7 +8,7 @@ export type Kept = {
   value: number | null;
 };
 export type Cleaned =
-  | { status: "ok"; words: string; numbers: readonly Kept[]; held: boolean; /** Only with `names`: which of them stands behind [P1], [P2] and so on. */ named?: readonly number[]; /** Only with `names`: a floor, a house number or a room is named that none of them stands for. */ elsewhere?: boolean; /** Only with `names`: a date was hidden, so the words no longer say when. */ undated?: boolean }
+  | { status: "ok"; words: string; numbers: readonly Kept[]; held: boolean; /** Only with `names`: which of them stands behind [P1], [P2] and so on. */ named?: readonly number[]; /** Only with `names`: a floor, a house number or a room is named that none of them stands for. */ elsewhere?: boolean; /** Only with `names`: a date was hidden, or a number that may be its year, so the words no longer say when. */ undated?: boolean }
   /** Nothing to read: only signs or hidden parts. */
   | { status: "empty" }
   /** A sentence about being let in was all there was. It isn't sent. */
@@ -34,7 +34,7 @@ const NUMBER = new RegExp([
   `|(?<![0-9/.,-])(?:${YEAR}\\.)?${MONTH}\\.${DAY}(?![0-9/.-]|,[0-9]|\\s*[萬千百元塊]))`,
   `|(?<yearMonth>(?<![0-9/.-])${YEAR}(?:\\s?年\\s?${MONTH}(?=\\s?月)|[/-]${MONTH}(?![0-9/-])))`,
   // A year alone: 「2025年都有繳嗎」, "March 2026". It leaves only where the caller has names of places; elsewhere it is a number like any other.
-  `|(?<year>(?<![0-9/.-])${YEAR}(?=\\s?[整全]?年(?!\\s?[0-9]))|(?<=(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\\.? )20[23][0-9](?![0-9/.-]))`,
+  `|(?<year>(?<![0-9/.-])${YEAR}(?=\\s?[整全]?年(?!\\s?[0-9]))|(?<=(?<![A-Za-z])(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\.? )20[23][0-9](?![0-9/.-]))`,
   // Any other year with a month: 80年1月2日, 1991/1/2.
   `|(?<born>(?<![0-9/.-])[0-9]{2,4}(?:\\s?年\\s?${MONTH}\\s?月(?:\\s?${DAY})?|[/.-]${MONTH}[/.-]${DAY}(?![0-9])))`,
   // 「10、11、12月」, and hours: 19:30, 15:32:08, 10-12點.
@@ -55,6 +55,9 @@ const NUMBER = new RegExp([
 ].join(""), "gu");
 const STAYS = ["date", "yearMonth", "months", "clock", "week"] as const;
 type Kind = typeof STAYS[number] | "year" | "born" | "amount" | "account" | "code" | "groups" | "han" | "spread";
+/** A hidden number that may be the year somebody asks about: 「2024上半年」, 「8月 2024」, 「二〇二五年八月」, 「一一四年」, 「民國113 8月」. Without it the words would name another year. Three digits are a year only beside a month or 年, because a room can be called 112. */
+const HIDDEN_YEAR = (digits: string, before: string, after: string) => /^(?:19|20)[0-9]{2}$/.test(digits) || (/^(?:9[0-9]|1[0-3][0-9])$/.test(digits)
+  && (/民國\s*$|月\s*$/.test(before) || /^[\s,./-]*(?:[整全]?年|[上下]半年|第?[一二三四1-4]季|(?:1[0-2]|0?[1-9]|十[一二]?|[一二三四五六七八九])\s*月|(?:1[0-2]|0?[1-9])(?![0-9]))/.test(after)));
 /** What may never be left: five digits near each other, in any writing. */
 const LEFT = new RegExp(`(?:${ANY_DIGIT}[\\s\\p{P}\\p{S}]*){5,}`, "u");
 /** Digits of other scripts, and numbers drawn as one sign. */
@@ -181,6 +184,8 @@ export function clean(text: string, names?: readonly RegExp[]): Cleaned {
       : (kind.groups || kind.account) && whole.split(/[^0-9]+/).every(group => group.length === 1);
     const digits = plainly ? [...whole].map(sign => sign in DIGIT ? String(DIGIT[sign]) : /[0-9]/.test(sign) ? sign : "").join("") : null;
     numbers.push({ digits, value: kind.amount ? amountOf(whole) : (kind.code || kind.year) && digits ? Number(digits) : null });
+    const at = rest.find(one => typeof one === "number") as number;
+    if (digits && HIDDEN_YEAR(digits, words.slice(0, at), words.slice(at + whole.length))) undated = true;
     tells.push(kind.amount ? "amount" : digits ? `${digits.length} digits` : "code");
     return `${OPEN}${"x".repeat(numbers.length)}${CLOSE}`;
   });

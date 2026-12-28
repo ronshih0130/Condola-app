@@ -67,8 +67,8 @@ export type OwnerRepair = { name: string; what: string; state: string; day: stri
 /** What app.owner_group_facts says. Months are YYYY-MM, days YYYY-MM-DD. */
 export type OwnerFacts = { kind: "button"; month?: string } | { kind: "none"; month: string; until?: string } | { kind: "which_year"; month: string; or: string } | { kind: "which_month" } | { kind: "running"; month: string } | { kind: "nowhere" } | { kind: "which" } | { kind: "which_report"; month: string }
   | { kind: "report"; month: string; state: "ready"; day: string; sum?: string; currency?: string } | { kind: "report"; month: string; state: "not_yet" } | { kind: "rooms"; month: string; rooms: OwnerRoom[] }
-  // Several months: paid = how many are, over `spaces` rooms (name = the first one's); n = how many aren't, of which five are here; blank = how many months have nothing.
-  | { kind: "span"; month: string; until: string; paid: number; blank?: number; spaces: number; name?: string; n: number; rooms: OwnerRoom[] }
+  // Several months: paid = how many are, over `spaces` rooms (name = the first one's); n = how many aren't, of which five are here; blank = how many of their months have nothing; empty = the rooms that were named and have nothing at all.
+  | { kind: "span"; month: string; until: string; paid: number; blank?: number; empty?: string[]; spaces: number; name?: string; n: number; rooms: OwnerRoom[] }
   // n = all of them, of which five are here; loose = how many more were entered without a room and could be meant; room = one was named; month and until = the months that were.
   | { kind: "repairs"; n: number; repairs: OwnerRepair[]; loose?: number } | { kind: "no_repair"; room?: true; loose?: number; month?: string; until?: string };
 
