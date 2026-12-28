@@ -144,6 +144,13 @@ test("PLT-60 one tap: without the switch for amounts nothing starts, and a compa
   await amounts(ORG2_ID); try { assert.ok(isCard(await send(says(line, tap, alone.where)))); assert.equal(await groupOf(alone.where), null); } finally { await amounts(ORG_ID, ORG2_ID); }
   await amounts(ORG_ID); try { assert.ok(isCard(await send(says(other, tap, many.where))), "not simply the company that has it"); assert.equal(await groupOf(many.where), null); } finally { await amounts(ORG_ID, ORG2_ID); }
 });
+test("PLT-60 one tap: whoever also works for a company that hasn't got the groups, in whatever role, opens the page, and their panel says so", async () => {
+  const groups = (...orgs: string[]) => setting("owner_group", { enabled: true, allowed_org_ids: orgs }), who = await staff(), line = await connect(who), { where } = await added(); await staff("accountant", ORG2_ID, who.userId);
+  await groups(ORG_ID); try {
+    assert.equal((await staffLine(who, env))!.several, true); assert.ok(isCard(await send(says(line, tap, where)))); assert.equal(await groupOf(where), null); await q("UPDATE app.owner_group_invites SET shown_at=NULL WHERE group_hash=$1", [hash(where)]);
+    await q("UPDATE org_members SET status='removed' WHERE user_id=$1 AND org_id=$2", [who.userId, ORG2_ID]); assert.equal((await staffLine(who, env))!.several, false); assert.ok(isNotice(await send(says(line, tap, where)))); assert.equal(await groupOf(where), ORG_ID);
+  } finally { await groups(ORG_ID, ORG2_ID); }
+});
 test("PLT-60 one tap: whoever isn't clearly one manager of one company gets the way to our page, the same words, at most once in ten minutes", async () => {
   const later = (where: string) => q("UPDATE app.owner_group_invites SET shown_at=shown_at-interval '601 seconds' WHERE group_hash=$1", [hash(where)]), { where, token } = await added(), stranger = lineId(); tokens = [];
   const first = await send(says(stranger, tap, where)); assert.ok(isCard(first)); assert.deepEqual(tokens, [token], "the same button as before, not a second one"); assert.deepEqual(await send(says(lineId(), tap, where)), []); await later(where);
@@ -205,7 +212,7 @@ test("PLT-60 connect: deleting the account deletes the connection", async () => 
 test("PLT-60 connect: who may call what, asked of the catalog and by trying", async () => {
   const rights = await q<{ name: string; anon: boolean; staff: boolean; server: boolean }>(`SELECT proname::text name,has_function_privilege('anon',oid,'EXECUTE') anon,has_function_privilege('authenticated',oid,'EXECUTE') staff,has_function_privilege('service_role',oid,'EXECUTE') server
     FROM pg_proc WHERE pronamespace='app'::regnamespace AND (proname LIKE 'staff\\_line\\_%' AND proname NOT LIKE '%bind%' OR proname IN ('owner_group_tap','owner_group_tappable')) ORDER BY 1`), named = (key: "anon" | "staff" | "server") => rights.filter(row => row[key]).map(row => row.name);
-  assert.equal(rights.length, 14); assert.deepEqual([named("anon"), named("staff"), named("server")], [[], ["staff_line_begin", "staff_line_end", "staff_line_status"], ["owner_group_tap", "owner_group_tappable", "staff_line_claim", "staff_line_on", "staff_line_purge", "staff_line_save"]]);
+  assert.equal(rights.length, 15); assert.deepEqual([named("anon"), named("staff"), named("server")], [[], ["staff_line_begin", "staff_line_end", "staff_line_status"], ["owner_group_tap", "owner_group_tappable", "staff_line_claim", "staff_line_on", "staff_line_purge", "staff_line_save"]]);
   for (const table of ["staff_line_accounts", "staff_line_flows"]) for (const role of ["anon", "authenticated", "service_role"]) assert.equal(await one<boolean>("SELECT has_table_privilege($1,$2,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')", [role, `app.${table}`]), false, `${role} ${table}`);
   const who = await staff(); for (const wrong of [{ ...who, orgId: ORG2_ID }, { ...who, environment: "sandbox" as const }]) for (const sql of ["staff_line_status($1)", "staff_line_end($1)"]) await assert.rejects(as(wrong, `SELECT app.${sql} v`, [ORG_ID]), { code: "42501" });
   assert.deepEqual(await as({ ...who, orgId: ORG2_ID }, "SELECT app.staff_line_status($1) v", [ORG2_ID]), { may: false, open: false, connected: null, several: false }, "a company they don't work for");

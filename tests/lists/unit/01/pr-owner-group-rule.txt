@@ -1,0 +1,2 @@
+tsx --test --test-force-exit
+src/server/line/owner-group/rule.test.ts

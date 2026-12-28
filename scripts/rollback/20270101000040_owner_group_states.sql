@@ -2,6 +2,13 @@
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
+CREATE OR REPLACE FUNCTION app.staff_line_status(p_org uuid) RETURNS jsonb
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE uid uuid:=app.staff_line_me(p_org);
+BEGIN
+ RETURN jsonb_build_object('may',app.staff_line_may(p_org,uid),'open',p_org=ANY(app.staff_line_orgs(uid)),'several',cardinality(app.staff_line_orgs(uid))>1,
+  'connected',(SELECT s.connected_at FROM app.staff_line_accounts s WHERE s.org_id=p_org AND s.user_id=uid));
+END $$;
 CREATE OR REPLACE FUNCTION app.owner_group_waiting(p_org uuid,p_token_hash text) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
@@ -35,7 +42,9 @@ END $$;
 DROP FUNCTION app.owner_group_reply_holds(uuid,uuid,text,text,timestamptz,text,text[],text,date,date,boolean,uuid[],uuid[],boolean,text,boolean),
  app.owner_group_reply(uuid,text,text,timestamptz,text,text[],text,date,date,boolean,uuid[],uuid[],boolean,text,boolean),
  app.owner_group_facts(uuid,text,text,date,date,boolean,uuid[],uuid[],boolean,text,boolean),
- app.owner_group_repairs(uuid,uuid[],boolean,uuid[],uuid[],boolean,text,uuid[],date,date),
+ app.owner_group_repairs(uuid,uuid[],uuid[],uuid[],boolean,text,uuid[],date,date),
+ app.owner_group_names(uuid),
+ app.staff_line_alone(uuid),
  app.owner_group_places(uuid),
  app.owner_group_report(uuid,uuid,date,date,uuid[],boolean),
  app.owner_report_shown(uuid),

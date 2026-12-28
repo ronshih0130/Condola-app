@@ -6,8 +6,8 @@ export const OWNER_CHECK_TODAY = "2026-12-26";
 /** The made-up homes of this group. The numbers behind them are their names, so that a result can be read. */
 const flat = (name: string, unit: string, room: string | null = null): OwnerPlace => ({ home: name, name, unit: `${name} ${unit}`, unitLabel: unit, room, roomLabel: room });
 export const OWNER_CHECK_PLACES: readonly OwnerPlace[] = [flat("範例小屋", "201"), flat("範例小屋", "302"), flat("範例小屋", "305"), flat("範例小屋", "A2"), flat("安和樓", "3F", "A"), flat("安和樓", "3F", "B"), flat("安和樓", "302")];
-/** What a question is about, as the rooms' names in OWNER_CHECK_PLACES. "all" = nothing was named, "elsewhere" = a place that isn't here. */
-type About = "all" | "elsewhere" | readonly string[];
+/** What a question is about, as the rooms' names in OWNER_CHECK_PLACES. "all" = nothing was named. A place that isn't here gets the fixed reply, so it stands here as none. */
+type About = "all" | readonly string[];
 export type OwnerCase = { id: number; wish: OwnerWish; month: string | null; /** The last one of several in a row. */ until?: string; /** The year after fits as well. */ open?: true; text: string; /** Undefined = nobody asks for it yet. */ about?: About; /** What is broken, for a repair. */ broken: OwnerBroken | null };
 /** Made-up messages, no real person, place or account: what the reader has to say, the month it has to read, the message. */
 const LIST: [OwnerWish, string | null, string, About?, OwnerBroken?][] = [
@@ -27,13 +27,13 @@ const LIST: [OwnerWish, string | null, string, About?, OwnerBroken?][] = [
   ["report", "2026-11", "Where can I find the November report"],
   ["rents", "2026-01?", "1月每間要繳多少可以給我看嗎"],
   ["rents", "2027-01", "下個月各房的應繳明細好了嗎"],
-  ["rents", null, "各房這個月要繳多少的那張表呢"],
+  ["rents", "2026-12", "各房這個月要繳多少的那張表呢"],
   ["rents", "2026-12", "12月每間房租加電費的明細有了嗎？"],
   ["rents", null, "應繳明細出來了嗎"],
   ["rents", "2026-01?", "請問一月份各房金額算好了嗎"],
   ["rents", null, "電費分好了嗎？每間要付多少"],
   ["rents", "2026-01?", "一月的帳單都開了嗎"],
-  ["rents", null, "這個月的租金清單麻煩一下"],
+  ["rents", "2026-12", "這個月的租金清單麻煩一下"],
   ["rents", "2026-01?", "Is the list of what each room pays in January ready?"],
   ["costs", null, "代墊的費用明細在哪裡看"],
   ["costs", "2026-11", "11月幫我們付的那些費用有收據嗎"],
@@ -44,22 +44,22 @@ const LIST: [OwnerWish, string | null, string, About?, OwnerBroken?][] = [
   ["costs", null, "我要還你們的代墊款清單"],
   ["costs", "2026-11", "上個月的代墊費用明細還沒看到"],
   ["costs", null, "Do you have the receipts for what you paid for us?"],
-  ["paid", null, "302這個月繳了嗎", ["範例小屋 302", "安和樓 302"]],
+  ["paid", "2026-12", "302這個月繳了嗎", ["範例小屋 302", "安和樓 302"]],
   ["paid", "2026-12", "12月房租都收齊了嗎", "all"],
   ["paid", null, "還有誰沒繳", "all"],
   ["paid", null, "三樓那間房租進來了沒", ["安和樓 3F/A", "安和樓 3F/B"]],
   ["paid", "2026-11", "上個月A2有補繳嗎", ["範例小屋 A2"]],
-  ["paid", null, "樓下那位租客這次有準時匯嗎", "elsewhere"],
+  ["none", null, "樓下那位租客這次有準時匯嗎"],
   ["paid", null, "201的租金好像沒看到入帳，有繳嗎", ["範例小屋 201"]],
-  ["paid", null, "Has room 302 paid this month?", ["範例小屋 302", "安和樓 302"]],
+  ["paid", "2026-12", "Has room 302 paid this month?", ["範例小屋 302", "安和樓 302"]],
   ["repair", null, "冷氣修好了嗎", "all", "hvac"],
   ["repair", null, "請問漏水那件現在是誰在處理", "all", "plumbing"],
   ["repair", null, "那個熱水器師傅什麼時候去", "all", "heater"],
-  ["repair", null, "二樓馬桶後來怎麼樣了", "elsewhere", "plumbing"],
+  ["none", null, "二樓馬桶後來怎麼樣了"],
   ["repair", null, "上次說的報價我要在哪裡核准", "all", "quote"],
   ["repair", null, "師傅報價出來了嗎？", "all", "quote"],
   ["repair", null, "洗衣機那件是等我決定嗎", "all", "quote"],
-  ["repair", null, "Is the leak on the third floor fixed yet?", "elsewhere", "plumbing"],
+  ["none", null, "Is the leak on the third floor fixed yet?"],
   ["repair", null, "陽台門那件業主核准了嗎", "all", "quote"],
   ["rents", "2026-01?", "一月各房應繳明細上去了嗎"],
   ["report", "2026-11", "11月月報發了嗎"],
@@ -170,9 +170,9 @@ const LIST: [OwnerWish, string | null, string, About?, OwnerBroken?][] = [
   ["paid", "2026-11", "上個月有誰還沒繳？", "all"],
   ["paid", null, "3F-A的房租呢，繳了嗎", ["安和樓 3F/A"]],
   ["paid", null, "3樓B房有匯了嗎", ["安和樓 3F/B"]],
-  ["paid", null, "808繳了嗎", "elsewhere"],
-  ["paid", null, "頂樓那戶房租繳了沒", "elsewhere"],
-  ["paid", null, "範例小屋的808這個月有繳嗎", "elsewhere"],
+  ["none", null, "808繳了嗎"],
+  ["none", null, "頂樓那戶房租繳了沒"],
+  ["none", null, "範例小屋的808這個月有繳嗎"],
   ["paid", "2026-10", "十月的房租大家都繳了嗎", "all"],
   ["paid", null, "全部都繳清了嗎？", "all"],
   ["paid", null, "請問a2房租收到了嗎", ["範例小屋 A2"]],
@@ -199,7 +199,7 @@ const LIST: [OwnerWish, string | null, string, About?, OwnerBroken?][] = [
   ["repair", null, "範例小屋還有哪些報修沒處理完", ["範例小屋 201", "範例小屋 302", "範例小屋 305", "範例小屋 A2"]],
   ["repair", null, "目前還有幾件在修", "all"],
   ["repair", null, "報修進度如何？", "all"],
-  ["repair", null, "909的冷氣修了嗎", "elsewhere", "hvac"],
+  ["none", null, "909的冷氣修了嗎"],
   ["repair", null, "3樓A房的窗戶修了沒", ["安和樓 3F/A"], "structural"],
   ["repair", null, "305師傅報價多少，要在哪邊同意", ["範例小屋 305"], "quote"],
   ["repair", null, "網路不通那件處理了嗎", "all", "internet"],
@@ -237,7 +237,7 @@ const LIST: [OwnerWish, string | null, string, About?, OwnerBroken?][] = [
 export const OWNER_CHECK_LIST: readonly OwnerCase[] = LIST.map(([wish, said, text, about, broken = null], index) => ({ id: index + 1, wish, month: said && said.slice(0, 7), ...said?.includes("..") && { until: said.slice(9) }, ...said?.endsWith("?") && { open: true as const }, text, about: about ?? (wish === "report" ? "all" : undefined), broken }));
 /** The answer of a reader that makes no mistake. */
 export const ownerExpected = (one: OwnerCase): OwnerRead => ({ wish: one.wish, month: one.month, ...one.until && { until: one.until }, ...one.open && { open: one.open }, places: [], elsewhere: false, broken: one.broken, about: { one: false, whole: false,
-  units: one.about === "elsewhere" ? [] : typeof one.about === "object" ? one.about.map(name => name.split("/")[0]) : null, rooms: one.about === "elsewhere" ? [] : typeof one.about === "object" ? one.about.map(name => name.split("/")[1] ?? null) : null } });
+  units: typeof one.about === "object" ? one.about.map(name => name.split("/")[0]) : null, rooms: typeof one.about === "object" ? one.about.map(name => name.split("/")[1] ?? null) : null } });
 const names = ({ units, rooms }: OwnerAbout) => units && units.map((unit, index) => `${unit}/${rooms?.[index] ?? ""}`).sort().join();
 type OwnerRead = OwnerReading & { about: OwnerAbout };
 
