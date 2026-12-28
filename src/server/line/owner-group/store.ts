@@ -5,10 +5,11 @@ import type { OwnerAbout, OwnerPlace } from "./places";
 import type { OwnerBroken, OwnerQuestion } from "./read";
 
 /** The notice for a group of owners. New meaning = new version, and every group is told again before anything is read. */
-export const OWNER_GROUP_NOTICE_VERSION = "owner-group-notice-5";
+export const OWNER_GROUP_NOTICE_VERSION = "owner-group-notice-6";
 /** The privacy policies that say: whoever calls the helper by @ in a group of owners, connected or not, is read by the AI, and what the group is told. None does yet, so nobody's message is read. */
 export const OWNER_GROUP_POLICIES: readonly string[] = [];
-/** Does this notice say that sums can be read in the group? Without it the database is asked for none, whatever its own switch says. */
+/** Does this notice say that sums can be read in the group? Without it the database is asked for none, whatever its own switch says.
+ * It does, so no group starts while that switch is off for the company (app.owner_group_waiting, app.staff_line_channel). */
 export const OWNER_GROUP_NOTICE_SUMS: boolean = true;
 /** The one in force, if it says so. An older one that did doesn't count. */
 const inForce = OWNER_GROUP_POLICIES.filter(version => version === PRIVACY_VERSION);

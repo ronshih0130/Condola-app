@@ -4,7 +4,7 @@
 -- then the answer is the button to the signed-in page, as before. No tenant, vendor, phone, account, bill, note or title of a repair is ever given out.
 -- Any month may be asked for since the owner has owned the home (Ron, 2026-12-27). Sums are those the owner's own pages show, and no other.
 -- Three switches: platform_settings.owner_group as before; owner_group_amounts for sums, without which this file gives none out; owner_home_days for the owner's page.
--- What was answered is kept for ten minutes' silence as two hashes, never as words. Two new columns, new functions, and nothing existing is changed.
+-- What was answered is kept for ten minutes' silence as two hashes, never as words. Two new columns, new functions, and app.owner_group_waiting and app.staff_line_channel ask for one switch more.
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
@@ -271,6 +271,23 @@ BEGIN
  RETURN EXISTS (SELECT 1 FROM app.owner_group_answers a WHERE a.id=p_answer AND a.accepted_at IS NULL AND a.group_id=(h->>'groupId')::uuid
   AND a.said=md5(app.owner_group_facts(a.group_id,p_version,p_question,p_month,p_until,p_open,p_units,p_rooms,p_one,p_kind,p_amounts)::text));
 END $$;
+
+-- The notice says that answers may name amounts, so no group starts while that switch is off for the company: neither on the page nor by a tap in LINE. A group that runs already goes on without sums.
+-- Both as before but for that.
+CREATE OR REPLACE FUNCTION app.owner_group_waiting(p_org uuid,p_token_hash text) RETURNS jsonb
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ PERFORM app.owner_group_may(p_org);
+ RETURN coalesce((SELECT jsonb_build_object('name',g.shown_name,'started',true) FROM app.owner_groups g WHERE g.token_hash=p_token_hash AND g.org_id=p_org AND g.ended_at IS NULL),
+  (SELECT jsonb_build_object('name',i.shown_name,'started',false) FROM app.owner_group_invites i WHERE i.token_hash=p_token_hash AND i.expires_at>clock_timestamp()
+   AND app.owner_group_on(p_org) AND app.owner_group_amounts_on(p_org) AND app.owner_group_startable(i.line_channel_id) AND app.b137_channel_active(p_org,i.line_channel_id)));
+END $$;
+CREATE OR REPLACE FUNCTION app.staff_line_channel(p_org uuid) RETURNS uuid
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT c.id FROM public.line_channels c WHERE c.mode='platform_default' AND c.login_channel_id IS NOT NULL AND app.staff_line_on() AND app.owner_group_on(p_org) AND app.owner_group_amounts_on(p_org)
+  AND app.owner_group_startable(c.id) AND app.b137_channel_active(p_org,c.id)
+  AND EXISTS (SELECT 1 FROM public.organizations o WHERE o.id=p_org AND o.feature_flags @> '{"brand_v2":true,"brand_v3":true,"brand_v4":true}')
+$$;
 
 REVOKE ALL ON FUNCTION app.owner_group_amounts_on(uuid), app.owner_space_long(uuid), app.owner_space_bills(uuid,uuid,date), app.owner_space_month(uuid,uuid[],date[]), app.owner_space_repairs(uuid,uuid[],uuid[]), app.owner_report_shown(uuid), app.owner_group_report(uuid,uuid,date,date,uuid[],boolean), app.owner_group_places(uuid),
  app.owner_group_repairs(uuid,uuid[],boolean,uuid[],uuid[],boolean,text,uuid[],date,date), app.owner_group_facts(uuid,text,text,date,date,boolean,uuid[],uuid[],boolean,text,boolean), app.owner_group_reply(uuid,text,text,timestamptz,text,text[],text,date,date,boolean,uuid[],uuid[],boolean,text,boolean),

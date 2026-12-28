@@ -75,19 +75,21 @@ function hiddenYear(whole: string, digits: string | null, value: number | null, 
   if (beside && /^2[0-9](?:0[1-9]|1[0-2])$/.test(digits)) return true;
   return RENT_YEAR.test(digits) && (digits.length === 4 || beside || NEXT_MONTHLY.test(after) || /月\s*$/.test(before));
 }
-/** The same question without looking at the words beside it, except for money: could it be a year or a date at all? The list of words above can't be complete. */
+/** The same question without looking at the words beside it, except for money: could it be a year or a date at all? The list of words above can't be complete. 「有沒有繳113的房租」 is about a year, so paying alone doesn't make it a sum. */
 function maybeWhen(whole: string, digits: string | null, value: number | null, before: string, after: string): boolean {
-  if (/[元塊$]/.test(whole) || /(?:碼|帳號|[匯轉付繳]了?|[$])[是為:\s]*$/.test(before) || /^\s*(?:元(?!月)|塊)/.test(after)) return false;
+  if (/[元塊$]/.test(whole) || /(?:碼|帳號|[$])[是為:\s]*$/.test(before) || /^\s*(?:元(?!月)|塊)/.test(after)) return false;
   if (value !== null) return value < 0 || ANY_YEAR.test(String(value));
   return !digits || ANY_YEAR.test(digits) || /^(?:(?:(?:19|20)[0-9]{2}|1[0-3][0-9])(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])?|2[0-9](?:0[1-9]|1[0-2]))$/.test(digits);
 }
+/** A month or a year in words. When one of them went away with a name, a number or a sentence that was held back, 「連八月都」, 「1148月」, the rest of the question would be about another month. */
+const WHEN = new RegExp(`${ONE_MONTH}\\s*月|元月|[去今前明]年|(?:上上?|下|這|本|當)個?月|[上下前後]半年|第?[一二三四1-4]\\s*季`, "g"), times = (text: string) => text.match(WHEN)?.length ?? 0;
 /** 「24-08」, 「24/8」, 「24.8」 and 「24Q1」: the first can't be a month. 「8月20-9月5日」 goes with them, because its second month would be hidden and only half of the question left. */
 const SHORT_YEAR = /(?<![0-9/.-])(?:2[0-9](?:\/(?:1[0-2]|0?[1-9])|\.(?:1[0-2]|0?[1-9])(?!\s*[度萬千百元塊坪%])|-(?:1[0-2]|0[1-9]|[1-9](?=\s*月)))(?![0-9/.-])|2[0-9]\s*[Qq][1-4](?![0-9])|[1-4]\s*[Qq]\s*2[0-9](?![0-9]))/;
 /** A room's name that is rather the year beside another room: 「112 8月302繳了嗎」, 「113整年302都繳了嗎」. No year when they stand in one row, 「302和112 11月」 and 「110、111、112」, when each has its own month, 「112 11月跟114 12月」, or when nothing says a time at all, 「302繳了嗎?112呢」. */
 function roomYear(text: string, rooms: readonly { from: number; to: number; index: number }[]): boolean {
   const spots = [...rooms].sort((a, b) => a.from - b.from), ROW = /^\s*(?:和|跟|與|及|或|還有|、|,|\/)*\s*$/;
   const row = (from: number, to: number) => { const inside = spots.filter(one => one.from >= from && one.to <= to); return inside.slice(1).every((one, n) => { const gap = text.slice(inside[n].to, one.from); return ROW.test(gap) && gap.trim() !== ""; }); };
-  const time = new RegExp(`${YEARLY}|${MONTHLY}|[0-9]\\s*[./-]\\s*[0-9]|月`).test(text), of = (one: { to: number }) => /^\s*的\s*$/.test(text.slice(one.to, spots.find(next => next.from >= one.to)?.from ?? one.to));
+  const time = new RegExp(`${YEARLY}|${MONTHLY}|[0-9]\\s*[./-]\\s*[0-9]|月|[底初]|時候|當時|當年|那[年時陣段]`).test(text), of = (one: { to: number }) => /^\s*的\s*$/.test(text.slice(one.to, spots.find(next => next.from >= one.to)?.from ?? one.to));
   const timed = (at: number) => NEXT_YEARLY.test(text.slice(at)) || NEXT_MONTHLY.test(text.slice(at)), AND = "(?:和|跟|與|及|還有|、|,)\\s*$";
   return rooms.some(one => RENT_YEAR.test(text.slice(one.from, one.to).trim()) && (time || of(one)) && rooms.some(other => {
     if (other.index === one.index) return false;
@@ -151,7 +153,7 @@ const IDS = /U[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/gi;
  * Puts our marks in the place of the names, and hides what the rules for people hide in the same message without a mark: a name or an account doesn't
  * come out because a part of it, or its neighbour, is also a room. A number that is only a piece of a longer code, account or amount isn't a room.
  */
-function withMarks(text: string, names: readonly RegExp[], homes: number): { text: string; named: number[]; elsewhere: boolean; /** roomYear */ yearly: boolean } {
+function withMarks(text: string, names: readonly RegExp[], homes: number): { text: string; named: number[]; elsewhere: boolean; /** roomYear */ yearly: boolean; /** Months and years beside the places. */ times: number } {
   const blank = (whole: string) => GONE.repeat(whole.length);
   let people = text, view = text;
   // The house number while its road can still be seen: 「和平路 12 號」.
@@ -186,7 +188,7 @@ function withMarks(text: string, names: readonly RegExp[], homes: number): { tex
   }
   rest(text.length);
   const yearly = roomYear(text, found.filter(one => one.index >= homes));
-  return { text: out, named, yearly, elsewhere: cut || UNKNOWN_PLACE.test(seen) || seen.search(ON_ROAD) >= 0 };
+  return { text: out, named, yearly, times: times(seen), elsewhere: cut || UNKNOWN_PLACE.test(seen) || seen.search(ON_ROAD) >= 0 };
 }
 
 /**
@@ -198,8 +200,9 @@ function withMarks(text: string, names: readonly RegExp[], homes: number): { tex
 export function clean(text: string, names?: readonly RegExp[], homes = 0): Cleaned {
   const all = plain(text).replace(/[\ufe0f\u20e3]/g, "").replace(/[<>[\]{}#【】〔〕「」『』\ue000-\uf8ff]/g, " ");
   if ([...all].length > 2 * AI_TEXT_MAX || FOREIGN.test(all)) return { status: "refused" };
-  const { text: open, held } = withoutEntry(all);
-  const { text: marked, named, elsewhere, yearly } = names ? withMarks(open, names, homes) : { text: open, named: [], elsewhere: false, yearly: false };
+  // Another writing of the dash, 「24–8」.
+  const { text: open, held } = withoutEntry(names ? all.replace(/[\u2010-\u2015\u2212]/g, "-") : all);
+  const { text: marked, named, elsewhere, yearly, times: asked } = names ? withMarks(open, names, homes) : { text: open, named: [], elsewhere: false, yearly: false, times: 0 };
   let words = marked;
   words = words.replace(IDS, GONE)
     .replace(/(?:(?![給到把向跟由匯付轉帳繳款租碼已])[\p{Script=Han}A-Za-z]){2,10}(?=有限公司|物業公司|物業管理公司)/gu, GONE)
@@ -231,6 +234,7 @@ export function clean(text: string, names?: readonly RegExp[], homes = 0): Clean
     tells.push(kind.amount ? "amount" : digits ? `${digits.length} digits` : "code");
     return `${OPEN}${"x".repeat(numbers.length)}${CLOSE}`;
   });
+  unsure ||= times(words) < asked || times(all) > times(open);
   // Dates and times are known by now; whatever else still looks like a long number isn't ours to send.
   if (LEFT.test(words.replace(NUMBER, "|"))) return { status: "refused" };
   words = words.replace(/[^\S\n]+/g, " ").trim();

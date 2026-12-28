@@ -119,8 +119,8 @@ async function race(first: [Who | "service_role", string, unknown[]], second: [W
 
 test.before(async () => {
   clone = await cloneTestDatabase(); process.env.DATABASE_URL = clone.url; db = new Client({ connectionString: clone.url }); await db.connect();
-  for (const key of ["line_platform", "owner_group", "vendor_account"]) await q("INSERT INTO platform_settings(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID, ORG2_ID] })]);
-  await q(`UPDATE organizations SET feature_flags=feature_flags||'{"line_platform":true,"helper_group_test":true,"owner_group":true,"vendor_account":true,"brand_v2":true,"brand_v3":true,"brand_v4":true}'::jsonb WHERE id=ANY($1::uuid[])`, [[ORG_ID, ORG2_ID]]);
+  for (const key of ["line_platform", "owner_group", "owner_group_amounts", "vendor_account"]) await q("INSERT INTO platform_settings(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID, ORG2_ID] })]);
+  await q(`UPDATE organizations SET feature_flags=feature_flags||'{"line_platform":true,"helper_group_test":true,"owner_group":true,"owner_group_amounts":true,"vendor_account":true,"brand_v2":true,"brand_v3":true,"brand_v4":true}'::jsonb WHERE id=ANY($1::uuid[])`, [[ORG_ID, ORG2_ID]]);
   channel = await one("SELECT id::text FROM line_channels WHERE mode='platform_default' AND is_active");
   await q("UPDATE line_channels SET liff_id_tenant='local-tenant' WHERE id=$1", [channel]); await q("SELECT app.b033_channel_verify($1)", [channel]);
   today = await one("SELECT (now() AT TIME ZONE timezone)::date::text FROM organizations WHERE id=$1", [ORG_ID]);
@@ -173,6 +173,8 @@ test("PLT-60 owners: no button and no start while one of the switches is off, on
   for (const [why, off, back] of offs) { const before = await rows(); await off(); try {
     assert.equal(await as("service_role", "SELECT app.owner_group_invite($1,$2,$3,now()) v", [channel, hash(newGroup()), startTokenHash(newStartToken())]), false, why); assert.equal(await waiting(held.token), null, why); assert.equal(await start(held.token), "gone", why); assert.equal(await rows(), before, why); } finally { await back(); } }
   await q("UPDATE organizations SET feature_flags=feature_flags-'owner_group' WHERE id=$1", [ORG_ID]); try { assert.equal(await start(held.token), "gone"); } finally { await q(`UPDATE organizations SET feature_flags=feature_flags||'{"owner_group":true}'::jsonb WHERE id=$1`, [ORG_ID]); }
+  for (const [off, back] of [["UPDATE platform_settings SET value=value||'{\"enabled\":false}' WHERE key='owner_group_amounts'", "UPDATE platform_settings SET value=value||'{\"enabled\":true}' WHERE key='owner_group_amounts'"], ["UPDATE organizations SET feature_flags=feature_flags-'owner_group_amounts'", `UPDATE organizations SET feature_flags=feature_flags||'{"owner_group_amounts":true}'::jsonb WHERE id IN ('${ORG_ID}','${ORG2_ID}')`]]) {
+    await q(off); try { assert.equal(await waiting(held.token), null, "the notice names amounts"); assert.equal(await start(held.token), "gone"); } finally { await q(back); } }
   assert.equal(await start(held.token), "ok", "everything on again");
 });
 test("PLT-60 owners: a group of tenants and a group of owners are never the same one, also at the same moment", async () => {
@@ -246,7 +248,7 @@ test("PLT-60 the page: admin and manager open it, a bad link looks the same what
   for (const session of [await decisionSession(db, USERS.accountant, "staff", "accountant"), await decisionSession(db, USERS.maintenance, "staff", "maintenance"), (await syntheticOwner(db)).session, { ...boss, environment: "sandbox" as const }]) { assert.equal(await page(held.token, session), null); assert.equal(await ownerGroupMenu(session), false); }
   assert.equal(await start(held.token), "ok"); assert.deepEqual((await page(held.token))!.start, { name: "範例屋主群組", started: true }); assert.equal((await page(null))!.groups.length, 1);
   const bad = [(await page(held.token, other))!, (await page(newStartToken(), other))!, (await page("x", other))!, (await page("", other))!]; for (const one of bad) assert.deepEqual(one, { ...bad[0], start: null });
-  for (const off of [() => leaving(false), () => q("UPDATE organizations SET feature_flags=feature_flags-'owner_group' WHERE id=ANY($1::uuid[])", [[ORG_ID, ORG2_ID]])]) { await off(); try { assert.equal((await page(null))!.on, false); assert.equal(await page(null, other), null); assert.equal(await ownerGroupMenu(boss), false); } finally { await leaving(true); await q(`UPDATE organizations SET feature_flags=feature_flags||'{"owner_group":true}'::jsonb WHERE id=ANY($1::uuid[])`, [[ORG_ID, ORG2_ID]]); } }
+  for (const off of [() => leaving(false), ...["owner_group", "owner_group_amounts"].map(key => () => q("UPDATE organizations SET feature_flags=feature_flags-$2::text WHERE id=ANY($1::uuid[])", [[ORG_ID, ORG2_ID], key]))]) { await off(); try { assert.equal((await page(null))!.on, false); assert.equal(await page(null, other), null); assert.equal(await ownerGroupMenu(boss), false); } finally { await leaving(true); await q(`UPDATE organizations SET feature_flags=feature_flags||'{"owner_group":true,"owner_group_amounts":true}'::jsonb WHERE id=ANY($1::uuid[])`, [[ORG_ID, ORG2_ID]]); } }
   assert.equal(await ownerGroupMenu(boss), true); assert.equal(await end((await list())[0].id), "ok"); assert.equal((await page(held.token))!.start, null);
 });
 test("PLT-60 owners: the undo takes everything away and switches leaving off, and the migration can come back", async () => {

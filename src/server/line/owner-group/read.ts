@@ -97,10 +97,10 @@ export async function readOwnerWish(input: Omit<OwnerReadInput, "readBy"> & { si
     const named = (cleaned.named ?? []).map(index => names[index]), read = ownerChecked(await askModel(key, ownerRequest(cleaned.words, input.today), input.signal, deps), named.length);
     // A place that isn't ours was named: known here, before the words are hidden, whatever the reader says.
     const { until = null, ...rest } = read ?? {}, when = read && monthsMeant(read.month, until, input.today);
-    const got = read && when && { ...rest as OwnerReading, ...when, elsewhere: read.elsewhere || cleaned.elsewhere === true };
+    const got = read && when && { ...rest as OwnerReading, ...cleaned.unsure ? { month: null } : when, elsewhere: read.elsewhere || cleaned.elsewhere === true };
     // A room was named and the reader doesn't say which one is meant, or it means one of ours and one that isn't: no answer about all of them, and none about half the question.
     const meant = got?.places.map(one => named[one - 1]) ?? [], rooms = meant.filter(one => !one.home).length;
-    // A hidden number may have been the year or the day. "Not in this group" is true whatever it was; everything else is about a month nobody may have meant.
+    // What was hidden may have been the year, the month or the day. "Not in this group" is true whatever it was, and is asked for without a month; everything else is about one nobody may have meant.
     if (got && cleaned.unsure && !got.elsewhere) return null;
     if (got && (got.elsewhere ? rooms > 0 : named.length > 0 && (!meant.length || (!rooms && named.some(one => !one.home))))) return null;
     return got && { ...got, about: placesMeant(meant, got.elsewhere, named) };
