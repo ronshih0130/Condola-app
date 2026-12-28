@@ -51,7 +51,7 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     ({ messages: [...first, textMessage(copy.notice)], accepted: async () => { await deps.keep(() => store.told(channelId, group, round), "owner_group_told_not_saved"); }, after: readBy => members({ channelId, group, groupId, pepper, readBy }) });
   /** An owner's end. It depends on no model, no limit of the day and no policy, and the answer says so when it couldn't be saved. */
   async function stopped({ channelId, group, person }: At, silent: boolean): Promise<HelperAnswer> {
-    const done = person !== null && await deps.keep(() => store.stop(channelId, group, person), "owner_group_stop_not_saved");
+    const done = person !== null && await deps.keep(() => store.stop(channelId, group, person), "owner_group_stop_not_saved") === "stopped";
     return silent ? SILENT : { messages: [textMessage(done ? copy.stopped : copy.stopFailed)] };
   }
   /** The button's sentence. Whoever isn't recognised gets the way to our page, in the same words for everybody. */

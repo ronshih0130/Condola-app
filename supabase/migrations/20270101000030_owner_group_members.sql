@@ -181,6 +181,13 @@ END $$;
 CREATE OR REPLACE FUNCTION app.owner_group_may_read(p_org uuid,p_channel uuid,p_identity_hash text,p_policies text[]) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$ SELECT coalesce(cardinality(p_policies),0)>0 $$;
 
+-- Private. Is this person's message compared with the one sentence that ends answers?
+CREATE FUNCTION app.owner_group_can_stop(p_group uuid,p_identity_hash text) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT EXISTS (SELECT 1 FROM app.owner_groups g JOIN app.b033_line_identities i ON i.line_channel_id=g.line_channel_id AND i.provider_user_hash=p_identity_hash
+  CROSS JOIN LATERAL app.owner_group_owner_of(g.org_id,g.line_channel_id,i.id) WHERE g.id=p_group)
+$$;
+
 -- As before, and whoever is connected to the company and writes after the notice is noted as being in the group. stop = this person is an owner here: their message is
 -- compared with the one sentence that ends the answers about their homes, whatever else may or may not be done with it.
 CREATE OR REPLACE FUNCTION app.owner_group_heard(p_channel uuid,p_group_hash text,p_identity_hash text,p_at timestamptz,p_version text,p_policies text[]) RETURNS jsonb
@@ -195,8 +202,7 @@ BEGIN
    RETURN jsonb_build_object('do','look','name',i.shown_name IS NULL,'tap',i.tap_token IS NOT DISTINCT FROM i.token_hash AND app.staff_line_on(),'text',v_code); END IF;
   RETURN CASE WHEN v_code OR EXISTS (SELECT 1 FROM app.helper_group_setups s WHERE s.line_channel_id=p_channel AND s.group_hash=p_group_hash AND s.ended_at IS NULL) THEN NULL ELSE '{"do":"silent","unknown":true}'::jsonb END;
  END IF;
- v_stop:=CASE WHEN EXISTS (SELECT 1 FROM app.b033_line_identities x CROSS JOIN LATERAL app.owner_group_owner_of(g.org_id,p_channel,x.id) WHERE x.line_channel_id=p_channel AND x.provider_user_hash=p_identity_hash)
-  THEN '{"stop":true}'::jsonb ELSE '{}'::jsonb END;
+ v_stop:=CASE WHEN app.owner_group_can_stop(g.id,p_identity_hash) THEN '{"stop":true}'::jsonb ELSE '{}'::jsonb END;
  IF app.owner_group_silent(g.id) IS NOT NULL THEN RETURN '{"do":"silent"}'::jsonb||v_stop; END IF;
  -- The message that brings the notice isn't read either.
  IF g.told_version IS DISTINCT FROM p_version THEN RETURN jsonb_build_object('do','tell','round',g.told_round)||v_stop; END IF;
@@ -234,16 +240,16 @@ BEGIN
  RETURN true;
 END $$;
 
--- The owner wrote the one sentence in the group. True = it is stopped, now or already. It takes the group's row first, like every answer.
-CREATE FUNCTION app.owner_group_stop_said(p_channel uuid,p_group_hash text,p_identity_hash text) RETURNS boolean
+-- The owner wrote the one sentence in the group. stopped = it is so, now or already; NULL = nothing was. It takes the group's row first, like every answer.
+CREATE FUNCTION app.owner_group_stop_said(p_channel uuid,p_group_hash text,p_identity_hash text) RETURNS text
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
 DECLARE g app.owner_groups:=app.owner_group_of(p_channel,p_group_hash); r record; v_any boolean:=false;
 BEGIN
- IF g.id IS NULL THEN RETURN false; END IF;
+ IF g.id IS NULL THEN RETURN NULL; END IF;
  FOR r IN SELECT o.id,i.user_id FROM app.b033_line_identities i CROSS JOIN LATERAL app.owner_group_owner_of(g.org_id,p_channel,i.id) AS o(id) WHERE i.line_channel_id=p_channel AND i.provider_user_hash=p_identity_hash LOOP
   PERFORM app.owner_group_stop(g.id,r.id,true,r.user_id,'line'); v_any:=true;
  END LOOP;
- RETURN v_any;
+ RETURN CASE WHEN v_any THEN 'stopped' END;
 END $$;
 
 -- The signed-in owner's page: the groups of the company they are working in where the helper knows them, with their homes that are shown there, or where they stopped it. Also while the helper is silent there, so that
@@ -303,7 +309,7 @@ BEGIN
   FROM app.owner_groups g WHERE g.org_id=p_org AND g.ended_at IS NULL),'[]'::jsonb);
 END $$;
 
-REVOKE ALL ON FUNCTION app.owner_group_owner_of(uuid,uuid,uuid), app.owner_group_ended_by(uuid,text,uuid,uuid), app.owner_group_outsider(uuid), app.owner_group_linked(uuid), app.owner_group_homes(uuid), app.owner_group_is_staff(uuid,text), app.owner_group_others(uuid), app.owner_group_note(uuid,text,boolean,timestamptz),
+REVOKE ALL ON FUNCTION app.owner_group_owner_of(uuid,uuid,uuid), app.owner_group_ended_by(uuid,text,uuid,uuid), app.owner_group_outsider(uuid), app.owner_group_linked(uuid), app.owner_group_homes(uuid), app.owner_group_is_staff(uuid,text), app.owner_group_others(uuid), app.owner_group_can_stop(uuid,text), app.owner_group_note(uuid,text,boolean,timestamptz),
  app.owner_group_to_ask(uuid,text,text), app.owner_group_asked(uuid,uuid[],uuid[],timestamptz), app.owner_group_moved(uuid,text,text[],boolean,timestamptz), app.owner_group_stop(uuid,uuid,boolean,uuid,text), app.owner_group_stop_said(uuid,text,text),
  app.owner_group_own(), app.owner_group_own_save(uuid,boolean) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.owner_group_to_ask(uuid,text,text), app.owner_group_asked(uuid,uuid[],uuid[],timestamptz), app.owner_group_moved(uuid,text,text[],boolean,timestamptz), app.owner_group_stop_said(uuid,text,text) TO service_role;

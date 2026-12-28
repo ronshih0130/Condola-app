@@ -48,7 +48,7 @@ BEGIN
 END $$;
 DROP FUNCTION app.owner_group_own_save(uuid,boolean),
  app.owner_group_own(),
- app.owner_group_stop_said(uuid,text,text),
+ app.owner_group_stop_said(uuid,text,text), app.owner_group_can_stop(uuid,text),
  app.owner_group_stop(uuid,uuid,boolean,uuid,text),
  app.owner_group_moved(uuid,text,text[],boolean,timestamptz),
  app.owner_group_asked(uuid,uuid[],uuid[],timestamptz),
