@@ -14,7 +14,8 @@ import { can } from "./perms";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
 import type { Session } from "./types";
-import type { Mgt178Values } from "../components/v3/m/properties/room-page-rules";
+import { electricityWay, type Mgt178Values } from "../components/v3/m/properties/room-page-rules";
+import { listUtilityBoard } from "./utility-posting";
 
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
 let db: Client;
@@ -64,6 +65,30 @@ test("MGT178_SAVE: writes only the dialog fields; empty optional values clear; �
   const cleared = await roomRow(room);
   assert.deepEqual([cleared.area_value, cleared.base_rent_minor, cleared.electricity_method, cleared.notes], [null, null, null, null], "MGT178_CLEAR");
   assert.deepEqual([cleared.taipower_kwh, cleared.taipower_amount_minor], ["123.50", "456700"], "MGT178_AC5_IMPORT_KEPT");
+});
+
+test("MGT178_ELECTRICITY: a room in the rent is not billed for electricity; saving something else keeps its way, price and reason", async () => {
+  const { unit, room, whole } = await fixture();
+  const other = await id(`INSERT INTO rooms(org_id,unit_id,label,electricity_method,electricity_included) VALUES($1,$2,'B',NULL,true) RETURNING id::text`, [ORG_ID, unit]);
+  const month = { start: "2026-11-01", end: "2026-11-30" };
+  const billed = async () => (await listUtilityBoard(sessions.admin, month.start, month.end, 1, undefined, 1, undefined, unit)).spaces.filter(space => space.unit_id === unit).map(space => space.space_label);
+  const stored = async () => (await db.query(`SELECT electricity_method AS way, rate_per_kwh::float AS rate, rate_cap_reason AS reason FROM rooms WHERE id=$1`, [room])).rows[0];
+  const save = (electricity: string, over: Partial<Mgt178Values> = {}) => saveMgt178Space(sessions.admin, "room", room, values({ electricity, rate: "6.5", rateReason: "公用電梯", ...over }));
+  for (const way of ["submeter", "by_reading"]) {
+    assert.deepEqual(await save(way), { state: "saved" });
+    assert.deepEqual([await stored(), await billed()], [{ way, rate: 6.5, reason: "公用電梯" }, ["A"]], way);
+  }
+  await save("shared");
+  const space = (await readMgt178Space(sessions.admin, "room", room))!;
+  assert.deepEqual([electricityWay(space), await billed()], ["included", []]);
+  await save("shared", { notes: "只改備註" });
+  assert.deepEqual(await stored(), { way: "shared", rate: 6.5, reason: "公用電梯" });
+  // Imported as in the rent: it says so, until its home is billed by meter.
+  const imported = async () => { const { electricityIncluded, unitElectricity, ...own } = (await readMgt178Space(sessions.admin, "room", other))!; return [electricityIncluded, unitElectricity, electricityWay({ ...own, electricityIncluded, unitElectricity })]; };
+  assert.deepEqual(await imported(), [true, null, "included"]);
+  await db.query("UPDATE units SET electricity_method='submeter' WHERE id=$1", [unit]);
+  assert.deepEqual([await imported(), await billed()], [[true, "submeter", "unset"], ["B"]]);
+  assert.equal((await readMgt178Space(sessions.admin, "whole_unit", whole))!.unitElectricity, undefined);
 });
 
 test("MGT178_OWNER: a save never changes the property's owner, even an archived primary owner or none at all", async () => {

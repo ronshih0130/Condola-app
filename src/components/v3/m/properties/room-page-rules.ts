@@ -63,6 +63,24 @@ export function showsListPrice(leaseStatus: string | null) {
 export const MGT178_ROOM_TYPES = ["suite", "shared_bath", "studio", "other"] as const;
 export const MGT178_ELECTRICITY = ["submeter", "by_reading", "shared", "tenant_direct"] as const;
 
+/** How a room's electricity is charged, as the page says it. submeter and by_reading are billed the same, so they are one choice, 「各房獨立電表」
+ * (a home let as a whole: 「依電表度數」); shared is 「屋主負擔（含在租金）」 of 編輯物件. A stored value is offered as it is stored, so saving something else
+ * never rewrites it. An imported room without a way of its own, marked as in the rent, says so unless its home's way is billed. */
+export type Mgt178Way = "unset" | "meter" | "included" | "direct" | "even";
+const METERED = ["submeter", "by_reading"], WAYS: Record<string, Mgt178Way> = { submeter: "meter", by_reading: "meter", shared: "included", tenant_direct: "direct", even: "even" };
+export function electricityWay({ electricity, electricityIncluded, unitElectricity }: { electricity: string | null; electricityIncluded?: boolean | null; unitElectricity?: string | null }): Mgt178Way | null {
+  if (electricity) return WAYS[electricity] ?? null;
+  return electricityIncluded && ![...METERED, "even"].includes(unitElectricity ?? "") ? "included" : "unset";
+}
+export function electricityChoices(kind: Mgt178Kind, space: Parameters<typeof electricityWay>[0]) {
+  const stored = space.electricity ?? "", way = electricityWay(space);
+  return [{ value: "", way: stored ? "unset" as const : way }, { value: METERED.includes(stored) ? stored : kind === "room" ? "submeter" : "by_reading", way: "meter" as const },
+    ...(!stored && way === "included" ? [] : [{ value: "shared", way: "included" as const }]), { value: "tenant_direct", way: "direct" as const },
+    ...(stored && !(MGT178_ELECTRICITY as readonly string[]).includes(stored) ? [{ value: stored, way }] : [])];
+}
+/** The price counts only for a meter: the room's own way or, without one, its home's. */
+export const chargedByMeter = (electricity: string, unitElectricity?: string | null) => METERED.includes(electricity || (unitElectricity ?? ""));
+
 export type Mgt178Values = {
   label: string; roomType: string; area: string; rent: string; electricity: string; notes: string;
   rate: string; rateReason: string;

@@ -109,7 +109,7 @@ export function RoomV4({ model, locale, query = {}, archiveEntry, auditHistory, 
         {model.next ? <NextTenantCard v4 filled={!(act && "solid" in act && act.solid)} next={model.next} targetId={space.id} place={mgt172RoomPlace(space.propertyName, space.unitLabel, space.label)} locale={locale} /> : null}
       </div>
       <Mgt178RoomFacts v4 locale={locale} kind={space.kind} id={space.id} facts={facts} values={values} showRent={showRent}
-        editable={editable} roomTypes={roomTypes} electricity={electricity} openOn={query.edit === "roomType" ? "roomType" : undefined} />
+        editable={editable} roomTypes={roomTypes} electricity={electricity} unitElectricity={space.unitElectricity} openOn={query.edit === "roomType" ? "roomType" : undefined} />
     </div>
     {canAudit && auditHistory ? <details className="b4-fold" id="room-history" open={query.audit ? true : undefined}><summary>{history}</summary><div className="b4-keep">{auditHistory}</div></details> : null}
   </Frame>;
