@@ -55,18 +55,18 @@ type Answering = {
   direct?: { responder: HelperResponder; transport: Pick<LineTransport, "reply"> };
 };
 /** Workers gives the work after a response about 30 seconds. Reading by all events of one delivery together stops at half of that. */
-const DELIVERY_READ_MS = 15_000;
-/** Answers the events of one delivery, each at most once. Unsends go before everything else. */
+const DELIVERY_READ_MS = 15_000, DELIVERY_END_MS = 25_000;
+/** Answers the events of one delivery, each at most once. Unsends, and that somebody left a group, go before everything else. */
 export async function answerEvents(recorded: readonly Recorded[], channel: HelperChannel, options: Answering): Promise<void> {
-  const readBy = performance.now() + DELIVERY_READ_MS;
+  const start = performance.now(), readBy = start + DELIVERY_READ_MS, later: ((readBy: number) => Promise<void>)[] = [];
   const answer = async ({ e, fresh }: Recorded): Promise<void> => {
-    let messages: readonly LineReplyMessage[] = [], still: (() => Promise<boolean>) | undefined, accepted: (() => Promise<void>) | undefined;
+    let messages: readonly LineReplyMessage[] = [], still: (() => Promise<boolean>) | undefined, accepted: (() => Promise<void>) | undefined, after: ((readBy: number) => Promise<void>) | undefined;
     const group = shared(e), deps = !group && options.direct ? options.direct : options;
     if (group) {
       // An event LINE sends twice is never answered twice.
       try {
         const said = await options.helper?.answer(e, channel, fresh, readBy);
-        if (said) ({ messages, still, accepted } = said);
+        if (said) ({ messages, still, accepted, after } = said);
       } catch { console.warn("helper_group", "event_failed"); } // Coded only.
     } else if (options.direct) {
       try { ({ messages } = await options.direct.responder.answer(e, channel, fresh, readBy)); }
@@ -80,14 +80,17 @@ export async function answerEvents(recorded: readonly Recorded[], channel: Helpe
     try {
       if (still && await still() !== true) return;
       const sent = await deps.transport.reply(e.replyToken, messages, channel.channelId);
-      if (sent.status === "accepted") await accepted?.();
+      if (sent.status !== "accepted") return;
+      if (after) later.push(after);
+      await accepted?.();
     } catch { /* No retry or push. */ }
   };
-  // LINE reports an unsend once, so it does not wait behind slow answers. The helper remembers it, whichever is handled first.
-  const unsent = ({ e }: Recorded) => shared(e) && e.type === "unsend";
-  await Promise.all(recorded.filter(unsent).map(answer));
+  // LINE reports these once, so they don't wait behind slow answers. Both are kept with LINE's time, whichever is handled first.
+  const first = ({ e }: Recorded) => shared(e) && (e.type === "unsend" || e.type === "memberLeft");
+  await Promise.all(recorded.filter(first).map(answer));
   // Groups before one-to-one: both read against the same end, and a slow answer to one person must not cost a group its own.
-  for (const group of [true, false]) for (const one of recorded) if (!unsent(one) && shared(one.e) === group) await answer(one);
+  for (const group of [true, false]) for (const one of recorded) if (!first(one) && shared(one.e) === group) await answer(one);
+  for (const run of later) try { await run(start + DELIVERY_END_MS); } catch { console.warn("helper_group", "after_failed"); }
 }
 /** Server-owned channel/org URL configuration; never trust the body's destination to select a secret. */
 export function createWebhookPost(deps: Answering & { resolveSecret: SecretResolver; env?: LineEnv; leave?: GroupLeave }) {

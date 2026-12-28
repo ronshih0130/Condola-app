@@ -71,7 +71,7 @@ const says = (line: string, text: string, where: string, over: Raw = {}): Raw =>
 /** What the account says back, as text. */
 async function send(...events: Raw[]): Promise<string[]> {
   const transport = createCapturedLineTransport({ mode: "accepted" }), log = (code: string) => { logs.push(code); };
-  const owners = createOwnerGroup({ log, members: async () => true, read: async () => null, look: async () => name, startLink: token => { tokens.push(token); return `https://staging.condola.app/line-group/${token}`; }, keep: async (run, code) => { try { return await run(); } catch (error) { log(`${code}: ${(error as Error).message}`); return null; } } });
+  const owners = createOwnerGroup({ log, members: async () => {}, read: async () => null, look: async () => name, startLink: token => { tokens.push(token); return `https://staging.condola.app/line-group/${token}`; }, keep: async (run, code) => { try { return await run(); } catch (error) { log(`${code}: ${(error as Error).message}`); return null; } } });
   const post = createWebhookPost({ env, transport, helper: createHelperResponder({ env, log, owners, forgetWaitsMs: [0] }), resolveSecret: resolveWith() as never }), raw = JSON.stringify({ destination, events });
   const response = await post(new Request(`http://localhost/api/line/webhook?org=${ORG_ID}&channel=${channel}`, { method: "POST", headers: { "x-line-signature": createHmac("sha256", secret).update(raw).digest("base64") }, body: raw }));
   assert.equal(response.status, 200); return transport.calls.map(call => JSON.stringify(call));

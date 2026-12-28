@@ -19,7 +19,8 @@ export const FORGET_WAITS_MS = [0, 500, 2000, 5000];
 export type HelperChannel = { channelId: string; providerId: string; identityPepper: string; destination: string };
 /** What to reply with. `still` is asked right before it is sent: anything but true sends nothing. `accepted` runs only after LINE took that reply. */
 /** unread = we couldn't ask whose group this is, so nobody looks at the words. */
-export type HelperAnswer = { unread?: true; messages: readonly LineReplyMessage[]; still?: () => Promise<boolean>; accepted?: () => Promise<void> };
+export type HelperAnswer = { unread?: true; messages: readonly LineReplyMessage[]; still?: () => Promise<boolean>; accepted?: () => Promise<void>;
+  /** What may wait until every event of the delivery is answered, and only if LINE took this reply. */ after?: (readBy: number) => Promise<void> };
 /** It has no way to send anything: the webhook owns the one reply. */
 export type HelperResponder = {
   /** `readBy` = until when words may still be read, shared by all events of one delivery. */
@@ -60,7 +61,7 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
 
   const owners = deps.owners ?? createOwnerGroup({ log, keep: keepTrying, read: createOwnerReader({ env: deps.env, log: deps.log }), startLink: token => startLink(token, deps.env) });
 
-  async function answer(event: HelperEvent, open: boolean, channel: HelperChannel, fresh: boolean, readBy: number | undefined, onAccepted: Where["onAccepted"], onStill: (still: () => Promise<boolean>) => void): Promise<readonly LineReplyMessage[]> {
+  async function answer(event: HelperEvent, open: boolean, channel: HelperChannel, fresh: boolean, readBy: number | undefined, onAccepted: Where["onAccepted"], onStill: (still: () => Promise<boolean>) => void, onAfter: (after: HelperAnswer["after"]) => void): Promise<readonly LineReplyMessage[]> {
     const group = groupHash(channel.providerId, event.groupId, channel.identityPepper);
     const person = event.userId ? providerUserHash(channel.providerId, event.userId, channel.identityPepper) : null;
     const at: Where = { channelId: channel.channelId, pepper: channel.identityPepper, group, person, readBy, onAccepted };
@@ -69,7 +70,7 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
     // LINE tells it once: the draft from the old words goes, and an outsider pauses the group. Neither needs the words.
     if (owned?.unread && event.kind === "edit") await forget(event.messageId, true, at);
     if (owned?.unread && event.kind === "message" && person) await seen(channel, group, person, event.at);
-    if (owned) { if (owned.accepted) onAccepted(owned.accepted); if (owned.still) onStill(owned.still); return owned.messages; }
+    if (owned) { if (owned.accepted) onAccepted(owned.accepted); if (owned.still) onStill(owned.still); onAfter(owned.after); return owned.messages; }
     if (!open && (event.kind === "joined" || event.kind === "parted")) return [];
     if (event.kind === "leave") { await store.left(channel.channelId, group, event.at); return []; }
     // LINE gives no reply to an unsend. Our copy goes even when LINE repeats the event.
@@ -106,9 +107,9 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
     async answer(raw, channel, fresh, readBy) {
       const known = read(raw, channel);
       if (!known) return { messages: [] };
-      let accepted: (() => Promise<void>) | undefined, still: (() => Promise<boolean>) | undefined;
-      const messages = (await answer(known.event, known.open, channel, fresh, readBy, run => { accepted = run; }, run => { still = run; })).slice(0, HELPER_REPLY_MAX);
-      return known.open ? { messages, ...(still ? { still } : {}), ...(accepted ? { accepted } : {}) } : { messages: [] };
+      let accepted: (() => Promise<void>) | undefined, still: (() => Promise<boolean>) | undefined, after: HelperAnswer["after"];
+      const messages = (await answer(known.event, known.open, channel, fresh, readBy, run => { accepted = run; }, run => { still = run; }, run => { after = run; })).slice(0, HELPER_REPLY_MAX);
+      return known.open ? { messages, ...(still ? { still } : {}), ...(accepted ? { accepted } : {}), ...(after ? { after } : {}) } : { messages: [] };
     },
   };
 }

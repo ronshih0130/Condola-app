@@ -2,8 +2,8 @@ import { guardEffectiveSession } from "./b017-custom-role-governance";
 import { tx } from "./db";
 import type { Session } from "./types";
 
-/** One LINE group where the helper knows this owner, or where they stopped it. `homes` = their own homes in this company today. */
-export type OwnerGroupOwn = { id: string; name: string; stopped: boolean; homes: string[] };
+/** One LINE group where the helper knows this owner, or where they stopped it. `homes` = their own homes that are shown there. `name` null = we don't know them to be in it, so its name isn't told. */
+export type OwnerGroupOwn = { id: string; name: string | null; stopped: boolean; homes: string[] };
 
 /** PLT-60, 屋主 › 通知. Empty = no such group. A failed read throws; the page catches it, so that the rest of it still stands. */
 export async function ownerGroupOwn(session: Session): Promise<OwnerGroupOwn[]> {

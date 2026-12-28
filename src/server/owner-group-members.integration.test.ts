@@ -72,7 +72,7 @@ async function toAsk(g: Group, version = NOTICE) {
 }
 /** Only the people of this test: other tests leave owners behind, and LINE would be asked about them too. */
 const about = async (g: Group, ...people: Link[]) => Object.fromEntries((await toAsk(g)).filter(row => people.some(p => p.identity === row.id)).map(row => [people.findIndex(p => p.identity === row.id), row.needed]));
-type Own = { id: string; name: string; stopped: boolean; homes: string[] };
+type Own = { id: string; name: string | null; stopped: boolean; homes: string[] };
 const own = (who: Who) => as<Own[]>(who, "SELECT app.owner_group_own() v"), save = (who: Who, g: Group, stop: boolean | null) => as<boolean>(who, "SELECT app.owner_group_own_save($1,$2) v", [g.id, stop]);
 
 test.before(async () => {
@@ -113,13 +113,32 @@ test("PLT-60 members: a tenant or a vendor in the group holds the homes back; st
   const tenant = await tenantOf(a.home), elsewhere = await tenantOf(await home()); assert.deepEqual(await about(g, tenant, elsewhere), { 0: true }, "LINE is asked about the tenants of the homes that are shown"); await asked(g, [], [tenant.identity]); assert.equal(await others(g), false, "not in it");
   await moved(g, [tenant.line], false, new Date(Date.now() + 1000)); assert.equal(await others(g), true); await q("UPDATE line_account_links SET status='unlinked',unlinked_at=now() WHERE contact_id=$1", [tenant.contact]); assert.equal(await others(g), true, "disconnecting doesn't take them out of the group"); await moved(g, [tenant.line], true, new Date(Date.now() + 2000)); assert.equal(await others(g), false, "left");
   await heard(g, elsewhere.line); assert.equal(await others(g), true, "the company's tenant of another home too"); await moved(g, [elsewhere.line], true, new Date(Date.now() + 1000));
+  await q("UPDATE leases SET status='ended' WHERE id=$1", [tenant.lease]); await moved(g, [tenant.line], false, new Date(Date.now() + 3000)); assert.equal(await others(g), false, "who disconnected and whose lease is over is nobody's tenant");
   await heard(g, b.line); assert.equal(await others(g), false, "another owner"); await tenantOf(b.home, b.contact); assert.equal(await others(g), false, "who lives in their own home"); await tenantOf(a.home, b.contact); assert.equal(await others(g), true, "and who rents the other one's");
+});
+test("PLT-60 members: a no from LINE takes a tenant out only when LINE has said yes before, and vendors are asked about", async () => {
+  const a = await owner(), g = await group(), tenant = await tenantOf(a.home); await heard(g, a.line); await heard(g, tenant.line, ago(3)); await asked(g, [], [tenant.identity], ago(1)); assert.equal(await others(g), true, "seen writing, so LINE may only not tell");
+  await asked(g, [tenant.identity], [], ago(0.5)); await asked(g, [], [tenant.identity]); assert.equal(await others(g), false, "LINE knew them, and now it doesn't");
+  const made = await syntheticOwner(db), vendor = await connect(made.contact, made.session.userId, "vendor"); await q("UPDATE contacts SET is_owner=false,is_vendor=true WHERE id=$1", [made.contact]); assert.deepEqual(await about(g, vendor), { 0: true }); await asked(g, [vendor.identity], []); assert.equal(await others(g), true);
+  await q("UPDATE line_account_links SET status='unlinked',unlinked_at=now() WHERE contact_id=$1", [made.contact]); assert.equal(await others(g), true, "until the company cancels it");
+  const b = await owner(), c = await owner(); await tenantOf(a.home, b.contact); assert.deepEqual(await about(g, b, c), { 0: true, 1: false }, "an owner who rents a home that is shown");
+  await moved(g, [c.line], false, ago(60 * 31)); assert.ok(!(await ids(g)).includes(c.home), "an event from before the account came belongs to an earlier start");
+});
+test("PLT-60 stop: it is the person's, also when the company enters them anew, and every owner of a shown home can press it, also while the helper is silent", async () => {
+  const a = await owner(), g = await group(); await heard(g, a.line); assert.equal(await said(g, a.line), true); await q("UPDATE line_account_links SET status='unlinked',unlinked_at=now() WHERE contact_id=$1", [a.contact]); await q("UPDATE contacts SET user_id=NULL WHERE id=$1", [a.contact]);
+  const later = await one("INSERT INTO contacts(org_id,display_name,is_owner,user_id) VALUES($1,'Synthetic second',true,$2) RETURNING id::text", [ORG_ID, a.user]), second = await home(); await owns(later, second); await q("INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,login_identity_id,identity_verified_at,persona,is_friend) VALUES($1,$2,$3,'linked',now(),$4,now(),'owner',true)", [ORG_ID, later, channel, a.identity]); assert.deepEqual(await ids(g), [], "entered a second time by the company");
+  assert.deepEqual((await own(a)).map(row => row.id), [g.id]); assert.equal(await save(a, g, false), true); assert.deepEqual(await ids(g), [second]);
+  const b = await owner(); await q("DELETE FROM app.b137_line_recipients WHERE identity_id=$1", [b.identity]); await q("UPDATE line_account_links SET status='unlinked',unlinked_at=now() WHERE contact_id=$1", [b.contact]); await owns(b.contact, second);
+  assert.deepEqual((await own(b)).map(row => [row.id, row.name, row.homes.length]), [[g.id, null, 1]], "not connected: their home, and not the group's name");
+  await q(`UPDATE organizations SET feature_flags=feature_flags||'{"owner_group":false}'::jsonb WHERE id=$1`, [ORG_ID]);
+  try { assert.equal(await save(b, g, true), true, "before it speaks again"); } finally { await q(`UPDATE organizations SET feature_flags=feature_flags||'{"owner_group":true}'::jsonb WHERE id=$1`, [ORG_ID]); }
+  assert.deepEqual(await ids(g), []);
 });
 test("PLT-60 stop: one sentence or one press, in every state, kept over a new start, and a shared home is out for all", async () => {
   const a = await owner(), b = await owner(), stranger = await owner(), shared = await home(), g = await group(); for (const person of [a, b]) { await owns(person.contact, shared); await heard(g, person.line); }
   assert.deepEqual(await ids(g), sorted(a.home, b.home, shared)); assert.equal(await said(g, hex()), false, "nobody known"); assert.equal(await said(g, a.line), true); assert.deepEqual(await ids(g), [b.home], "with the home they share"); assert.equal(await said(g, a.line), true, "said twice"); await heard(g, a.line); assert.deepEqual(await ids(g), [b.home], "writing doesn't bring them back");
   assert.deepEqual(await about(g, a), {}, "and LINE isn't asked about them"); assert.deepEqual(await q("SELECT event_type,actor_user_id::text who,new_row FROM audit_log WHERE table_name='owner_groups' AND row_id=$1", [g.id]), [{ event_type: "owner_group_owner_stopped", who: a.user, new_row: { contact: a.contact, by: "line" } }]);
-  assert.deepEqual((await own(a)).map(row => [row.id, row.name, row.stopped, row.homes.length]), [[g.id, "Synthetic group", true, 2]]); assert.deepEqual(await own(stranger), [], "an owner who isn't here learns nothing"); assert.equal(await save(stranger, g, true), false); assert.equal(await save(b, g, false), true, "somebody else's press"); assert.deepEqual(await ids(g), [b.home], "changes only their own");
+  assert.deepEqual((await own(a)).map(row => [row.id, row.name, row.stopped, row.homes.length]), [[g.id, "Synthetic group", true, 0]]); assert.deepEqual(await own(stranger), [], "an owner who isn't here learns nothing"); assert.equal(await save(stranger, g, true), false); assert.equal(await save(b, g, false), true, "somebody else's press"); assert.deepEqual(await ids(g), [b.home], "changes only their own");
   await as({ user: USERS.admin }, "SELECT app.owner_group_end($1,$2) v", [ORG_ID, g.id]); assert.equal(await one<number>("SELECT count(*)::int FROM app.owner_group_people WHERE group_id=$1", [g.id]), 0); assert.deepEqual(await own(a), []); const again = await group(g.hash);
   for (const person of [a, b]) await heard(again, person.line); assert.deepEqual(await ids(again), [b.home], "started again"); assert.equal(await save(a, again, false), true); assert.deepEqual(await ids(again), sorted(a.home, b.home, shared)); assert.equal(await save(a, again, true), true); assert.deepEqual(await ids(again), [b.home]);
   for (const who of [{ ...a, org: ORG2_ID }, { ...a, env: "sandbox" }, { user: USERS.admin }]) { assert.deepEqual(await own(who), []); assert.equal(await save(who, again, false), false); } assert.equal(await save(a, again, null), false); assert.deepEqual(await ids(again), [b.home]);
@@ -140,7 +159,7 @@ test("PLT-60 members: the company's page says whom the helper knows, and only th
   for (const call of ["owner_group_own()", `owner_group_own_save('${g.id}',true)`]) for (const who of ["anon", "service_role"] as const) await assert.rejects(as(who, `SELECT app.${call} v`), { code: "42501" }, call);
   for (const table of ["owner_group_people", "owner_group_stops"]) { assert.equal(await one<boolean>("SELECT relrowsecurity FROM pg_class WHERE oid=$1::regclass", [`app.${table}`]), true); for (const role of ["anon", "authenticated", "service_role"]) assert.equal(await one<boolean>("SELECT has_table_privilege($1,$2,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')", [role, `app.${table}`]), false, `${role} ${table}`); }
   // Asked of the catalog too: a refused call alone could have another reason.
-  assert.deepEqual(await q(`SELECT proname::text FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname ~ '^owner_group_(owner_of|linked|homes|is_staff|others|note|stop)$'
+  assert.deepEqual(await q(`SELECT proname::text FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname ~ '^owner_group_(owner_of|linked|homes|ended_by|outsider|is_staff|others|note|stop)$'
     AND (has_function_privilege('anon',oid,'EXECUTE') OR has_function_privilege('authenticated',oid,'EXECUTE') OR has_function_privilege('service_role',oid,'EXECUTE'))`), []);
 });
 test("PLT-60 members: the undo takes everything away, a group in use goes on, and the migration can come back", async () => {
@@ -148,6 +167,6 @@ test("PLT-60 members: the undo takes everything away, a group in use goes on, an
   const from = (file: string, name: string) => { const sql = readFileSync(`supabase/migrations/${file}.sql`, "utf8"), at = sql.indexOf("AS $$", sql.search(new RegExp(`FUNCTION app\\.${name}\\(`))) + 5; return sql.slice(at, sql.indexOf("$$;", at)); };
   await heard(g, a.line); await said(g, a.line); await db.query(readFileSync(`scripts/rollback/${NAME}.sql`, "utf8"));
   for (const [file, name] of [["20270101000020_staff_line", "owner_group_heard"], ["20261231235985_owner_groups", "owner_group_may_read"], ["20261231235985_owner_groups", "owner_group_finish"], ["20261231235985_owner_groups", "owner_group_list"]] as const) assert.equal(await one("SELECT prosrc FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname=$1", [name]), from(file, name), name);
-  assert.deepEqual([await one("SELECT to_regclass('app.owner_group_people')::text"), await one("SELECT to_regclass('app.owner_group_stops')::text"), (await bodies()).length], [null, null, now.length - 13]); assert.deepEqual(await heard(g, a.line), { do: "unread" }, "the group goes on as before");
+  assert.deepEqual([await one("SELECT to_regclass('app.owner_group_people')::text"), await one("SELECT to_regclass('app.owner_group_stops')::text"), (await bodies()).length], [null, null, now.length - 15]); assert.deepEqual(await heard(g, a.line), { do: "unread" }, "the group goes on as before");
   await db.query(readFileSync(`supabase/migrations/${NAME}.sql`, "utf8")); assert.deepEqual(await bodies(), now);
 });

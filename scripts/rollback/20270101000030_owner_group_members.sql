@@ -58,6 +58,8 @@ DROP FUNCTION app.owner_group_own_save(uuid,boolean),
  app.owner_group_is_staff(uuid,text),
  app.owner_group_homes(uuid),
  app.owner_group_linked(uuid),
+ app.owner_group_outsider(uuid),
+ app.owner_group_ended_by(uuid,text,uuid,uuid),
  app.owner_group_owner_of(uuid,uuid,uuid);
 ALTER TABLE app.owner_groups DROP COLUMN people_joined_at;
 DROP TABLE app.owner_group_stops, app.owner_group_people;

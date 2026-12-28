@@ -55,7 +55,7 @@ let logs: string[] = [], tokens: string[] = [], name: string | null = "範例屋
 async function send(...events: Raw[]) {
   const env = { LINE_PLATFORM_ENABLED: "true", CONDOLA_ENV: "staging", HELPER_GROUP_TEST_UNTIL: new Date(Date.now() + 7 * day).toISOString() };
   const transport = createCapturedLineTransport({ mode: "accepted" }), log = (code: string) => { logs.push(code); };
-  const owners = createOwnerGroup({ log, members: async () => true, read: async () => null, look: async () => name, startLink: token => { tokens.push(token); return `https://staging.condola.app/line-group/${token}`; }, keep: async (run, code) => { try { return await run(); } catch (error) { log(`${code}: ${(error as Error).message}`); return null; } } });
+  const owners = createOwnerGroup({ log, members: async () => {}, read: async () => null, look: async () => name, startLink: token => { tokens.push(token); return `https://staging.condola.app/line-group/${token}`; }, keep: async (run, code) => { try { return await run(); } catch (error) { log(`${code}: ${(error as Error).message}`); return null; } } });
   const post = createWebhookPost({ env, transport, helper: createHelperResponder({ env, log, owners, forgetWaitsMs: [0] }), resolveSecret: async () => ({ secret, identityPepper: pepper, destination }) });
   const raw = JSON.stringify({ destination, events });
   const response = await post(new Request(`http://localhost/api/line/webhook?org=${ORG_ID}&channel=${channel}`, { method: "POST", headers: { "x-line-signature": createHmac("sha256", secret).update(raw).digest("base64") }, body: raw }));

@@ -54,9 +54,9 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     const action: LineReplyAction = tap ? { type: "message", label: copy.startButton, text: copy.startButton } : { type: "uri", label: copy.startButton, uri };
     return { messages: [cardMessage([tap === false ? copy.start : copy.startTap], [action])] };
   }
-  /** Only once the group has been told does the helper ask LINE which owners are in it. */
+  /** Only once the group has been told does the helper ask LINE which owners are in it, and only after everything else of this delivery is done. */
   const notice = (round: number, { channelId, group, pepper }: At, groupId: string, ...first: LineReplyMessage[]): HelperAnswer =>
-    ({ messages: [...first, textMessage(copy.notice)], accepted: async () => { await deps.keep(() => store.told(channelId, group, round), "owner_group_told_not_saved"); await members({ channelId, group, groupId, pepper }); } });
+    ({ messages: [...first, textMessage(copy.notice)], accepted: async () => { await deps.keep(() => store.told(channelId, group, round), "owner_group_told_not_saved"); }, after: readBy => members({ channelId, group, groupId, pepper, readBy }) });
   /** An owner's end. It depends on no model, no limit of the day and no policy, and the answer says so when it couldn't be saved. */
   async function stopped({ channelId, group, person }: At, silent: boolean): Promise<HelperAnswer> {
     const done = person !== null && await deps.keep(() => store.stop(channelId, group, person), "owner_group_stop_not_saved");
@@ -120,8 +120,8 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
       return step.text === false ? unknown() : null;
     }
     if (event.kind !== "message") return act(step);
-    // An owner's message, with the call or without: nothing but this one sentence is compared, and the whole message has to be it.
-    if (step?.stop && event.text === OWNER_STOP) return stopped(at, step.do === "silent");
+    // An owner's message, with the call or without: nothing but this one sentence is compared, and the whole message has to be it. With somebody else's @ it is said to them.
+    if (step?.stop && !event.others && event.text === OWNER_STOP) return stopped(at, step.do === "silent");
     if (step?.do !== "read" && step?.do !== "unread") return act(step);
     // THE ONE PLACE for "only with @": no text of any other message goes further.
     if (!event.called) return SILENT;

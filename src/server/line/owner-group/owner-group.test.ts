@@ -40,7 +40,7 @@ function setup(over: Partial<OwnerGroupStore> = {}, name: string | null = "範�
   const helper = new Proxy({}, { get: (_, key: string) => async () => { tenants.push(key); return null; } }) as unknown as HelperStore;
   const log = (one: string) => logs.push(one);
   const keep = async <T>(run: () => Promise<T>, what: string) => { try { return await run(); } catch { log(what); return null; } };
-  const respond = createHelperResponder({ env: where, now: () => now, store: helper, log, owners: createOwnerGroup({ store, look: async (...at) => { calls.push(["look", ...at]); return name; }, log, keep, read, members: async at => { asks.push(at); return true; }, today: () => "2026-12-27", startLink: token => startLink(token, where) }) });
+  const respond = createHelperResponder({ env: where, now: () => now, store: helper, log, owners: createOwnerGroup({ store, look: async (...at) => { calls.push(["look", ...at]); return name; }, log, keep, read, members: async at => { asks.push(at); }, today: () => "2026-12-27", startLink: token => startLink(token, where) }) });
   return { calls, tenants, logs, asks, respond, answer: (raw: WebhookEvent, fresh = true) => respond.answer(raw, channel, fresh) };
 }
 const step = (one: OwnerGroupStep) => async () => one;
@@ -115,8 +115,8 @@ test("PLT-60 owners: the notice is said when it is due and counts only once LINE
   for (const [raw, over] of [[say("大家好"), { heard: step({ do: "tell", round: 3 }) }], [event("message", { message: { id: "m2", type: "image" } }), { heard: step({ do: "tell", round: 3 }) }], [joined, { moved: step({ do: "tell", round: 3 }) }]] as const) {
     const s = setup(over), answer = await s.answer(raw);
     assert.equal(answer.messages.length, 1); assert.ok(JSON.stringify(answer.messages).includes(JSON.stringify(ownerGroupCopy.notice).slice(1, -1)));
-    assert.ok(!s.calls.some(call => call[0] === "told")); await answer.accepted!(); assert.deepEqual(s.calls.at(-1)!.slice(0, 1).concat(s.calls.at(-1)!.slice(3)), ["told", 3]); assert.deepEqual(s.tenants, []);
-    assert.deepEqual(s.asks, [{ channelId: "channel", group: s.calls.at(-1)![2], groupId, pepper: "pepper" }], "only now LINE is asked who is here");
+    assert.ok(!s.calls.some(call => call[0] === "told")); await answer.accepted!(); assert.deepEqual(s.asks, []); await answer.after!(500); assert.deepEqual(s.calls.at(-1)!.slice(0, 1).concat(s.calls.at(-1)!.slice(3)), ["told", 3]); assert.deepEqual(s.tenants, []);
+    assert.deepEqual(s.asks, [{ channelId: "channel", group: s.calls.at(-1)![2], groupId, pepper: "pepper", readBy: 500 }], "only now LINE is asked who is here");
   }
   for (const what of [{ do: "silent" }, { do: "unread" }, { do: "read", groupId: "g" }] as const) {
     const s = setup({ heard: step(what) }); assert.deepEqual(await s.answer(say("月報好了嗎？")), { messages: [] });
@@ -191,6 +191,13 @@ function model(answer: unknown, wait = 0) {
       return Response.json({ id: "m", type: "message", role: "assistant", model: "claude-haiku-5-5", stop_sequence: null, stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify(answer) }], usage: { input_tokens: 900, output_tokens: 20 } }); }) as typeof fetch };
   return { sent, booked, deps };
 }
+test("PLT-60 owners: who left is noted before the slow answers, and LINE is asked who is here only after everything else", async () => {
+  const s = setup({ heard: async () => ({ do: "tell", round: 1 }), moved: step({ do: "silent" }) }), left = event("memberLeft", { left: { members: [{ userId: person }] } }), start = performance.now();
+  const reply = (status: "accepted" | "unknown") => ({ reply: async () => { s.calls.push(["reply"]); return { status } as never; } });
+  await answerEvents([{ e: say("大家好"), fresh: true }, { e: say("早安"), fresh: true }, { e: left, fresh: true }], channel, { helper: s.respond, transport: reply("accepted") });
+  assert.deepEqual(s.calls.map(call => call[0]), ["moved", "heard", "reply", "told", "heard", "reply", "told"]); assert.equal(s.asks.length, 2); const { readBy } = s.asks[0] as { readBy: number }; assert.ok(readBy > start + 20_000 && readBy < start + 28_000, "within the time a worker has");
+  s.asks.length = 0; await answerEvents([{ e: say("大家好"), fresh: true }], channel, { helper: s.respond, transport: reply("unknown") }); assert.deepEqual(s.asks, [], "not when LINE didn't take the notice");
+});
 test("PLT-60 the owners' reader: cleaned words and the day go out, and only a known question comes back", async () => {
   let places = 0; const input = (text: string, readBy?: number) => ({ text, today: "2026-12-26", readBy, mayRead: async () => { places++; return true; } });
   const m = model({ wish: "report", month: "2026-11" }), read = createOwnerReader(m.deps);
@@ -248,7 +255,7 @@ test("PLT-60 owners: one sentence from an owner ends the answers about their hom
   const off = setup({ heard: step({ do: "silent", stop: true }) }); assert.deepEqual(await off.answer(say(OWNER_STOP)), { messages: [] }); assert.deepEqual(off.calls.map(call => call[0]), ["heard", "stop"], "switched off, so it is kept without a word");
   for (const stop of [async () => false, async () => { throw new Error("no database"); }]) assert.ok((await said(setup({ heard: step({ do: "unread", stop: true }), stop }), say(OWNER_STOP))).includes(JSON.stringify(ownerGroupCopy.stopFailed).slice(1, -1)), "never a stop that isn't one");
   const wish: string[] = [], reader: OwnerReader = async input => { wish.push(input.text); return null; };
-  for (const [raw, over] of [[say(OWNER_STOP), {}], [say(`${OWNER_STOP}？`), { stop: true }], [say(`請${OWNER_STOP}`), { stop: true }]] as const) { const s = setup({ heard: step({ do: "read", groupId: "g", ...over }) }, undefined, reader); assert.deepEqual((await s.answer(raw)).messages, []); assert.ok(!s.calls.some(call => call[0] === "stop")); }
+  for (const [raw, over] of [[say(OWNER_STOP), {}], [say(`${OWNER_STOP}？`), { stop: true }], [say(`請${OWNER_STOP}`), { stop: true }], [mention(`@範例屋主甲 ${OWNER_STOP}`, { type: "user", userId: person, isSelf: false }), { stop: true }]] as const) { const s = setup({ heard: step({ do: "read", groupId: "g", ...over }) }, undefined, reader); assert.deepEqual((await s.answer(raw)).messages, []); assert.ok(!s.calls.some(call => call[0] === "stop")); }
   assert.deepEqual(wish, [], "somebody else's sentence, or another one, does nothing and is read by nobody"); assert.ok(ownerGroupCopy.notice.includes(`「${OWNER_STOP}」`) && ownerGroupCopy.stopFailed.includes(`「${OWNER_STOP}」`), "the notice names it");
 });
 test("PLT-60 owners: who joined and who left goes to the database as hashes", async () => {
@@ -262,23 +269,23 @@ const keys = { ...env, LINE_RECIPIENT_ENCRYPTION_KEY: Buffer.alloc(32, 7).toStri
 const known = async (n: number, needed = false, hash = providerUserHash("provider", userOf(n), "pepper")): Promise<OwnerGroupAsk> => ({ groupId: "g", identityId: `i${n}`, needed, hash, providerId: "provider", recipient: (await encryptRecipient(userOf(n), { providerId: "provider", providerUserHash: hash }, keys))! });
 test("PLT-60 members: LINE is asked about people we know, one by one, and only yes or no is kept", async () => {
   assert.ok((await known(1)).recipient, "the made-up key works");
-  const rounds = [[await known(1), await known(2), await known(3)], [await known(4, true), await known(3)], []], saved: unknown[][] = [], urls: string[] = [], logs: string[] = [];
+  const rounds = [[await known(1), await known(2), await known(3)], [await known(4, true), await known(3)], [await known(3)]], saved: unknown[][] = [], urls: string[] = [], logs: string[] = [];
   let bodies = 0; const status: Record<string, number> = { [userOf(1)]: 200, [userOf(2)]: 404, [userOf(3)]: 500, [userOf(4)]: 200 };
   const answer = (code: number) => new Response(new ReadableStream({ pull(c) { bodies++; c.enqueue(new TextEncoder().encode('{"displayName":"範例"}')); c.close(); } }, { highWaterMark: 0 }), { status: code });
   const members = createGroupMembers({ env: keys, log: code => logs.push(code), resolveAccessToken: async () => "local-token", store: { toAsk: async () => rounds.shift()!, asked: async (...args) => { saved.push(args); } },
     fetchImpl: (async (url: unknown, init: RequestInit) => { urls.push(`${init.method} ${url}`); return answer(status[String(url).split("/").at(-1)!]); }) as typeof fetch });
-  assert.equal(await members({ channelId: "channel", group: "h", groupId, pepper: "pepper" }), true);
+  await members({ channelId: "channel", group: "h", groupId, pepper: "pepper" }); assert.deepEqual(rounds, []);
   assert.deepEqual(urls.sort(), [1, 2, 3, 4].map(n => `GET https://api.line.me/v2/bot/group/${groupId}/member/${userOf(n)}`), "nobody twice"); assert.equal(bodies, 0, "the name and the picture aren't read");
   assert.deepEqual(saved.map(args => args.slice(0, 3)), [["g", ["i1"], ["i2"]], ["g", ["i4"], []]], "an error says nothing about anybody"); assert.ok(saved.every(args => args[3] instanceof Date)); assert.deepEqual(logs, []);
   assert.doesNotMatch(JSON.stringify(saved), new RegExp(`${groupId}|U0|範例`));
 });
-test("PLT-60 members: whenever LINE can't be asked, a home stays unmentioned", async () => {
+test("PLT-60 members: whenever LINE can't be asked, nothing is saved, and it never throws", async () => {
   const run = async (rows: OwnerGroupAsk[], over: Partial<Parameters<typeof createGroupMembers>[0]> = {}, at: object = {}) => { const logs: string[] = [], saved: unknown[] = []; let calls = 0;
-    const ok = await createGroupMembers({ env: keys, log: code => logs.push(code), resolveAccessToken: async () => "local-token", store: { toAsk: async () => rows, asked: async (...args) => { saved.push(args); } }, fetchImpl: (async () => { calls++; return new Response(null, { status: 429 }); }) as typeof fetch, ...over })({ channelId: "channel", group: "h", groupId, pepper: "pepper", ...at });
-    return [ok, calls, saved.length, logs]; };
-  const one = [await known(1, true)], owner = [await known(1)];
-  assert.deepEqual(await run([]), [true, 0, 0, []], "nobody to ask"); assert.deepEqual(await run(one), [false, 1, 0, []], "LINE has no answer now"); assert.deepEqual(await run(owner), [true, 1, 0, []], "an owner who may be here holds nothing back");
-  assert.deepEqual(await run(one, { fetchImpl: async () => { throw new Error("network"); } }), [false, 0, 0, []]); assert.deepEqual(await run(one, { resolveAccessToken: async () => null }), [false, 0, 0, ["owner_group_not_asked"]]);
-  assert.deepEqual(await run([await known(1, true, "a".repeat(64))]), [false, 0, 0, []], "a number that isn't this person's is never sent"); assert.deepEqual(await run(one, {}, { readBy: performance.now() }), [false, 0, 0, []], "no time left");
-  assert.deepEqual(await run(one, {}, { groupId: "../x" }), [false, 0, 0, []]); assert.deepEqual(await run(one, { store: { toAsk: async () => { throw new Error("no database"); }, asked: async () => {} } }), [false, 0, 0, ["owner_group_not_asked"]]);
+    await createGroupMembers({ env: keys, log: code => logs.push(code), resolveAccessToken: async () => "local-token", store: { toAsk: async () => rows, asked: async (...args) => { saved.push(args); } }, fetchImpl: (async () => { calls++; return new Response(null, { status: 429 }); }) as typeof fetch, ...over })({ channelId: "channel", group: "h", groupId, pepper: "pepper", ...at });
+    return [calls, saved.length, logs]; };
+  const one = [await known(1, true)];
+  assert.deepEqual(await run([]), [0, 0, []], "nobody to ask"); assert.deepEqual(await run(one), [1, 0, []], "LINE has no answer now, and nobody is asked about twice");
+  assert.deepEqual(await run(one, { fetchImpl: async () => { throw new Error("network"); } }), [0, 0, []]); assert.deepEqual(await run(one, { resolveAccessToken: async () => null }), [0, 0, ["owner_group_not_asked"]]);
+  assert.deepEqual(await run([await known(1, true, "a".repeat(64))]), [0, 0, []], "a number that isn't this person's is never sent"); assert.deepEqual(await run(one, {}, { readBy: performance.now() }), [0, 0, []], "no time left");
+  assert.deepEqual(await run(one, {}, { groupId: "../x" }), [0, 0, []]); assert.deepEqual(await run(one, { store: { toAsk: async () => { throw new Error("no database"); }, asked: async () => {} } }), [0, 0, ["owner_group_not_asked"]]);
 });
