@@ -57,6 +57,18 @@ async function tenantOf(property: string, contact?: string) {
   else { const made = await syntheticOwner(db); person = { contact: made.contact, user: made.session.userId }; await q("UPDATE contacts SET is_owner=false,is_tenant=true WHERE id=$1", [made.contact]); Object.assign(person, await connect(made.contact, person.user, "tenant")); }
   await q("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, lease, person.contact]); return { ...person, lease } as { contact: string; user: string; lease: string } & Link;
 }
+async function vendorAccount(contact: string, user: string) {
+  const invite = await one("INSERT INTO app.b026_vendor_account_invites(org_id,contact_id,user_id,token_hash,created_by,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '1 day') RETURNING id::text", [ORG_ID, contact, user, hex(), USERS.admin]);
+  await q("INSERT INTO app.b026_vendor_accounts(org_id,contact_id,user_id,invite_id) VALUES($1,$2,$3,$4)", [ORG_ID, contact, user, invite]);
+}
+/** A bill that was withdrawn: only with its record, in one transaction. */
+async function withdraw(invoice: string) {
+  await q("BEGIN"); try {
+    const request = randomUUID(); await q("INSERT INTO app.b124_stop_commands(org_id,actor_id,request_id,lease_id,bill_month,kind,reason_digest,invoice_ids,outcome) SELECT org_id,$2,$3,lease_id,date_trunc('month',period_start)::date,'void',$4,ARRAY[id],'stopped' FROM invoices WHERE id=$1", [invoice, USERS.admin, request, "a".repeat(64)]);
+    await q("INSERT INTO app.b124_invoice_stops(org_id,lease_id,invoice_id,bill_month,actor_id,request_id,kind,reason,amount_minor,currency,tx_id) SELECT org_id,lease_id,id,date_trunc('month',period_start)::date,$2,$3,'void','Synthetic',1200000,'TWD',txid_current() FROM invoices WHERE id=$1", [invoice, USERS.admin, request]);
+    await q("UPDATE invoices SET status='void',voided_at=clock_timestamp(),void_reason='b124:stopped' WHERE id=$1", [invoice]); await q("COMMIT");
+  } catch (problem) { await q("ROLLBACK"); throw problem; }
+}
 /** A group that is started and told an hour ago. */
 async function group(hash = hex()): Promise<Group> {
   return { hash, id: await one(`INSERT INTO app.owner_groups(org_id,line_channel_id,group_hash,token_hash,joined_at,shown_name,started_at,told_version,told_at)
@@ -141,7 +153,7 @@ test("PLT-60 a month that is over is told by the lease that was billed then", as
   const at = await home(), of = await unit(at, "302"), old = await lease(at, of, null, { status: "ended", start: "2000-01-01" }), now = await lease(at, of), then = await bill(old, month(-9), { due: -270 }), day = month(-9, "03"); await paid(old, then, 1200000, day); await bill(now);
   assert.deepEqual(await state(at, [month(-9)]), ["paid", day, null], "somebody else lives there now"); assert.equal((await state(at))[0], "open"); assert.equal((await state(at, [month(-8)]))[0], "none");
   await bill(now, month(-9)); assert.equal((await state(at, [month(-9)]))[0], "unclear", "two leases with a bill in it"); await bill(old, month(-6), { to: month(-5, "14") }); assert.equal((await state(at, [month(-5)]))[0], "unclear", "a bill from the month before runs into it");
-  const next = await home(), room302 = await unit(next, "302"), ahead = await lease(next, room302), coming = await bill(ahead, month(1), { due: 40 }); assert.equal((await state(next, [month(1)]))[0], "open"); await q("UPDATE invoices SET status='void' WHERE id=$1", [coming]); assert.equal((await state(next, [month(1)]))[0], "none");
+  const next = await home(), room302 = await unit(next, "302"), ahead = await lease(next, room302), coming = await bill(ahead, month(1), { due: 40 }); assert.equal((await state(next, [month(1)]))[0], "open"); await withdraw(coming); assert.equal((await state(next, [month(1)]))[0], "none");
 });
 test("PLT-60 rooms of one flat stand for themselves, archived ones are left out, and only the homes that were asked for", async () => {
   const at = await home(), other = await home(), flat = await unit(at, "3F", "by_room"), a = await room(flat, "A"), b = await room(flat, "B"), gone = await room(flat, "X"); await unit(other, "1F"); await q("UPDATE rooms SET archived_at=now() WHERE id=$1", [gone]);
@@ -195,7 +207,7 @@ test("PLT-60 through to the answer: with a vendor, a tenant or an owner who rent
   const a = await owner(), b = await owner(), of = await open302(a), theirs = await open302(b), g = await groupOf(a), line = group60(g), quiet = async (why: string, ...people: Link[]) => { for (const who of [a.line, hex(), null, ...people.map(one => one.line)]) for (const units of [null, [of], [theirs]]) nothing(await line.hear(who, units), why); };
   const open = async (why: string) => { assert.match((await line.hear(hex(), [of]))!, /302：.*尚未確認繳款/, why); nothing(await line.hear(a.line, [theirs]), "the home of an owner who isn't here"); }; await open("only the owner is here");
   // A connected vendor who has never written: silence until LINE has been asked, and as long as they are in it.
-  const made = await syntheticOwner(db), vendor = await connect(made.contact, made.session.userId, "vendor"); await q("UPDATE contacts SET is_owner=false,is_vendor=true WHERE id=$1", [made.contact]);
+  const made = await syntheticOwner(db); await q("UPDATE contacts SET is_owner=false,is_vendor=true WHERE id=$1", [made.contact]); await vendorAccount(made.contact, made.session.userId); const vendor = await connect(made.contact, made.session.userId, "vendor");
   try { await quiet("nobody has asked LINE about the vendor"); await asked(g, [vendor.identity], []); await quiet("the vendor is in it", vendor); await moved(g, [vendor.line], true, new Date(Date.now() + 2000)); await open("the vendor has left"); }
   finally { /* Every other group would have to ask LINE about them too. */ await q("UPDATE line_account_links SET status='unlinked',unlinked_at=now() WHERE contact_id=$1", [made.contact]); }
   // A tenant who wrote here, and whom LINE says it can't find.
@@ -234,7 +246,7 @@ test("PLT-60 several months: at most twelve, how many are confirmed, and what is
   const year = (await ask(-20, 5))!; assert.deepEqual([year.month, year.until, year.paid, year.n, year.blank], [ym(-11), ym(0), 3, 2, 7], "the last twelve that aren't to come"); assert.deepEqual(year.rooms!.map(row => row.state), ["open", "no_bill"]);
   assert.deepEqual(await ask(-4, -1, { question: "report" }), { kind: "button" }); assert.deepEqual(await ask(-9, -7), { kind: "none", month: ym(-9), until: ym(-7) }); assert.deepEqual(await ask(2, 4), { kind: "none", month: ym(2) }); assert.deepEqual(await ask(-1, -1), await facts(g, { month: month(-1) }), "one month is one month");
   const never = await unit(a.home, "309"), beside = (await ask(-4, -3, { units: [of, never] }))!; assert.deepEqual([beside.paid, beside.spaces, beside.name, beside.blank, beside.empty], [2, 1, "302", 0, ["309"]], "a room that was named and has nothing is said by its own name"); await q("UPDATE units SET archived_at=now() WHERE id=$1", [never]);
-  const next = await unit(a.home, "305"), others = await lease(a.home, next); for (const n of [-4, -3, -2, -1]) await bill(others, month(n), { due: n * 30 }); await q("UPDATE invoices SET status='void' WHERE id=$1", [open]); for (let n = -7; n < -4; n++) await bill(others, month(n), { due: n * 30 });
+  const next = await unit(a.home, "305"), others = await lease(a.home, next); for (const n of [-4, -3, -2, -1]) await bill(others, month(n), { due: n * 30 }); await withdraw(open); for (let n = -7; n < -4; n++) await bill(others, month(n), { due: n * 30 });
   const both = (await ask(-7, -1))!; assert.deepEqual([both.paid, both.n, both.spaces, both.rooms!.length, both.rooms![0].month], [3, 7, 2, 5, ym(-1)], "five by name, the newest first"); assert.deepEqual(await ask(-4, -1, { units: [of, next], one: true }), { kind: "which" }); assert.deepEqual(await ask(-4, -1, { units: [randomUUID()] }), { kind: "nowhere" });
   const first = (await reply(g, { month: month(-4), until: month(-1) }))!; assert.ok(first); assert.ok(await reply(g, { month: month(-4) }), "one month is another question"); assert.equal(await holds(g, first.id, { month: month(-4), until: month(-1) }), true);
 });

@@ -56,29 +56,35 @@ const NUMBER = new RegExp([
 const STAYS = ["date", "yearMonth", "months", "clock", "week"] as const;
 type Kind = typeof STAYS[number] | "year" | "born" | "amount" | "account" | "code" | "groups" | "han" | "spread";
 /** Was the year of a question hidden? 「2024上半年」, 「8月 2024」, 「二〇二五年八月」, 「民國113 8月」, 「113的8月」, 「113 1到3月」, 「2024Q1」, 「202411」, 「一百一十三的八月」, 「113以前」. Without it the words would name another year.
- * A sum or the end of an account isn't one, and three digits alone beside a month are one only where a rent can be about it: 「101 3月」 is a room we don't know. */
+ * A sum or the end of an account isn't one. Three digits are one where a rent can be about that year and a place of ours is named too, or a month stands beside them: 「101 3月」 is a room we don't know.
+ * When in doubt it is one: then nobody is answered, instead of about another month. */
 const ONE_MONTH = "(?:1[0-2]|0?[1-9]|十[一二]?|[一二三四五六七八九])";
 const YEARLY = "[\\s,./的那~-]*(?:[整全]?年|[上下]半年|第?[一二三四1-4]季|[Qq][1-4](?![0-9])|[到至]\\s*[0-9]{3,4}\\s*年|[到至](?:現在|今)|至今|[以之][前後]|以來|起(?!來))";
 const MONTHLY = `[\\s,./的那~-]*${ONE_MONTH}(?:\\s*(?:月\\s*)?[、,到至~和跟-]\\s*${ONE_MONTH})*\\s*月|[./-](?:1[0-2]|0?[1-9])(?![0-9])`;
 const NEXT_YEARLY = new RegExp(`^(?:${YEARLY})`), NEXT_MONTHLY = new RegExp(`^(?:${MONTHLY})`), ANY_YEAR = /^(?:(?:19|20)[0-9]{2}|9[0-9]|1[0-3][0-9])$/, RENT_YEAR = /^(?:20[1-3][0-9]|109|11[0-9]|12[0-8])$/;
-/** `value` = a number with its unit, 「一百一十三」 as well as 「一萬二」. `beside` = a place of ours is named too, so a number is rather no room. */
+/** `value` = a number with its unit, 「一百一十三」 as well as 「一萬二」; -1 = nobody can read it, like 「一百一三」. `beside` = a place of ours is named too, so a number is rather no room. */
 function hiddenYear(whole: string, digits: string | null, value: number | null, beside: boolean, before: string, after: string): boolean {
-  if (value !== null) return ANY_YEAR.test(String(value)) && !/[元塊$]/.test(whole) && (NEXT_YEARLY.test(after) || NEXT_MONTHLY.test(after));
+  if (value !== null) return (value < 0 || ANY_YEAR.test(String(value))) && !/[元塊$]/.test(whole) && (NEXT_YEARLY.test(after) || NEXT_MONTHLY.test(after));
+  // 「8/20-9/5」 are days and months, and none of them is left.
+  if (whole.includes("/")) return true;
   if (!digits) return /(?<![0-9])(?:(?:19|20)[0-9]{2}(?![0-9])|(?:9[0-9]|1[0-3][0-9]|2[0-9])[Qq][1-4]|[1-4][Qq](?:20)?2[0-9](?![0-9]))/.test(whole);
   if (/^(?:(?:19|20)[0-9]{2}|1[0-3][0-9])(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])?$/.test(digits)) return true;
   if (ANY_YEAR.test(digits) && (/民國\s*$/.test(before) || NEXT_YEARLY.test(after))) return true;
-  if (/(?:碼|帳號|[匯轉付繳]了?|[$])[是為:\s]*$/.test(before) || /^\s*[元塊]/.test(after)) return false;
+  if (/(?:碼|帳號|[匯轉付繳]了?|[$])[是為:\s]*$/.test(before) || /^\s*(?:元(?!月)|塊)/.test(after)) return false;
   // 「302 2408」. Alone it is rather a room on the 24th floor.
   if (beside && /^2[0-9](?:0[1-9]|1[0-2])$/.test(digits)) return true;
-  return RENT_YEAR.test(digits) && (digits.length === 4 || NEXT_MONTHLY.test(after) || /月\s*$/.test(before));
+  return RENT_YEAR.test(digits) && (digits.length === 4 || beside || NEXT_MONTHLY.test(after) || /月\s*$/.test(before));
 }
 /** 「24-08」, 「24/8」 and 「24Q1」: the first can't be a month. 「8月20-9月5日」 goes with them, because its second month would be hidden and only half of the question left. */
 const SHORT_YEAR = /(?<![0-9/.-])(?:2[0-9](?:\/(?:1[0-2]|0?[1-9])|-(?:1[0-2]|0[1-9]|[1-9](?=\s*月)))(?![0-9/.-])|2[0-9]\s*[Qq][1-4](?![0-9])|[1-4]\s*[Qq]\s*2[0-9](?![0-9]))/;
-/** A room's name that is rather the year beside another room: 「112 8月302繳了嗎」. Not in one row with the other room, and not when that one has a month of its own. */
+/** A room's name that is rather the year beside another room: 「112 8月302繳了嗎」, 「113整年302都繳了嗎」. No year when the two stand in one row, 「302和112 11月」, or each has its own month, 「112 11月跟114 12月」. */
 function roomYear(text: string, rooms: readonly { from: number; to: number; index: number }[]): boolean {
-  const timed = (at: number) => NEXT_YEARLY.test(text.slice(at)) || NEXT_MONTHLY.test(text.slice(at)), between = (from: number, to: number) => from <= to ? text.slice(from, to) : "?", row = /^\s*(?:和|跟|與|及|還有|、|,)\s*$/;
-  return rooms.some(one => RENT_YEAR.test(text.slice(one.from, one.to).trim()) && timed(one.to)
-    && rooms.some(other => other.index !== one.index && !row.test(between(other.to, one.from)) && !row.test(between(one.to, other.from)) && !timed(other.to)));
+  const timed = (at: number) => NEXT_YEARLY.test(text.slice(at)) || NEXT_MONTHLY.test(text.slice(at)), AND = "(?:和|跟|與|及|還有|、|,)\\s*$";
+  return rooms.some(one => RENT_YEAR.test(text.slice(one.from, one.to).trim()) && rooms.some(other => {
+    if (other.index === one.index) return false;
+    const [first, second] = one.from < other.from ? [one, other] : [other, one], between = text.slice(first.to, second.from);
+    return !new RegExp(`^\\s*${AND}`).test(between) && !(timed(first.to) && timed(second.to) && new RegExp(AND).test(between));
+  }));
 }
 /** What may never be left: five digits near each other, in any writing. */
 const LEFT = new RegExp(`(?:${ANY_DIGIT}[\\s\\p{P}\\p{S}]*){5,}`, "u");
@@ -197,7 +203,8 @@ export function clean(text: string, names?: readonly RegExp[], homes = 0): Clean
     return dash || of || day < 1 || day > 31 ? GONE : whole;
   });
   const numbers: Kept[] = [], tells: string[] = [];
-  let undated = yearly || SHORT_YEAR.test(marked);
+  // 「21-5」 alone may be a room we don't know. Beside one of ours it is May 2021.
+  let undated = yearly || SHORT_YEAR.test(marked) || named.length > 0 && /(?<![0-9/.-])2[0-9]-[1-9](?![0-9/.-])/.test(marked);
   words = words.replace(NUMBER, (whole, ...rest) => {
     const kind = rest.at(-1) as Partial<Record<Kind, string>>;
     if (STAYS.some(one => kind[one])) return whole;
@@ -209,7 +216,7 @@ export function clean(text: string, names?: readonly RegExp[], homes = 0): Clean
     const digits = plainly ? [...whole].map(sign => sign in DIGIT ? String(DIGIT[sign]) : /[0-9]/.test(sign) ? sign : "").join("") : null;
     numbers.push({ digits, value: kind.amount ? amountOf(whole) : (kind.code || kind.year) && digits ? Number(digits) : null });
     const at = rest.find(one => typeof one === "number") as number;
-    if (hiddenYear(whole, digits, kind.amount ? amountOf(whole) ?? 0 : null, named.length > 0, words.slice(0, at), words.slice(at + whole.length))) undated = true;
+    if (hiddenYear(whole, digits, kind.amount ? amountOf(whole) ?? -1 : null, named.length > 0, words.slice(0, at), words.slice(at + whole.length))) undated = true;
     tells.push(kind.amount ? "amount" : digits ? `${digits.length} digits` : "code");
     return `${OPEN}${"x".repeat(numbers.length)}${CLOSE}`;
   });

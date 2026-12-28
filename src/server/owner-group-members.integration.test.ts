@@ -54,6 +54,10 @@ async function tenantOf(property: string, contact?: string) {
   else { const made = await syntheticOwner(db); person = { contact: made.contact, user: made.session.userId }; await q("UPDATE contacts SET is_owner=false,is_tenant=true WHERE id=$1", [made.contact]); Object.assign(person, await connect(made.contact, person.user, "tenant")); }
   await q("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, lease, person.contact]); return { ...person, lease } as { contact: string; user: string; lease: string } & Link;
 }
+async function vendorAccount(contact: string, user: string) {
+  const invite = await one("INSERT INTO app.b026_vendor_account_invites(org_id,contact_id,user_id,token_hash,created_by,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '1 day') RETURNING id::text", [ORG_ID, contact, user, hex(), USERS.admin]);
+  await q("INSERT INTO app.b026_vendor_accounts(org_id,contact_id,user_id,invite_id) VALUES($1,$2,$3,$4)", [ORG_ID, contact, user, invite]);
+}
 /** A group that is started and told an hour ago. */
 async function group(hash = hex()): Promise<Group> {
   return { hash, id: await one(`INSERT INTO app.owner_groups(org_id,line_channel_id,group_hash,token_hash,joined_at,shown_name,started_at,told_version,told_at)
@@ -63,6 +67,8 @@ const heard = (g: Group, line: string | null, at = new Date(), policies = [POLIC
 const moved = (g: { hash: string }, people: string[], left: boolean, at = new Date()) => as<{ do: string; round?: number } | null>("service_role", "SELECT app.owner_group_moved($1,$2,$3,$4,$5) v", [channel, g.hash, people, left, at]);
 const asked = (g: Group, inside: string[], outside: string[], at = new Date()) => as("service_role", "SELECT app.owner_group_asked($1,$2::uuid[],$3::uuid[],$4) v", [g.id, inside, outside, at]);
 const said = (g: Group, line: string) => as<string | null>("service_role", "SELECT app.owner_group_stop_said($1,$2,$3) v", [channel, g.hash, line]);
+/** The notice stands in the group again. Whoever joins brings it back, and the message that brings it isn't noted. */
+const told = (g: Group) => q("UPDATE app.owner_groups SET told_version=$2,told_at=now()-interval '1 minute' WHERE id=$1", [g.id, NOTICE]);
 const homes = async (g: Group) => (await q<{ id: string; fresh: boolean }>("SELECT property_id::text id,fresh FROM app.owner_group_homes($1)", [g.id])).sort((a, b) => a.id.localeCompare(b.id));
 const ids = async (g: Group) => (await homes(g)).map(row => row.id), sorted = (...all: string[]) => all.sort((a, b) => a.localeCompare(b));
 const others = (g: Group) => one<boolean>("SELECT app.owner_group_others($1)", [g.id]);
@@ -112,14 +118,14 @@ test("PLT-60 members: a tenant or a vendor in the group holds the homes back; st
   const a = await owner(), b = await owner(), g = await group(); await heard(g, a.line); assert.equal(await others(g), false);
   const tenant = await tenantOf(a.home), elsewhere = await tenantOf(await home()); assert.deepEqual(await about(g, tenant, elsewhere), { 0: true }, "LINE is asked about the tenants of the homes that are shown"); await asked(g, [], [tenant.identity]); assert.equal(await others(g), false, "not in it");
   await moved(g, [tenant.line], false, new Date(Date.now() + 1000)); assert.equal(await others(g), true); await q("UPDATE line_account_links SET status='unlinked',unlinked_at=now() WHERE contact_id=$1", [tenant.contact]); assert.equal(await others(g), true, "disconnecting doesn't take them out of the group"); await moved(g, [tenant.line], true, new Date(Date.now() + 2000)); assert.equal(await others(g), false, "left");
-  await heard(g, elsewhere.line); assert.equal(await others(g), true, "the company's tenant of another home too"); await moved(g, [elsewhere.line], true, new Date(Date.now() + 1000));
+  await told(g); await heard(g, elsewhere.line); assert.equal(await others(g), true, "the company's tenant of another home too"); await moved(g, [elsewhere.line], true, new Date(Date.now() + 1000));
   await q("UPDATE leases SET status='ended' WHERE id=$1", [tenant.lease]); await moved(g, [tenant.line], false, new Date(Date.now() + 3000)); assert.equal(await others(g), false, "who disconnected and whose lease is over is nobody's tenant");
-  await heard(g, b.line); assert.equal(await others(g), false, "another owner"); await tenantOf(b.home, b.contact); assert.equal(await others(g), false, "who lives in their own home"); await tenantOf(a.home, b.contact); assert.equal(await others(g), true, "and who rents the other one's");
+  await told(g); await heard(g, b.line); assert.equal(await others(g), false, "another owner"); await tenantOf(b.home, b.contact); assert.equal(await others(g), false, "who lives in their own home"); await tenantOf(a.home, b.contact); assert.equal(await others(g), true, "and who rents the other one's");
 });
 test("PLT-60 members: a no from LINE takes a tenant out only when LINE has said yes before, and vendors are asked about", async () => {
   const a = await owner(), g = await group(), tenant = await tenantOf(a.home); await heard(g, a.line); await heard(g, tenant.line, ago(3)); await asked(g, [], [tenant.identity], ago(1)); assert.equal(await others(g), true, "seen writing, so LINE may only not tell");
   await asked(g, [tenant.identity], [], ago(0.5)); await asked(g, [], [tenant.identity]); assert.equal(await others(g), false, "LINE knew them, and now it doesn't");
-  const made = await syntheticOwner(db), vendor = await connect(made.contact, made.session.userId, "vendor"); await q("UPDATE contacts SET is_owner=false,is_vendor=true WHERE id=$1", [made.contact]); assert.deepEqual(await about(g, vendor), { 0: true }); await asked(g, [vendor.identity], []); assert.equal(await others(g), true);
+  const made = await syntheticOwner(db); await q("UPDATE contacts SET is_owner=false,is_vendor=true WHERE id=$1", [made.contact]); await vendorAccount(made.contact, made.session.userId); const vendor = await connect(made.contact, made.session.userId, "vendor"); assert.deepEqual(await about(g, vendor), { 0: true }); await asked(g, [vendor.identity], []); assert.equal(await others(g), true);
   await q("UPDATE line_account_links SET status='unlinked',unlinked_at=now() WHERE contact_id=$1", [made.contact]); assert.equal(await others(g), true, "until the company cancels it");
   const b = await owner(), c = await owner(); await tenantOf(a.home, b.contact); assert.deepEqual(await about(g, b, c), { 0: true, 1: false }, "an owner who rents a home that is shown");
   await moved(g, [c.line], false, ago(60 * 31)); assert.ok(!(await ids(g)).includes(c.home), "an event from before the account came belongs to an earlier start");
@@ -153,7 +159,7 @@ test("PLT-60 stop: the owner's sentence is looked at in every state of a started
 test("PLT-60 members: the company's page says whom the helper knows, and only the server and the owner have their doors", async () => {
   const a = await owner(), g = await group(), tenant = await tenantOf(a.home), shown = async () => (await as<Record<string, unknown>[]>({ user: USERS.admin }, "SELECT app.owner_group_list($1) v", [ORG_ID])).find(row => row.id === g.id)!;
   assert.deepEqual([(await shown()).owners, (await shown()).others, (await shown()).joinedAt], [[], false, null]); await moved(g, [a.line], false); const name = await one("SELECT display_name FROM contacts WHERE id=$1", [a.contact]);
-  assert.deepEqual((await shown()).owners, [{ name, homes: 1 }]); assert.ok((await shown()).joinedAt); await moved(g, [tenant.line], false); assert.equal((await shown()).others, true); await said(g, a.line); assert.deepEqual((await shown()).owners, []);
+  assert.deepEqual((await shown()).owners, [{ id: a.contact, name, homes: 1 }]); assert.ok((await shown()).joinedAt); await moved(g, [tenant.line], false); assert.equal((await shown()).others, true); await said(g, a.line); assert.deepEqual((await shown()).owners, []);
   const calls = [`owner_group_to_ask('${channel}','${g.hash}','v')`, `owner_group_asked('${g.id}','{}','{}',now())`, `owner_group_moved('${channel}','${g.hash}','{}',true,now())`, `owner_group_stop_said('${channel}','${g.hash}','${a.line}')`];
   for (const call of calls) for (const who of [{ user: a.user }, "anon"] as const) await assert.rejects(as(who, `SELECT app.${call} v`), { code: "42501" }, call);
   for (const call of ["owner_group_own()", `owner_group_own_save('${g.id}',true)`]) for (const who of ["anon", "service_role"] as const) await assert.rejects(as(who, `SELECT app.${call} v`), { code: "42501" }, call);
