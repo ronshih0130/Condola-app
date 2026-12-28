@@ -11,14 +11,14 @@ import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mount
 const pictures = process.env.OWNER_GROUP_PICTURES, c = ownerGroupSetupCopy["zh-TW"];
 const source = `
   import React, { useState } from "react"; import { createRoot } from "react-dom/client"; import { OwnerGroupsV4 } from "./src/components/v4/owner-groups";
-  window.calls = []; window.answers = { start:"ok", stop:"ok", add:"ok", keep:"ok" };
-  window.one = over => ({ id:"g1", name:"範例大樓屋主群", startedAt:"2026-12-27T02:00:00Z", silent:null, owners:[{ id:"o9", name:"王範例", homes:2 }], hand:[], others:false, joinedAt:null, ...over });
+  window.calls = []; window.answers = { start:"ok", stop:"ok", add:"ok", keep:"ok", settle:"ok" };
+  window.one = over => ({ id:"g1", name:"範例大樓屋主群", startedAt:"2026-12-27T02:00:00Z", silent:null, owners:[{ id:"o9", name:"王範例", homes:2 }], hand:[], others:false, joinedAt:null, unclear:null, ...over });
   const run = async (what, input) => { window.calls.push([what, input]); if (window.slow) await new Promise(done => { window.answer = done; }); const said = window.answers[what]; if (said === "lost") throw new Error("lost"); return said; };
   function App() { const [view, set] = useState({ on:true, company:"範例管理公司", groups:[], token:null, locale:"zh-TW" }); window.show = more => set(old => ({ ...old, ...more })); window.go = address => { window.address = address; };
-    return <OwnerGroupsV4 key={view.token} locale={view.locale} org="org" token={view.token} linkLine={view.linkLine} page={{ on:view.on, company:view.company, groups:view.groups, owners:view.owners ?? [], ...("start" in view ? { start:view.start } : {}) }} startGroup={input => run("start", input)} stopGroup={input => run("stop", input)} addOwner={input => run("add", input)} keepOwner={input => run("keep", input)} />; }
+    return <OwnerGroupsV4 key={view.token} locale={view.locale} org="org" token={view.token} linkLine={view.linkLine} page={{ on:view.on, company:view.company, groups:view.groups, owners:view.owners ?? [], ...("start" in view ? { start:view.start } : {}) }} startGroup={input => run("start", input)} stopGroup={input => run("stop", input)} addOwner={input => run("add", input)} keepOwner={input => run("keep", input)} settleStop={input => run("settle", input)} />; }
   createRoot(document.getElementById("root")).render(<App />);
 `;
-type Fake = { calls: [string, Record<string, unknown>][]; answers: { start: string; stop: string; add: string; keep: string }; show: (more: object) => void; go: (address: string) => void; address: string; one: (over?: object) => object; slow?: boolean; answer: () => void; refreshed?: number };
+type Fake = { calls: [string, Record<string, unknown>][]; answers: { start: string; stop: string; add: string; keep: string; settle: string }; show: (more: object) => void; go: (address: string) => void; address: string; one: (over?: object) => object; slow?: boolean; answer: () => void; refreshed?: number };
 const run = <T,>(page: Page, what: (fake: Fake) => T) => page.evaluate(`(${what.toString()})(window)`) as Promise<T>;
 
 async function open(t: { after: (fn: () => Promise<void>) => void }) {
@@ -81,5 +81,8 @@ test("PLT-60 an owner added by hand: the homes stand there first, 「已告知�
   assert.equal(await page.getByRole("button", { name: new RegExp(`^${c.stillHere}`) }).count(), 1, "only where it is asked"); await button(page, `${c.stillHere} 黃範例`).click(); await button(page, `${c.resumeHand} 鄭範例`).click(); await button(page, `${c.remove} 林範例`).click();
   assert.deepEqual(await calls(), [["keep", { org: "org", group: "g1", owner: "o3", keep: true, seen: "seen o3" }], ["keep", { org: "org", group: "g1", owner: "o6", keep: true, seen: "seen o6" }], ["keep", { org: "org", group: "g1", owner: "o2", keep: false, seen: "seen o2" }]]);
   await button(page, `${c.add} ${group}`).click(); assert.deepEqual(await pick.locator("option").allInnerTexts(), [c.choose, "陳範例", "王範例"], "who is added isn't offered again"); await button(page, c.cancel).click();
+  // Somebody asked for the end whom nobody can place: the time, and a press that goes with it.
+  await run(page, fake => fake.show({ groups: [fake.one({ unclear: { at: "2026-12-27T06:05:00Z", seen: "7" } })] })); await page.getByText(c.unclear.replace("{time}", "2026/12/27 14:05")).waitFor(); await picture("14-unclear"); await button(page, `${c.unclearDone} ${group}`).click(); assert.deepEqual(await calls(), [["settle", { org: "org", group: "g1", seen: "7" }]]);
+  await run(page, fake => { fake.answers.settle = "changed"; }); await button(page, `${c.unclearDone} ${group}`).click(); await page.getByRole("alert").getByText(c.changed).waitFor(); await calls(); await page.evaluate(`window.show({ groups: [window.one({ owners: [], hand: ${JSON.stringify([by("o2", "林範例")])} })] })`);
   await run(page, fake => fake.show({ on: false })); await button(page, `${c.add} ${group}`).waitFor({ state: "detached" }); assert.equal(await button(page, `${c.remove} 林範例`).count(), 1, "switched off: nothing new, and taking away still works"); assert.deepEqual(broken, []);
 });

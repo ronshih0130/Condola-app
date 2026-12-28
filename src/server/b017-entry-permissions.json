@@ -194,6 +194,7 @@
   "src/server/owner-group-setup-actions.ts#stopOwnerGroup": null,
   "src/server/owner-group-setup-actions.ts#addGroupOwner": null,
   "src/server/owner-group-setup-actions.ts#keepGroupOwner": null,
+  "src/server/owner-group-setup-actions.ts#settleGroupStop": null,
   "src/server/b062-owner-payment-actions.ts#ownerPendingPaymentsAction": null,
   "src/server/b062-owner-payment-actions.ts#ownerConfirmPaymentAction": null,
   "src/server/b062-owner-payment-actions.ts#ownerRejectPaymentAction": null,

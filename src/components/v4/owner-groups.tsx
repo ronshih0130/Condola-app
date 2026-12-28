@@ -8,11 +8,12 @@ import { brandV3NavigationCopy } from "@/i18n/lanes/brand-v3";
 import { ownerGroupSetupCopy, type OwnerGroupSetupCopy } from "@/i18n/lanes/owner-group-setup";
 import { staffLineCopy } from "@/i18n/lanes/staff-line";
 import type { OwnerByHand, OwnerGroup, OwnerGroupPage, OwnerToAdd } from "@/server/owner-group-setup";
-import type { addGroupOwner, keepGroupOwner, startOwnerGroup, stopOwnerGroup } from "@/server/owner-group-setup-actions";
+import type { addGroupOwner, keepGroupOwner, settleGroupStop, startOwnerGroup, stopOwnerGroup } from "@/server/owner-group-setup-actions";
 import { SheetV4 } from "./sheet";
 
 const HOME = "/m/owner-groups";
 export const dayOf = (time: string) => new Intl.DateTimeFormat("zh-Hant-TW", { year: "numeric", month: "numeric", day: "numeric", timeZone: "Asia/Taipei" }).format(new Date(time));
+const timeOf = (time: string) => `${dayOf(time)} ${new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Taipei" }).format(new Date(time))}`;
 
 const Back = () => <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6" /></svg>;
 type Problem = "failed" | "changed" | "ownerStopped" | "ownerKnown" | "unsure" | "unsureStop" | null;
@@ -21,10 +22,10 @@ const Trouble = ({ problem, c }: { problem: Problem; c: OwnerGroupSetupCopy }) =
 
 export type OwnerGroupsProps = { locale: Locale; org: string; /** null = this person or this company may not start anything: the same words as for a link that doesn't work. */ page: OwnerGroupPage | null; /** From the button in LINE. It goes back to the server with the press and nowhere else. */ token: string | null;
   /** This person could start a group with one tap, but hasn't linked LINE yet. */ linkLine?: boolean;
-  startGroup: typeof startOwnerGroup; stopGroup: typeof stopOwnerGroup; addOwner: typeof addGroupOwner; keepOwner: typeof keepGroupOwner };
+  startGroup: typeof startOwnerGroup; stopGroup: typeof stopOwnerGroup; addOwner: typeof addGroupOwner; keepOwner: typeof keepGroupOwner; settleStop: typeof settleGroupStop };
 
 /** Brand 4.0 設定 › 屋主群組 (PLT-60): the group behind a button in LINE, or the list of the groups in use. */
-export function OwnerGroupsV4({ locale, org, page, token, linkLine, startGroup, stopGroup, addOwner, keepOwner }: OwnerGroupsProps) {
+export function OwnerGroupsV4({ locale, org, page, token, linkLine, startGroup, stopGroup, addOwner, keepOwner, settleStop }: OwnerGroupsProps) {
   const c: OwnerGroupSetupCopy = ownerGroupSetupCopy[locale], router = useRouter();
   const [busy, setBusy] = useState(false), [problem, setProblem] = useState<Problem>(null), [stopping, setStopping] = useState<OwnerGroup | null>(null), [adding, setAdding] = useState<OwnerGroup | null>(null);
   const press = async (run: () => Promise<"ok" | "changed" | "failed" | "ownerStopped" | "ownerKnown">, saved: () => void, unclear: "unsure" | "unsureStop") => {
@@ -40,7 +41,8 @@ export function OwnerGroupsV4({ locale, org, page, token, linkLine, startGroup, 
   const trouble = <Trouble problem={problem} c={c} />, start = page?.start;
   return <div className="b4"><div className="b4-region"><section className="b4-set b4-set-groups" aria-busy={busy || undefined} data-testid="owner-groups-v4">
     {page && start === undefined ? <List {...{ c, locale, page, busy, linkLine }} stop={group => { setProblem(null); setStopping(group); }} add={group => { setProblem(null); setAdding(group); }} trouble={stopping || adding ? null : trouble}
-        keep={(group, owner, keep) => void press(() => keepOwner({ org, group: group.id, owner: owner.id, keep, seen: owner.seen }), () => router.refresh(), "unsureStop")} />
+        keep={(group, owner, keep) => void press(() => keepOwner({ org, group: group.id, owner: owner.id, keep, seen: owner.seen }), () => router.refresh(), "unsureStop")}
+        settle={(group, seen) => void press(() => settleStop({ org, group: group.id, seen }), () => router.refresh(), "unsureStop")} />
       : <Start {...{ c, page, busy, trouble }} press={() => void press(() => startGroup({ org, token: token ?? "" }), () => router.refresh(), "unsure")} />}
     {stopping ? <SheetV4 title={c.askStop} close={c.close} back={{ cancel: () => { if (!busy) setStopping(null); }, busy }}><p><b><bdi>{stopping.name}</bdi></b></p><p>{c.askStopWhy}</p>{trouble}
       <div className="b4-acts"><button type="button" className="b4-btn del wide" disabled={busy} aria-busy={busy || undefined} data-testid="owner-group-stop-yes"
@@ -67,11 +69,12 @@ function AddOwner({ c, group, owners, busy, trouble, close, add }: { c: OwnerGro
 const byHand = (c: OwnerGroupSetupCopy, owner: OwnerByHand) => (owner.off === "paused" ? c.handPaused : owner.off === "asked" ? c.handAsked : owner.off === "stopped" ? c.handStopped : owner.off === "gone" ? c.handGone : c.byHand).replace("{date}", owner.informedAt ? dayOf(owner.informedAt) : "").replace("{name}", () => owner.name);
 /** Without an entry the press only takes back the request: they aren't added again by it. Homes they share, or their own once LINE shows them in the group, are answered again at once. */
 const lift = (c: OwnerGroupSetupCopy, owner: OwnerByHand) => owner.off !== "asked" ? c.stillHere : owner.informedAt ? c.resumeHand : c.dropAsked;
-function List({ c, locale, page, busy, linkLine, stop, add, keep, trouble }: { add: (group: OwnerGroup) => void; keep: (group: OwnerGroup, owner: OwnerByHand, keep: boolean) => void; linkLine?: boolean; c: OwnerGroupSetupCopy; locale: Locale; page: OwnerGroupPage; busy: boolean; stop: (group: OwnerGroup) => void; trouble: ReactNode }) {
+function List({ c, locale, page, busy, linkLine, stop, add, keep, settle, trouble }: { settle: (group: OwnerGroup, seen: string) => void; add: (group: OwnerGroup) => void; keep: (group: OwnerGroup, owner: OwnerByHand, keep: boolean) => void; linkLine?: boolean; c: OwnerGroupSetupCopy; locale: Locale; page: OwnerGroupPage; busy: boolean; stop: (group: OwnerGroup) => void; trouble: ReactNode }) {
   return <><Link className="b4-back b4-phone" href="/m/more"><Back />{brandV3NavigationCopy(locale).more}</Link>
     <h1 className="b4-h1">{c.title}</h1>{trouble}<p>{c.about}</p>
     {page.groups.length ? <ul className="b4-list" data-testid="owner-groups">{page.groups.map(group => <li key={group.id}><div><b><bdi>{group.name}</bdi></b>
       <span className={`b4-st b4-line ${group.silent ? "warn" : "ok"}`}>{group.silent ? c.paused : c.inUse}</span>{group.silent ? <span className="b4-m b4-line">{group.silent === "channel" ? c.channel : c.off}</span> : null}
+      {group.unclear ? <span className="b4-m b4-line b4-by"><span>{c.unclear.replace("{time}", timeOf(group.unclear.at))}</span><span className="b4-by-acts"><button type="button" className="b4-lk" disabled={busy} aria-label={`${c.unclearDone} ${group.name}`} onClick={() => settle(group, group.unclear!.seen)}>{c.unclearDone}</button></span></span> : null}
       <span className="b4-m b4-line">{group.owners.length || group.hand.length ? !group.owners.length ? null : c.owners.replace("{owners}", () => group.owners.map(owner => c.owner.replace("{name}", () => owner.name).replace("{n}", String(owner.homes))).join(locale === "en" ? ", " : "、")) : c.noOwner}</span>
       {group.hand.map(owner => <span className="b4-m b4-line b4-by" key={owner.id}><span>{byHand(c, owner)}</span><span className="b4-by-acts">{owner.off === "paused" || owner.off === "asked" ? <><button type="button" className="b4-lk" disabled={busy} aria-label={`${lift(c, owner)} ${owner.name}`} onClick={() => keep(group, owner, true)}>{lift(c, owner)}</button></> : null}{owner.informedAt ? <button type="button" className="b4-lk" disabled={busy} aria-label={`${c.remove} ${owner.name}`} onClick={() => keep(group, owner, false)}>{c.remove}</button> : null}</span></span>)}
       {page.on && toAdd(page.owners, group).length ? <button type="button" className="b4-lk" disabled={busy} aria-label={`${c.add} ${group.name}`} onClick={() => add(group)}>{c.add}</button> : null}

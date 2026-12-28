@@ -2,7 +2,8 @@
 -- LINE says nothing about such an owner, so nobody sees them leave. When anybody leaves who isn't surely somebody else, every owner added by hand pauses until the manager
 -- says that they are still there. The same when somebody we can't name writes the sentence that ends the answers: it may be one of them, and that request outlives the entry. After each adding the group is told anew, and nothing is answered there before.
 -- An owner's own end is stronger: whoever stopped it can't be added. Off with platform_settings.owner_group.
--- One new table (RLS on, no policy, no direct grants), new functions, and new bodies for app.owner_group_linked, app.owner_group_own, app.owner_group_own_save, app.owner_group_moved, app.owner_group_can_stop, app.owner_group_stop_said, app.owner_group_finish and app.owner_group_list.
+-- When the sentence can't belong to any owner we know, nothing ends: the group is told so, at most once in ten minutes, and the manager's page shows that somebody asked and when, until a manager says that it is dealt with. Who it was isn't kept.
+-- One new table (RLS on, no policy, no direct grants), two new columns of app.owner_groups, new functions, and new bodies for app.owner_group_linked, app.owner_group_own, app.owner_group_own_save, app.owner_group_moved, app.owner_group_can_stop, app.owner_group_stop_said, app.owner_group_finish and app.owner_group_list.
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
@@ -21,6 +22,8 @@ CREATE TABLE app.owner_group_hand (
  FOREIGN KEY (org_id,contact_id) REFERENCES public.contacts(org_id,id) ON DELETE CASCADE
 );
 CREATE INDEX owner_group_hand_contact ON app.owner_group_hand(org_id,contact_id);
+-- When somebody last asked for the end whom we can't take for any owner, and when the group was last told that nothing has ended. No name, no words, no number of theirs.
+ALTER TABLE app.owner_groups ADD COLUMN unclear_at timestamptz, ADD COLUMN unclear_told_at timestamptz;
 CREATE INDEX owner_group_hand_informed_by ON app.owner_group_hand(informed_by) WHERE informed_by IS NOT NULL;
 ALTER TABLE app.owner_group_hand ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON app.owner_group_hand FROM PUBLIC,anon,authenticated,service_role;
@@ -146,6 +149,7 @@ $$;
 
 -- As before for an owner we recognise. paused = it was somebody else, so every owner added by hand who may have been it is out until the manager has asked them: rather too quiet than going on against an owner's word.
 -- That holds like their own end, also when they connect LINE, leave and return, or are removed and added again, and when the group is started anew. Each time it is said counts, so that nobody lifts one they haven't seen.
+-- unclear = it can't be any owner we know, so nothing has ended and the group is told that; noted = the same, but the group was told within the last ten minutes. It silences nobody: otherwise anybody could switch the helper off for everybody.
 CREATE OR REPLACE FUNCTION app.owner_group_stop_said(p_channel uuid,p_group_hash text,p_identity_hash text) RETURNS text
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
 DECLARE g app.owner_groups:=app.owner_group_of(p_channel,p_group_hash); r record; v_any boolean:=false;
@@ -161,7 +165,12 @@ BEGIN
    ON CONFLICT (contact_id,line_channel_id,group_hash) DO UPDATE SET stopped_at=clock_timestamp(),user_id=coalesce(excluded.user_id,s.user_id) WHERE s.asked;
   IF FOUND THEN PERFORM app.owner_group_hand_log(g.id,r.id,'owner_group_stop_asked',NULL); END IF;
  END LOOP;
- RETURN CASE WHEN v_any THEN 'paused' END;
+ IF v_any THEN RETURN 'paused'; END IF;
+ v_any:=g.unclear_told_at IS NULL OR g.unclear_told_at<=clock_timestamp()-interval '10 minutes';
+ UPDATE app.owner_groups x SET unclear_at=clock_timestamp(),unclear_told_at=CASE WHEN v_any THEN clock_timestamp() ELSE x.unclear_told_at END WHERE x.id=g.id;
+ -- With the reply, so that nobody can fill the log.
+ IF v_any THEN PERFORM app.owner_group_hand_log(g.id,NULL,'owner_group_stop_unclear',NULL); END IF;
+ RETURN CASE WHEN v_any THEN 'unclear' ELSE 'noted' END;
 END $$;
 
 -- Private. One line in the log: which owner, and with the adding that they had been told.
@@ -216,6 +225,27 @@ BEGIN
  RETURN 'ok';
 END $$;
 
+-- Private. When somebody last asked for the end in this LINE group whom we couldn't take for any owner, as the page shows it and as a press is compared with it. Also from before the group was started anew. NULL = nobody, or a manager has said that it is dealt with.
+CREATE FUNCTION app.owner_group_unclear(p_group uuid) RETURNS jsonb
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT CASE WHEN max(x.unclear_at) IS NOT NULL THEN jsonb_build_object('at',max(x.unclear_at),'seen',extract(epoch FROM max(x.unclear_at))::text) END
+ FROM app.owner_groups g JOIN app.owner_groups x ON x.org_id=g.org_id AND x.line_channel_id=g.line_channel_id AND x.group_hash=g.group_hash WHERE g.id=p_group
+$$;
+-- 「已處理」 for that. changed = somebody has asked again since the page was read. It ends nothing and brings nothing back.
+CREATE FUNCTION app.owner_group_unclear_done(p_org uuid,p_group uuid,p_seen text) RETURNS text
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
+DECLARE uid uuid:=app.owner_group_may(p_org); g app.owner_groups; v_now text;
+BEGIN
+ SELECT x.* INTO g FROM app.owner_groups x WHERE x.org_id=p_org AND x.id=p_group AND x.ended_at IS NULL FOR UPDATE;
+ IF g.id IS NULL THEN RETURN 'missing'; END IF;
+ v_now:=app.owner_group_unclear(g.id)->>'seen';
+ IF v_now IS NULL THEN RETURN 'ok'; END IF;
+ IF p_seen IS DISTINCT FROM v_now THEN RETURN 'changed'; END IF;
+ UPDATE app.owner_groups x SET unclear_at=NULL WHERE x.org_id=g.org_id AND x.line_channel_id=g.line_channel_id AND x.group_hash=g.group_hash AND x.unclear_at IS NOT NULL;
+ PERFORM app.owner_group_hand_log(g.id,NULL,'owner_group_stop_settled',uid);
+ RETURN 'ok';
+END $$;
+
 -- The owners of this company who have a home today, with their homes, so that the manager sees before the press what the group will be answered about.
 CREATE FUNCTION app.owner_group_addable(p_org uuid) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
@@ -240,12 +270,12 @@ BEGIN
   VALUES(g.org_id,uid,CASE WHEN uid IS NULL THEN 'app' ELSE 'authenticated' END,'owner_groups',g.id::text,'update','owner_group_ended',jsonb_build_object('why',p_why));
 END $$;
 
--- As before, and the owners added by hand, also those who don't count at the moment and why, and whoever is only kept out by a request, also without an entry: it can silence a home they share with others. Nobody stands there twice: who is paused by hand and shown there by LINE is an owner as before.
+-- As before, and the owners added by hand, also those who don't count at the moment and why, and whoever is only kept out by a request, also without an entry: it can silence a home they share with others. Nobody stands there twice: who is paused by hand and shown there by LINE is an owner as before. unclear = app.owner_group_unclear.
 CREATE OR REPLACE FUNCTION app.owner_group_list(p_org uuid) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
  PERFORM app.owner_group_may(p_org);
- RETURN coalesce((SELECT jsonb_agg(jsonb_build_object('id',g.id,'name',g.shown_name,'startedAt',g.started_at,'silent',app.owner_group_silent(g.id),'others',app.owner_group_others(g.id),'joinedAt',g.people_joined_at,
+ RETURN coalesce((SELECT jsonb_agg(jsonb_build_object('id',g.id,'name',g.shown_name,'startedAt',g.started_at,'silent',app.owner_group_silent(g.id),'others',app.owner_group_others(g.id),'joinedAt',g.people_joined_at,'unclear',app.owner_group_unclear(g.id),
    'owners',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',c.id,'name',c.display_name,'homes',(SELECT count(DISTINCT h.property_id) FROM app.owner_group_homes(g.id) h JOIN public.property_owners po ON po.org_id=g.org_id AND po.property_id=h.property_id AND po.owner_contact_id=c.id
      JOIN public.organizations o ON o.id=g.org_id WHERE po.effective_from<=(now() AT TIME ZONE o.timezone)::date AND (po.effective_to IS NULL OR po.effective_to>(now() AT TIME ZONE o.timezone)::date))) ORDER BY c.display_name,c.id),'[]'::jsonb)
      FROM app.owner_group_linked(g.id) l JOIN public.contacts c ON c.org_id=g.org_id AND c.id=l.contact_id WHERE NOT EXISTS (SELECT 1 FROM app.owner_group_hand x WHERE x.group_id=g.id AND x.contact_id=c.id AND app.owner_group_hand_off(g.id,c.id) IS NULL)),
@@ -259,6 +289,6 @@ BEGIN
   FROM app.owner_groups g WHERE g.org_id=p_org AND g.ended_at IS NULL),'[]'::jsonb);
 END $$;
 
-REVOKE ALL ON FUNCTION app.owner_group_own_end(uuid,uuid), app.owner_group_hand_maybe(uuid,text), app.owner_group_hand_off(uuid,uuid), app.owner_group_hand_seen(uuid,uuid), app.owner_group_hand_log(uuid,uuid,text,uuid), app.owner_group_hand_add(uuid,uuid,uuid,boolean), app.owner_group_hand_keep(uuid,uuid,uuid,boolean,text), app.owner_group_addable(uuid) FROM PUBLIC,anon,authenticated,service_role;
-GRANT EXECUTE ON FUNCTION app.owner_group_hand_add(uuid,uuid,uuid,boolean), app.owner_group_hand_keep(uuid,uuid,uuid,boolean,text), app.owner_group_addable(uuid) TO authenticated;
+REVOKE ALL ON FUNCTION app.owner_group_own_end(uuid,uuid), app.owner_group_hand_maybe(uuid,text), app.owner_group_hand_off(uuid,uuid), app.owner_group_hand_seen(uuid,uuid), app.owner_group_hand_log(uuid,uuid,text,uuid), app.owner_group_hand_add(uuid,uuid,uuid,boolean), app.owner_group_hand_keep(uuid,uuid,uuid,boolean,text), app.owner_group_addable(uuid), app.owner_group_unclear(uuid), app.owner_group_unclear_done(uuid,uuid,text) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION app.owner_group_hand_add(uuid,uuid,uuid,boolean), app.owner_group_hand_keep(uuid,uuid,uuid,boolean,text), app.owner_group_addable(uuid), app.owner_group_unclear_done(uuid,uuid,text) TO authenticated;
 COMMIT;

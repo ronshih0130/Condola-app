@@ -88,7 +88,7 @@ const add = (g: Group, contact: string, told: boolean | null = true, who: Who = 
 const seen = async (g: Group, contact: string) => (await listed(g)).hand.find(row => row.id === contact)?.seen ?? "";
 /** `page` = what the page showed; without it the manager has just opened it. */
 const keep = async (g: Group, contact: string, still: boolean | null, page?: string) => as<string>({ user: USERS.admin }, "SELECT app.owner_group_hand_keep($1,$2,$3,$4,$5) v", [ORG_ID, g.id, contact, still, page ?? await seen(g, contact)]);
-type Listed = { id: string; owners: { id: string; name: string; homes: number }[]; hand: { id: string; off?: string; seen: string; informedAt?: string }[] };
+type Listed = { id: string; unclear: { at: string; seen: string } | null; owners: { id: string; name: string; homes: number }[]; hand: { id: string; off?: string; seen: string; informedAt?: string }[] };
 const listed = async (g: Group) => (await as<Listed[]>({ user: USERS.admin }, "SELECT app.owner_group_list($1) v", [ORG_ID])).find(row => row.id === g.id)!, hand = async (g: Group) => (await listed(g)).hand.map(row => [row.id, row.off ?? null]);
 const log = (g: Group) => q("SELECT event_type what,actor_user_id::text who,new_row \"row\" FROM audit_log WHERE table_name='owner_groups' AND row_id=$1 ORDER BY occurred_at,id", [g.id]);
 const told = (g: Group) => q("UPDATE app.owner_groups SET told_version=$2,told_at=now()-interval '1 minute' WHERE id=$1", [g.id, NOTICE]);
@@ -114,7 +114,7 @@ test("PLT-60 by hand: only an owner of this company with a home, only by admin a
   await q("UPDATE properties SET archived_at=now() WHERE id=$1", [a.home]); assert.deepEqual([await ids(g), await hand(g)], [[], [[a.contact, "gone"]]]);
 });
 test("PLT-60 by hand: an owner nobody can recognise ends it with the same sentence, and the manager asks them", async () => {
-  const a = await plain(), b = await owner(), g = await group(), stranger = hex(); assert.equal((await heard(g, stranger))!.stop, undefined, "nobody there by hand"); assert.equal(await said(g, stranger), null);
+  const a = await plain(), b = await owner(), g = await group(), stranger = hex(); assert.equal((await heard(g, stranger))!.stop, undefined, "nobody there by hand"); assert.equal(await said(g, stranger), "unclear");
   await add(g, a.contact); await told(g); await heard(g, b.line); for (const who of [stranger, null]) assert.equal((await heard(g, who))!.stop, true); assert.equal(await said(g, stranger), "paused"); assert.deepEqual([await ids(g), await hand(g)], [[b.home], [[a.contact, "asked"]]], "whom LINE shows goes on");
   assert.equal(await said(g, null), "paused", "said again, also when LINE doesn't say by whom"); assert.deepEqual((await log(g)).map(row => [row.what, row.who]), [["owner_group_owner_added", USERS.admin], ["owner_group_stop_asked", null], ["owner_group_stop_asked", null]]); await moved(g, [stranger], true, new Date(Date.now() + 15_000)); assert.deepEqual(await hand(g), [[a.contact, "asked"]], "leaving doesn't hide that somebody asked");
   assert.equal(await add(g, a.contact), "paused", "from an older page"); assert.equal(await keep(g, a.contact, true), "ok"); assert.deepEqual(await ids(g), sorted(a.home, b.home)); assert.equal(await said(g, b.line), "stopped", "an owner we know ends their own"); assert.deepEqual([await ids(g), await hand(g)], [[a.home], [[a.contact, null]]]);
@@ -124,7 +124,7 @@ test("PLT-60 by hand: who may have asked for the end stays out, whatever LINE sh
   await add(g, a.contact); await told(g); await heard(g, b.line); assert.deepEqual(await ids(g), sorted(a.home, b.home, shared)); assert.equal(await said(g, stranger), "paused"); await out("with the home they share"); assert.deepEqual((await own(a)).map(row => [row.id, row.stopped, row.paused, row.homes]), [[g.id, false, true, []]], "and it stands on their page, as somebody's request and not as their own end");
   const link = await connect(a.contact, a.user, "owner"); await heard(g, link.line); await out("connecting LINE lifts nothing"); assert.deepEqual(await hand(g), [[a.contact, "asked"]], "and the manager still sees it");
   assert.equal(await save(a, g, false), true); assert.deepEqual([await ids(g), await hand(g)], [sorted(a.home, b.home, shared), [[a.contact, null]]], "their own word does");
-  assert.equal((await heard(g, stranger))!.stop, undefined); assert.equal(await said(g, stranger), null, "now they would be recognised, so it is surely somebody else"); assert.deepEqual(await hand(g), [[a.contact, null]]); assert.equal(await said(g, null), "paused", "unless LINE doesn't say who it was"); await out("asked");
+  assert.equal((await heard(g, stranger))!.stop, undefined); assert.equal(await said(g, stranger), "unclear", "now they would be recognised, so it is surely somebody else"); assert.deepEqual(await hand(g), [[a.contact, null]]); assert.equal(await said(g, null), "paused", "unless LINE doesn't say who it was"); await out("asked");
   await moved(g, [link.line], true, new Date(Date.now() + 15_000)); assert.deepEqual(await hand(g), [[a.contact, "asked"]], "the request is still on the page"); assert.equal((await listed(g)).hand[0].informedAt, undefined, "without the entry"); await moved(g, [link.line], false, new Date(Date.now() + 20_000)); await told(g); await heard(g, link.line, new Date(Date.now() + 21_000)); await out("they left and came back");
   assert.equal(await add(g, a.contact), "paused", "adding them again says so"); await told(g); await out("added again"); assert.deepEqual(await hand(g), [[a.contact, "asked"]]); assert.equal(await keep(g, a.contact, true), "ok"); assert.deepEqual(await ids(g), sorted(a.home, b.home, shared), "the manager has seen it and asked them");
 });
@@ -153,7 +153,7 @@ test("PLT-60 by hand: said again after the entry is gone, it counts again: an ol
   await q("UPDATE contacts SET user_id=$2 WHERE id=$1", [a.contact, a.user]);
   assert.equal((await heard(g, hex()))!.stop, true); assert.equal(await said(g, hex()), "paused"); assert.equal(await one("SELECT user_id::text FROM app.owner_group_stops WHERE contact_id=$1", [a.contact]), a.user); assert.equal(await keep(g, a.contact, true, old), "changed", "the later request isn't lifted unseen"); assert.deepEqual(await hand(g), [[a.contact, "asked"]]);
   await q("UPDATE properties SET archived_at=now() WHERE id=$1", [a.home]); assert.deepEqual(await hand(g), [], "without a home there is nothing to hold back"); await q("UPDATE properties SET archived_at=NULL WHERE id=$1", [a.home]);
-  assert.equal(await keep(g, a.contact, true), "ok"); assert.equal(await said(g, hex()), null, "nobody is left who could have said it");
+  assert.equal(await keep(g, a.contact, true), "ok"); assert.equal(await said(g, hex()), "unclear", "nobody is left who could have said it");
 });
 test("PLT-60 by hand: a press on an older page lifts nothing that came after it", async () => {
   const a = await plain(), g = await group(), stranger = hex(), later = (s: number) => new Date(Date.now() + s * 1000); await add(g, a.contact); await told(g); await moved(g, [stranger], true, later(15)); const first = await seen(g, a.contact);
@@ -208,4 +208,22 @@ test("PLT-60 by hand: the undo takes it away, the owners LINE shows stay, and th
   await db.query(readFileSync(`scripts/rollback/${NAME}.sql`, "utf8")); assert.equal((await bodies()).length, now.length - 8); assert.equal(await one("SELECT to_regclass('app.owner_group_hand')::text"), null); assert.deepEqual(await ids(g), [b.home]); assert.deepEqual(await moved(g, [hex()], true), { do: "silent" });
   const earlier = readFileSync("supabase/migrations/20270101000030_owner_group_members.sql", "utf8"); for (const name of ["linked", "own", "own_save", "moved", "can_stop", "stop_said", "finish", "list"]) assert.ok(earlier.includes(await one("SELECT prosrc FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname=$1", [`owner_group_${name}`])), name);
   await db.query(readFileSync(`supabase/migrations/${NAME}.sql`, "utf8")); assert.deepEqual(await bodies(), now); assert.deepEqual(await ids(g), [b.home], "who was added has to be added again");
+});
+test("PLT-60 by hand: a request to stop that can't be any owner's ends nothing, is answered once in ten minutes, and stands on the manager's page until it is dealt with", async () => {
+  const b = await owner(), g = await group(), other = await group(), stranger = hex(), page = async (of = g) => (await listed(of)).unclear; await heard(g, b.line); await heard(other, b.line);
+  const done = (at: string, who: Who = { user: USERS.admin }, of = g) => as<string>(who, "SELECT app.owner_group_unclear_done($1,$2,$3) v", [who.org ?? ORG_ID, of.id, at]);
+  assert.equal(await page(), null); assert.equal(await done("1"), "ok", "nothing is left to do"); assert.deepEqual([await said(g, stranger), await said(g, stranger), await said(g, null)], ["unclear", "noted", "noted"]);
+  assert.deepEqual(await ids(g), [b.home], "nobody is silenced"); assert.equal((await heard(g, stranger))!.do, "read"); assert.deepEqual(await one("SELECT count(*)::int FROM app.owner_group_stops WHERE group_hash=$1", [g.hash]), 0); assert.equal(await page(other), null, "only this group");
+  // A time and nothing else: no words, no name and no number of theirs, on the page, in the table or in the log.
+  const first = (await page())!; assert.deepEqual(Object.keys(first).sort(), ["at", "seen"]); assert.ok(Math.abs(Date.parse(first.at) - Date.now()) < 60_000); assert.deepEqual(await log(g), [{ what: "owner_group_stop_unclear", who: null, row: { contact: null } }], "once, however often it is said");
+  assert.ok(!JSON.stringify(await q("SELECT to_jsonb(x) row FROM app.owner_groups x WHERE id=$1", [g.id])).includes(stranger));
+  await said(g, stranger); assert.equal(await done(first.seen), "changed", "a later request isn't settled unseen"); const second = (await page())!; assert.notEqual(second.seen, first.seen);
+  for (const who of [{ user: b.user }, { user: USERS.admin, env: "sandbox" }]) await assert.rejects(done(second.seen, who), { code: "42501" }); await assert.rejects(as("service_role", "SELECT app.owner_group_unclear_done($1,$2,$3) v", [ORG_ID, g.id, second.seen]), { code: "42501" });
+  assert.equal(await done(second.seen, undefined, { ...g, id: randomUUID() }), "missing"); assert.deepEqual(await page(), second);
+  await q("UPDATE app.owner_groups SET unclear_told_at=now()-interval '10 minutes' WHERE id=$1", [g.id]); assert.equal(await said(g, stranger), "unclear", "after ten minutes they are told again"); const third = (await page())!;
+  // Started anew it still stands there.
+  await q("SELECT app.owner_group_finish($1,'staff')", [g.id]); const again = await group(g.hash); assert.deepEqual(await page(again), third); assert.equal(await done(third.seen, undefined, g), "missing", "the old one is gone from the page"); assert.equal(await done(third.seen, undefined, again), "ok");
+  assert.equal(await page(again), null); assert.equal((await log(again)).at(-1)!.what, "owner_group_stop_settled"); assert.equal((await log(again)).at(-1)!.who, USERS.admin); assert.equal(await done(third.seen, undefined, again), "ok", "pressed twice");
+  // An owner we know ends their own as before, and that is no such request.
+  await heard(again, b.line); assert.equal(await said(again, b.line), "stopped"); assert.deepEqual([await ids(again), await page(again)], [[], null]); await q("DELETE FROM app.owner_group_stops WHERE group_hash=$1", [g.hash]);
 });

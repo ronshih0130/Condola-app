@@ -3759,7 +3759,7 @@ test("PLT-60 the owners' group page and every press on it are for admin and mana
     const setup = compile(read("src/server/owner-group-setup.ts"), mocks) as typeof import("./owner-group-setup");
     const actions = compile(read("src/server/owner-group-setup-actions.ts"), { ...mocks, "./owner-group-setup":setup }) as typeof import("./owner-group-setup-actions");
     assert.equal(await setup.ownerGroupPage(session as never, token), null, who); assert.equal(await setup.ownerGroupMenu(session as never), false, who);
-    for (const press of [() => actions.startOwnerGroup({ org:ORG, token }), () => actions.stopOwnerGroup({ org:ORG, group:UNIT }), () => actions.addGroupOwner({ org:ORG, group:UNIT, owner:UNIT, told:true }), () => actions.keepGroupOwner({ org:ORG, group:UNIT, owner:UNIT, keep:false, seen:"" })]) await assert.rejects(press(), /404/, who);
+    for (const press of [() => actions.startOwnerGroup({ org:ORG, token }), () => actions.stopOwnerGroup({ org:ORG, group:UNIT }), () => actions.addGroupOwner({ org:ORG, group:UNIT, owner:UNIT, told:true }), () => actions.keepGroupOwner({ org:ORG, group:UNIT, owner:UNIT, keep:false, seen:"" }), () => actions.settleGroupStop({ org:ORG, group:UNIT, seen:"" })]) await assert.rejects(press(), /404/, who);
   }
 });
 
@@ -3771,7 +3771,7 @@ test("PLT-60 a start reaches the database as a hash, a lost answer is asked agai
     "./db": { tx: async (_user: string, run: (c: unknown) => Promise<unknown>) => run({ query: async (sql: string, values: unknown[]) => { calls.push([sql.match(/app\.(\w+)/)![1], values]); const said = answers.shift() ?? "ok"; if (said instanceof Error) throw said; return { rows:[{ said }] }; } }) },
   };
   const setup = compile(read("src/server/owner-group-setup.ts"), mocks);
-  const { startOwnerGroup: start, stopOwnerGroup: stop, addGroupOwner: add, keepGroupOwner: keep } = compile(read("src/server/owner-group-setup-actions.ts"), { ...mocks, "./owner-group-setup":setup }) as typeof import("./owner-group-setup-actions");
+  const { startOwnerGroup: start, stopOwnerGroup: stop, addGroupOwner: add, keepGroupOwner: keep, settleGroupStop: settle } = compile(read("src/server/owner-group-setup-actions.ts"), { ...mocks, "./owner-group-setup":setup }) as typeof import("./owner-group-setup-actions");
   const is = async (run: () => Promise<string>, said: (string | Error)[], result: string, asked: number, again: number) => { calls.length = paths.length = 0; answers = [...said]; assert.deepEqual([await run(), calls.length, paths.length], [result, asked, again], JSON.stringify([said.map(String), result])); };
   const press = () => start({ org:ORG, token }), lost = new Error("lost");
   await is(press, ["ok"], "ok", 1, 1); assert.deepEqual(calls, [["owner_group_start", [ORG, link.startTokenHash(token)]]]); await is(press, [lost, "ok"], "ok", 2, 1); await is(press, [lost, lost], "failed", 2, 0);
@@ -3785,6 +3785,8 @@ test("PLT-60 a start reaches the database as a hash, a lost answer is asked agai
   await is(still, ["ok"], "ok", 1, 0); assert.deepEqual(calls, [["owner_group_hand_keep", [ORG, UNIT, UNIT, true, "left 1"]]]); await is(still, ["missing"], "changed", 1, 0); await is(still, ["changed"], "changed", 1, 0); await is(still, [lost, lost], "failed", 2, 0);
   for (const told of [false, undefined, "true"]) await is(() => add({ ...by, told } as never), [], "failed", 0, 0); for (const less of [by, { ...by, keep:true }]) await is(() => keep(less as never), [], "failed", 0, 0);
   for (const wrong of [{ ...by, owner:"x" }, { ...by, group:7 }]) { await is(() => add({ ...wrong, told:true } as never), [], "failed", 0, 0); await is(() => keep({ ...wrong, keep:true, seen:"" } as never), [], "failed", 0, 0); }
+  const done = () => settle({ org:ORG, group:UNIT, seen:"1" }); await is(done, ["ok"], "ok", 1, 0); assert.deepEqual(calls, [["owner_group_unclear_done", [ORG, UNIT, "1"]]]); await is(done, ["changed"], "changed", 1, 0); await is(done, ["missing"], "changed", 1, 0); await is(done, [lost, lost], "failed", 2, 0);
+  await is(() => settle({ org:UNIT, group:UNIT, seen:"1" }), [], "changed", 0, 0); for (const wrong of [{ org:ORG, group:"x", seen:"1" }, { org:ORG, group:UNIT }]) await is(() => settle(wrong as never), [], "failed", 0, 0);
   await is(() => add({ ...by, org:UNIT, told:true }), [], "changed", 0, 0); await is(() => keep({ ...by, org:UNIT, keep:true, seen:"" }), [], "changed", 0, 0);
 });
 

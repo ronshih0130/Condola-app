@@ -66,3 +66,13 @@ export async function keepGroupOwner(input: { org: string; group: string; owner:
   const said = await run().catch(run).catch(() => "failed");
   return said === "ok" ? "ok" : said === "missing" || said === "changed" ? "changed" : "failed";
 }
+/** 「已處理」 for a request to end the answers that couldn't be assigned to an owner. `seen` = which one the page showed: when somebody has asked again since, that one stays. */
+export async function settleGroupStop(input: { org: string; group: string; seen: string }): Promise<OwnerGroupResult> {
+  await requireCurrentConsent();
+  const session = await staff();
+  if (input?.org !== session.orgId) return "changed";
+  if (typeof input.group !== "string" || !isUuid(input.group) || typeof input.seen !== "string") return "failed";
+  const run = () => tx(session.userId, async client => (await client.query<{ said: string }>("SELECT app.owner_group_unclear_done($1,$2,$3) AS said", [session.orgId, input.group, input.seen])).rows[0].said, session);
+  const said = await run().catch(run).catch(() => "failed");
+  return said === "ok" ? "ok" : said === "missing" || said === "changed" ? "changed" : "failed";
+}

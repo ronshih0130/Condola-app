@@ -32,8 +32,8 @@ export interface OwnerGroupStore {
   heard(channelId: string, group: string, person: string | null, at: Date): Promise<OwnerGroupStep | null>;
   /** People joined, who haven't seen the notice, or left. Only those connected to the company are noted. */
   moved(channelId: string, group: string, people: string[], left: boolean, at: Date): Promise<OwnerGroupStep | null>;
-  /** An owner's own sentence: nothing about their homes any more. True = so it is. */
-  stop(channelId: string, group: string, person: string | null): Promise<"stopped" | "paused" | null>;
+  /** The sentence that ends the answers about somebody's homes. stopped = it was an owner we know, paused = it may be one the company added, unclear = it can't be any we know, so nothing has ended, noted = the same and the group was told so a moment ago. */
+  stop(channelId: string, group: string, person: string | null): Promise<"stopped" | "paused" | "unclear" | "noted" | null>;
   toAsk(channelId: string, group: string): Promise<OwnerGroupAsk[]>;
   /** What LINE said about them; `at` = our clock, before asking. */
   asked(groupId: string, inside: string[], outside: string[], at: Date): Promise<void>;
