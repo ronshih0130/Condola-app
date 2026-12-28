@@ -23,7 +23,8 @@ export function WaitingReports({ locale, reports, onOther }: { locale: Locale; r
 export const StillWaiting = ({ locale }: { locale: Locale }) => <p data-testid="still-waiting">{mgt226Copy(locale).stillWaiting}</p>;
 
 /** MGT-226-AC10: in place of the button that saves, when money that already counts may be what was typed. */
-export function MaybeRecorded({ locale, question, onSame, onOther }: { locale: Locale; question: RecordingQuestion; onSame: () => void; onOther: () => void }) {
+export function MaybeRecorded({ locale, question, onSame, onOther, ask = sameAsRecordedAction }: { locale: Locale; question: RecordingQuestion; onSame: () => void; onOther: () => void;
+  /** MGT-245: asks about bills that don't exist yet. */ ask?: typeof sameAsRecordedAction }) {
   const c = mgt226Copy(locale), [busy, setBusy] = useState(false), [failed, setFailed] = useState<"changed" | "failed" | null>(null);
   // A changed field takes the question away. Its answer, when it comes later, isn't about what stands there by then.
   const here = useRef(true);
@@ -31,7 +32,7 @@ export function MaybeRecorded({ locale, question, onSame, onOther }: { locale: L
   async function same() {
     if (busy) return;
     setBusy(true); setFailed(null);
-    const result = await sameAsRecordedAction({ ...question.of, recordedShown: question.shown }).catch(() => ({ ok: false, reason: "failed" }) as const);
+    const result = await ask({ ...question.of, recordedShown: question.shown }).catch(() => ({ ok: false, reason: "failed" }) as const);
     if (!here.current) return;
     setBusy(false);
     if (result.ok) onSame(); else setFailed(result.reason);

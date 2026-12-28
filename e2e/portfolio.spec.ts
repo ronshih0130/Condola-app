@@ -2,6 +2,8 @@ import { expect, test } from "@playwright/test";
 import { ACCOUNTS, resetDemo, signIn } from "./session";
 
 test("admin and manager keep buildings, spaces, and 屋主 inside the firm", async ({ page }) => {
+  // One long journey: 61 to 67 s on a quiet Mac, more than the usual 180 s on the nightly's machine (12/26).
+  test.setTimeout(420_000);
   await resetDemo(page);
   await page.goto("/api/demo/locale?set=zh-TW&next=/m/owners");
   await expect(page.getByTestId("owner-list")).toBeVisible();

@@ -20,10 +20,10 @@ const FIELD: Record<string, "amount" | "date" | "last5"> = { [c.errors["errors.a
   [c.errors["errors.date"]]: "date", [c.errors["errors.paidFuture"]]: "date", [c.errors["errors.last5"]]: "last5" };
 
 /** The page around the form (`mo-rec*`): the way back, the title, and the states without a form. */
-export function RecordMoneyFrameV4({ backHref, state, children }: { backHref: string; state: string; children: ReactNode }) {
-  return <div className="b4"><div className="b4-region"><section className="b4-record" data-testid="record-money-v4" data-state={state}>
+export function RecordMoneyFrameV4({ backHref, state, title = c.title, testId = "record-money-v4", link, children }: { backHref: string; state: string; title?: string; testId?: string; /** MGT-245. */ link?: { href: string; label: string } | null; children: ReactNode }) {
+  return <div className="b4"><div className="b4-region"><section className="b4-record" data-testid={testId} data-state={state}>
     <Link className="b4-back" href={backHref}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6" /></svg>{/^\/m\/payments(?:[?#]|$)/.test(backHref) ? brandV3NavigationCopy("zh-TW").money : c.back}</Link>
-    <h1 className="b4-h1">{c.title}</h1>{children}
+    <h1 className="b4-h1">{title}</h1>{link ? <Link className="b4-lk" href={link.href} data-testid="to-prepaid">{link.label}</Link> : null}{children}
   </section></div></div>;
 }
 

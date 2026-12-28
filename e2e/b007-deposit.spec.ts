@@ -20,7 +20,7 @@ const scenarios = [
 
 type Control = { value: unknown; description: string | null; updated_at: string };
 type Snapshot = { control: Control | undefined; flags: unknown };
-const origin = "http://127.0.0.1:43138";
+const origin = "http://127.0.0.1:23138";
 function guard(info: TestInfo) {
   if (!info.config.configFile?.endsWith("/e2e/b007-deposit-private-playwright.config.ts") || info.project.use.trace !== "off" || info.project.use.video !== "off" || info.project.use.screenshot !== "off" || info.config.reporter.length !== 1 || info.config.reporter[0][0] !== "line" || process.env.PLAYWRIGHT_NO_COPY_PROMPT !== "1") throw new Error("B007 private configuration required");
 }

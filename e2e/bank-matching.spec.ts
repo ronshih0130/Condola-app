@@ -7,7 +7,7 @@ import { ACCOUNTS, signIn } from "./session";
 
 const url = disposableDbUrl(process.env.DATABASE_URL,process.env.CONDOLA_RLS_DISPOSABLE);
 const database = decodeURIComponent(url.pathname.slice(1));
-const origin = "http://127.0.0.1:43140";
+const origin = "http://127.0.0.1:23140";
 if (process.env.DEMO_MODE !== "true" || !/^condola_b009_[a-z0-9_]+$/.test(database) || process.env.B009_OWNED_DATABASE !== database) throw new Error("Owned local B009 browser database required");
 type Control = {value:unknown;description:string|null;updated_at:string};
 function guard(info: TestInfo) {
