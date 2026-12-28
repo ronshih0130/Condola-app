@@ -1,4 +1,4 @@
 {
   "addOnly": false,
-  "reason": "PLT-60: two new columns on app.owner_group_answers and ten new functions. A group of owners can read whether a monthly report is there and how a rent and the repairs of a room stand, only about homes app.owner_group_homes gives, and nothing while a connected tenant or vendor may be in the group. No existing function changes, no row is seeded and no data changes; off with platform_settings.owner_group, sums with owner_group_amounts, the owner's page with owner_home_days."
+  "reason": "PLT-60: two new columns on app.owner_group_answers and eleven new functions. A group of owners can read whether a monthly report is there and how a rent and the repairs of a room stand, only about homes app.owner_group_homes gives, and nothing while a connected tenant or vendor may be in the group. No existing function changes, no row is seeded and no data changes; off with platform_settings.owner_group, sums with owner_group_amounts, the owner's page with owner_home_days."
 }

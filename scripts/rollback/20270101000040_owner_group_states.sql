@@ -11,6 +11,7 @@ DROP FUNCTION app.owner_group_reply_holds(uuid,uuid,text,text,timestamptz,text,t
  app.owner_report_shown(uuid),
  app.owner_space_month(uuid,uuid[],date[]),
  app.owner_space_repairs(uuid,uuid[]),
+ app.owner_space_long(uuid),
  app.owner_group_amounts_on(uuid);
 ALTER TABLE app.owner_group_answers DROP COLUMN about, DROP COLUMN said;
 COMMIT;

@@ -83,7 +83,8 @@ export function ownerAnswer(question: OwnerQuestion, month: string | null, rooms
     case "repairs": {
       const lines = facts.repairs.map(repair => repairLine(repair, today)), rest = facts.n - lines.length;
       if (lines.includes(null)) return button();
-      const text = [...lines.length ? lines : [copy.repairsNone], ...rest > 0 ? [fill(copy.repairsMore, { n: String(rest) })] : [], ...loose(facts.loose)].join("\n");
+      // 「沒有進行中的報修」 would be untrue beside one that stands for no room.
+      const text = !lines.length && facts.loose ? fill(copy.repairsOnlyLoose, { n: String(facts.loose) }) : [...lines.length ? lines : [copy.repairsNone], ...rest > 0 ? [fill(copy.repairsMore, { n: String(rest) })] : [], ...loose(facts.loose)].join("\n");
       return rest > 0 ? card(text) : say(text);
     }
     case "no_repair": { const text = [facts.room ? copy.repairNotHere : copy.repairNotFound, ...loose(facts.loose)].join("\n"); return facts.room ? card(text) : say(text); }

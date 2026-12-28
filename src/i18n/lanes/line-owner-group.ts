@@ -32,7 +32,7 @@ export const ownerGroupCopy = {
   allMore: "其他請登入查看。",
   // A repair: its kind and its state in the words of the owner's page, never its title.
   repairOpen: "{room} {what}：{state}，{day} 報修。", repairDone: "{room} {what}：{day} {state}。", repairsNone: "目前沒有進行中的報修。", repairsMore: "其餘 {n} 件請登入查看。",
-  repairsLoose: "另有 {n} 件報修未註明房號，請洽管理公司。", repairNotHere: "查不到符合的報修，請登入查看。", repairNotFound: "找不到符合的報修，請加上房號再問一次。",
+  repairsLoose: "另有 {n} 件報修無法對應到房號，請洽管理公司。", repairsOnlyLoose: "有 {n} 件報修無法對應到房號，請洽管理公司。", repairNotHere: "查不到符合的報修，請登入查看。", repairNotFound: "找不到符合的報修，請加上房號再問一次。",
   repairStates: { open: "待派工", triaged: "待派工", assigned: "已派工", in_progress: "處理中", on_hold: "暫停", resolved: "已解決", closed: "已結案" },
   repairKinds: { 漏水: "漏水", 電力: "電力", 冷氣: "冷氣", 熱水器: "熱水器", 門鎖: "門鎖", 其他: "其他報修", plumbing: "給排水", electrical: "電力", appliance: "家電", hvac: "冷氣", structural: "結構", pest: "蟲害", locks_keys: "鎖與鑰匙", internet: "網路", cleaning: "清潔", other: "其他報修" },
   which: "有多間符合，請加上物件名稱和房號再問一次。", nowhere: "在這個群組找不到這一間。", months: "這裡只能查詢 {from}和 {to}，其他月份請登入查看。",

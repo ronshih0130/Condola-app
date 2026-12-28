@@ -209,7 +209,7 @@ test("PLT-60 owners: 「還有誰沒繳？」 is one sentence with at most five 
 test("PLT-60 owners: a repair in the words of the owner's page: its kind, its state and a day, never a title", () => {
   const one = (over: Partial<OwnerRepair> = {}): OwnerRepair => ({ name: "302", what: "冷氣", state: "in_progress", day: "2026-12-20", ...over }), say = (facts: OwnerFacts) => told("repair", facts), all = (repairs: OwnerRepair[], n = repairs.length, loose?: number): OwnerFacts => ({ kind: "repairs", n, repairs, ...loose && { loose } });
   assert.equal(words(say(all([one()]))), "302 冷氣：處理中，12/20 報修。"); assert.equal(words(say(all([one({ state: "resolved" })]))), "302 冷氣：12/20 已解決。"); assert.equal(words(say(all([one({ day: "2025-12-30" })]))), "302 冷氣：處理中，2025/12/30 報修。", "another year is said");
-  assert.equal(words(say(all([]))), "目前沒有進行中的報修。"); assert.equal(words(say(all([], 0, 2))), "目前沒有進行中的報修。\n另有 2 件報修未註明房號，請洽管理公司。");
+  assert.equal(words(say(all([]))), "目前沒有進行中的報修。"); assert.equal(words(say(all([], 0, 2))), "有 2 件報修無法對應到房號，請洽管理公司。");
   const many = say(all(Array.from({ length: 5 }, () => one()), 8)); assert.match(JSON.stringify(many), /其餘 3 件請登入查看。/); assert.match(JSON.stringify(many), /"uri":"https:\/\/example\.invalid\/o"/);
   assert.match(JSON.stringify(say({ kind: "no_repair" })), /請加上房號再問一次/); assert.doesNotMatch(JSON.stringify(say({ kind: "no_repair" })), /uri/); assert.match(JSON.stringify(say({ kind: "no_repair", room: true })), /查不到符合的報修，請登入查看。.*uri/);
   for (const odd of [{ what: "roof" }, { state: "cancelled" }]) assert.match(JSON.stringify(say(all([one(odd)]))), /請登入查看報修進度和待核准的項目。/, "what these words don't know leads to the page");
@@ -230,6 +230,14 @@ test("PLT-60 owners: names of homes and rooms become marks on our server, as peo
   // Beside a room a name is hidden as it is beside a number, on both sides.
   for (const text of ["林大文302繳了嗎", "林大文 302 繳了嗎", "302林大文已匯", "302 林大文 繳了嗎", "請問林大文的302繳了嗎", "租客林大文302繳了沒", "範例小屋林大文繳了嗎", "林大文範例小屋302繳了嗎", "請問這個月林大文的302有繳嗎"]) { const got = String(read(text)[0]); assert.doesNotMatch(got, /林|大文/, text); assert.match(got, /\[P1\]/, text); }
   for (const text of ["請問林大文繳了嗎", "這個月林大文有匯嗎", "想問一下林大文的房租"]) assert.doesNotMatch(String(read(text)[0]), /林|大文/, text);
+  // Whatever the room is called, and with a comma between.
+  for (const text of ["請問林大文A2繳了嗎", "請問林大文三樓繳了嗎", "想問林大文主臥繳了沒", "請問林大文範例小屋302繳了嗎", "請問林大文，302繳了嗎", "請問林大文，繳了嗎", "請問林大文住的302繳了嗎"]) assert.doesNotMatch(String(read(text)[0]), /林|大文/, text);
+  // A floor, an address or a room that isn't ours is known before the words are hidden. 「三樓的 302」, a day and a question aren't one.
+  const strange = (text: string) => { const got = clean(text, names.map(one => one.pattern)); assert.ok(got.status === "ok", text); return got.elsewhere; };
+  for (const text of ["十三樓繳了嗎", "二十三樓繳了嗎", "範例路12號5樓繳了嗎", "範例路12號之3繳了嗎", "和平路 12 號繳了嗎", "和平路12號繳了嗎", "A棟302繳了嗎", "302之1繳了嗎", "範例小屋 9 號房繳了嗎", "3樓和5樓繳了嗎", "302弄5號繳了嗎"]) assert.equal(strange(text), true, text);
+  for (const text of ["三樓的302繳了嗎", "3樓繳了嗎", "5號繳了嗎", "5號302有繳嗎", "範例路12號繳了嗎", "範例小屋的月報好了嗎", "樓下漏水修好了嗎", "302弄好了嗎", "302路由器修好了嗎", "12/3 繳了嗎", "這個月誰還沒繳"]) assert.equal(strange(text), false, text);
+  assert.equal(read("十三樓繳了嗎")[1], null); assert.doesNotMatch(String(read("和平路 12 號繳了嗎")[0]), /12|和平/); for (const text of ["302弄好了嗎", "302路由器修好了嗎"]) assert.ok(read(text)[1], text);
+  assert.equal(read("匯了302,500嗎")[1], null, "a piece of an amount"); assert.deepEqual(read("302,305繳了嗎")[0], "[P1],[P2]繳了嗎");
   const twins = placeNames([{ ...place("甲", "1F"), name: "範例小屋" }, { ...place("乙", "2F"), name: "範例小屋" }]), twin = clean("範例小屋繳了嗎", twins.map(one => one.pattern)); assert.ok(twin.status === "ok"); assert.equal(placesMeant(twin.named!.map(index => twins[index]), false).one, true, "two homes of one name");
   const inner = placeNames([place("安和", "安和302")]), own = clean("安和302繳了嗎", inner.map(one => one.pattern)); assert.ok(own.status === "ok"); assert.deepEqual([own.words, placesMeant(own.named!.map(index => inner[index]), false).units], ["[P1][P2]繳了嗎", ["安和/安和302"]]);
   for (const text of ["3號繳了嗎", "12/3 繳了嗎", "匯了302元嗎", "1302繳了嗎", "999繳了嗎", "Has a room paid?", "帳號 302-1234-5678 對嗎", "$302 對嗎", "還有誰沒繳"]) assert.equal(read(text)[1], null, text);
@@ -288,6 +296,8 @@ test("PLT-60 the owners' reader: cleaned words and the day go out, and only a kn
   for (const [text, places, elsewhere] of [["305繳了嗎", [], false], ["範例小屋305繳了嗎", ["P1"], false], ["305跟808繳了嗎", ["P1"], true]] as const) assert.equal(await about(text, [...places], elsewhere), null, text);
   assert.deepEqual((await about("範例小屋的808繳了嗎", ["P1"], true))!.units, []);
   const sent = JSON.parse(room.sent[0]).messages[0].content as string; assert.match(sent, /\[P1\]\[P2\] 〇繳了嗎/); assert.doesNotMatch(sent, /範例|305|林大文/, "neither the home, the room nor a name leaves");
+  // Known here: the reader sees only that something was hidden, and it isn't asked to guess.
+  assert.deepEqual((await about("範例小屋5樓繳了嗎", ["P1"]))!.units, [], "another floor of a home of ours"); assert.deepEqual((await about("和平路 12 號繳了嗎", []))!.units, [], "never all homes"); assert.equal(await about("305跟和平路12號繳了嗎", ["P1"]), null);
   assert.equal(await createOwnerReader(model({ wish: "paid", month: null, places: ["P9"], elsewhere: false, broken: null }).deps)(input("305繳了嗎")), null, "a mark that isn't ours");
 });
 test("PLT-60 the owners' reader: another form is no answer", () => {

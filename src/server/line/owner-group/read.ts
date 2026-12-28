@@ -77,7 +77,9 @@ export async function readOwnerWish(input: Omit<OwnerReadInput, "readBy"> & { si
     if (!key) return null;
     const names = placeNames(input.places), cleaned = clean(input.text, names.map(one => one.pattern));
     if (cleaned.status !== "ok" || !await input.mayRead()) return null;
-    const named = (cleaned.named ?? []).map(index => names[index]), got = ownerChecked(await askModel(key, ownerRequest(cleaned.words, input.today), input.signal, deps), named.length);
+    const named = (cleaned.named ?? []).map(index => names[index]), read = ownerChecked(await askModel(key, ownerRequest(cleaned.words, input.today), input.signal, deps), named.length);
+    // A place that isn't ours was named: known here, before the words are hidden, whatever the reader says.
+    const got = read && { ...read, elsewhere: read.elsewhere || cleaned.elsewhere === true };
     // A room was named and the reader doesn't say which one is meant, or it means one of ours and one that isn't: no answer about all of them, and none about half the question.
     const meant = got?.places.map(one => named[one - 1]) ?? [], rooms = meant.filter(one => !one.home).length;
     if (got && (got.elsewhere ? rooms > 0 : named.length > 0 && (!meant.length || (!rooms && named.some(one => !one.home))))) return null;

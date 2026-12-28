@@ -8,7 +8,7 @@ export type Kept = {
   value: number | null;
 };
 export type Cleaned =
-  | { status: "ok"; words: string; numbers: readonly Kept[]; held: boolean; /** Only with `names`: which of them stands behind [P1], [P2] and so on. */ named?: readonly number[] }
+  | { status: "ok"; words: string; numbers: readonly Kept[]; held: boolean; /** Only with `names`: which of them stands behind [P1], [P2] and so on. */ named?: readonly number[]; /** Only with `names`: a floor, a house number or a room is named that none of them stands for. */ elsewhere?: boolean }
   /** Nothing to read: only signs or hidden parts. */
   | { status: "empty" }
   /** A sentence about being let in was all there was. It isn't sent. */
@@ -73,7 +73,12 @@ const PAYER = new RegExp([
 ].join("|"), "gu");
 
 /** Somebody who asks about other people names them in the middle of a sentence: 「請問林大文繳了嗎」, 「這個月林大文的 302 有匯嗎」. Only where the caller has names of places. */
-const ASKED = new RegExp(`${FULL_NAME}(?=\\s*(?:的\\s*)?(?:${PLACE}|已|剛|有|還|都|繳|匯|付|轉|房租|租金|這個月|上個月|[0-9]))`, "gu");
+const ASKED = new RegExp(`${FULL_NAME}(?=[\\s\\p{P}]*(?:的\\s*)?(?:${PLACE}|已|剛|有|還|都|繳|匯|付|轉|住|在|那|房租|租金|這個月|上個月|[0-9]))`, "gu");
+/** A place none of the names stands for: a floor, a house number, a building, a room, or one of these behind a name. 「三樓的 302」 is about the 302, and 「5 號」 alone is a day. */
+const PLACE_NO = "[0-9一二三四五六七八九十]", UNKNOWN_PLACE = new RegExp([
+  `(?<![0-9A-Za-z]|${PLACE_NO})${PLACE_NO}+\\s*(?:樓|[Ff](?![A-Za-z]))(?!\\s*的?\\s*${PLACE})`,
+  `(?:${PLACE}|[0-9號樓])\\s*之\\s*${PLACE_NO}`, `(?:${PLACE_NO}|[A-Za-z])\\s*棟`, `${PLACE_NO}\\s*(?:巷|弄\\s*${PLACE_NO}|號房|室)`,
+].join("|"), "u");
 
 /** 一萬二 = 12,000, 三千五 = 3,500, 1萬2 = 12,000, 1.2萬 = 12,000, 12,345. Null when it isn't one plain amount. */
 export function amountOf(text: string): number | null {
@@ -102,12 +107,13 @@ export function amountOf(text: string): number | null {
 const IDS = /U[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/gi;
 /**
  * Puts our marks in the place of the names, and hides what the rules for people hide in the same message without a mark: a name or an account doesn't
- * come out because a part of it, or its neighbour, is also a room. A number that is only a piece of a longer code or account isn't a room.
+ * come out because a part of it, or its neighbour, is also a room. A number that is only a piece of a longer code, account or amount isn't a room.
  */
-function withMarks(text: string, names: readonly RegExp[]): { text: string; named: number[] } {
+function withMarks(text: string, names: readonly RegExp[]): { text: string; named: number[]; elsewhere: boolean } {
   const blank = (whole: string) => GONE.repeat(whole.length);
   let people = text, view = text;
-  for (const pattern of [IDS, LATIN_NAME, ...PEOPLE_AND_PLACES.map(([one]) => one)]) people = people.replace(pattern, blank);
+  // The house number while its road can still be seen: 「和平路 12 號」.
+  for (const pattern of [IDS, ON_ROAD, LATIN_NAME, ...PEOPLE_AND_PLACES.map(([one]) => one)]) people = people.replace(pattern, blank);
   let found: { from: number; to: number; index: number }[] = [];
   names.forEach((name, index) => { view = view.replace(name, (whole: string, ...rest) => {
     const from = rest.find(one => typeof one === "number") as number;
@@ -115,11 +121,13 @@ function withMarks(text: string, names: readonly RegExp[]): { text: string; name
     return PLACE.repeat(whole.length);
   }); });
   for (const match of text.matchAll(NUMBER)) {
-    if (!match.groups?.account && !match.groups?.code && !match.groups?.spread) continue;
+    if (!match.groups?.account && !match.groups?.code && !match.groups?.spread && !match.groups?.amount) continue;
     const from = match.index, to = from + match[0].length, inside = found.filter(one => one.from < to && one.to > from);
     if ([...match[0]].some((sign, n) => /[0-9a-z]/i.test(sign) && !inside.some(one => one.from <= from + n && from + n < one.to))) found = found.filter(one => !inside.includes(one));
   }
-  people = people.replace(PAYER, blank).replace(ASKED, blank);
+  // With our marks in their places, so that a name is known by the room behind it, whatever the room is called.
+  const over = (whole: string) => { let out = whole; for (const { from, to } of found) out = out.slice(0, from) + PLACE.repeat(to - from) + out.slice(to); return out; }, seen = over(text);
+  people = over(people).replace(PAYER, blank).replace(ASKED, blank);
   const named: number[] = [];
   let out = "", at = 0;
   // One sign for each hidden part, however long it was.
@@ -131,7 +139,7 @@ function withMarks(text: string, names: readonly RegExp[]): { text: string; name
     at = one.to;
   }
   rest(text.length);
-  return { text: out, named };
+  return { text: out, named, elsewhere: UNKNOWN_PLACE.test(seen) || seen.search(ON_ROAD) >= 0 };
 }
 
 /**
@@ -143,7 +151,7 @@ export function clean(text: string, names?: readonly RegExp[]): Cleaned {
   const all = plain(text).replace(/[\ufe0f\u20e3]/g, "").replace(/[<>[\]{}#【】〔〕「」『』\ue000-\uf8ff]/g, " ");
   if ([...all].length > 2 * AI_TEXT_MAX || FOREIGN.test(all)) return { status: "refused" };
   const { text: open, held } = withoutEntry(all);
-  const { text: marked, named } = names ? withMarks(open, names) : { text: open, named: [] };
+  const { text: marked, named, elsewhere } = names ? withMarks(open, names) : { text: open, named: [], elsewhere: false };
   let words = marked;
   words = words.replace(IDS, GONE)
     .replace(/(?:(?![給到把向跟由匯付轉帳繳款租碼已])[\p{Script=Han}A-Za-z]){2,10}(?=有限公司|物業公司|物業管理公司)/gu, GONE)
@@ -174,7 +182,7 @@ export function clean(text: string, names?: readonly RegExp[]): Cleaned {
   if (!/[\p{L}0-9\ue001\ue003]/u.test(words.replaceAll(HIDDEN, ""))) return { status: held ? "held" : "empty" };
   words = words.replace(/\ue003(\ue000+)\ue004/g, (_, count: string) => `[P${count.length}]`);
   words = words.replace(/\ue001(x+)\ue002/g, (_, count: string) => `[#${count.length} ${tells[count.length - 1]}]`).replaceAll(GONE, HIDDEN);
-  return [...words].length > AI_TEXT_MAX ? { status: "refused" } : { status: "ok", words, numbers, held, ...names && { named } };
+  return [...words].length > AI_TEXT_MAX ? { status: "refused" } : { status: "ok", words, numbers, held, ...names && { named, elsewhere } };
 }
 /** Our marks in cleaned words. */
 export const MARK = /\[#\d+ (?:amount|code|\d+ digits)\]/g;

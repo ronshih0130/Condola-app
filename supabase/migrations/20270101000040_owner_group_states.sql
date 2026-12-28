@@ -18,6 +18,13 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
   FROM public.organizations o JOIN public.platform_settings f ON f.key='owner_group_amounts' WHERE o.id=p_org),false)
 $$;
 
+-- Private. Is a bill that runs over whole months really for all of them? The first bill of an older lease carries the whole lease as its period and is for its first month alone:
+-- its rent line then has no period of its own (src/server/move-in-invoice.ts).
+CREATE FUNCTION app.owner_space_long(p_invoice uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT i.source::text<>'move_in' OR EXISTS (SELECT 1 FROM public.invoice_lines n WHERE n.invoice_id=i.id AND n.charge_type::text='rent' AND n.service_period IS NOT NULL) FROM public.invoices i WHERE i.id=p_invoice
+$$;
+
 -- How the rent of each room, or of each home let as a whole, stands in these months; p_months NULL = the current one, by the home's own day. The caller has checked the homes.
 -- billed = the month has a bill that counts. The room, its running lease and the bills that count are those of app.b092_owner_unit. day = when it was paid (paid), reported (reported) or is due (partial, open).
 --  paid      every bill of the month is covered by confirmed payments
@@ -43,16 +50,17 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
    FROM public.invoices i CROSS JOIN LATERAL (SELECT coalesce(sum(a.amount_minor),0) AS confirmed,max(p.paid_on) AS paid_on FROM public.payment_allocations a
      JOIN public.payments p ON p.org_id=a.org_id AND p.id=a.payment_id AND p.status::text='confirmed' WHERE a.org_id=p_org AND a.invoice_id=i.id) c
    WHERE i.org_id=p_org AND i.lease_id=cl.id AND i.status::text NOT IN ('draft','void') AND i.total_minor>0
-    AND ((i.period_start>=s.first AND i.period_start<s.after) OR (i.period_start<s.first AND i.period_end>=s.after-1))) b
- CROSS JOIN LATERAL (SELECT max(p.paid_on) FILTER (WHERE p.lease_id=cl.id) AS day,coalesce(bool_or(p.lease_id<>cl.id),false) AS before FROM public.payments p JOIN public.leases l ON l.org_id=p.org_id AND l.id=p.lease_id
+    AND ((i.period_start>=s.first AND i.period_start<s.after) OR (i.period_start<s.first AND i.period_end>=s.after-1 AND app.owner_space_long(i.id)))) b
+ CROSS JOIN LATERAL (SELECT max(p.paid_on) FILTER (WHERE p.lease_id=cl.id) AS day,coalesce(bool_or(p.lease_id<>cl.id AND coalesce(p.paid_on>=s.first-interval '1 month',true)),false) AS before FROM public.payments p JOIN public.leases l ON l.org_id=p.org_id AND l.id=p.lease_id
    WHERE p.org_id=p_org AND l.unit_id=s.unit_id AND l.target_room_id IS NOT DISTINCT FROM s.room_id AND p.status::text='submitted' AND NOT p.is_deposit) w
+ -- before: one that waits on an earlier lease of this room, unless it is older than the month before the one that is asked.
  -- A bill from the 15th to the 14th began in the month before, so this one isn't without.
  CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM public.invoices i WHERE i.org_id=p_org AND i.lease_id=cl.id AND i.status::text NOT IN ('draft','void') AND i.total_minor>0 AND i.period_start<s.first AND i.period_end>=s.first) AS runs) e
  -- Another lease of this room, or one for the whole home it is in: with a bill in the month; or not over, and either about to begin in an empty room or not for the same space.
  CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM public.leases l WHERE l.org_id=p_org AND l.unit_id=s.unit_id AND l.id IS DISTINCT FROM cl.id AND (l.target_room_id IS NULL OR s.room_id IS NULL OR l.target_room_id=s.room_id)
    AND ((l.status::text IN ('active','pending_signature') AND (cl.id IS NULL OR l.target_room_id IS DISTINCT FROM s.room_id))
     OR EXISTS (SELECT 1 FROM public.invoices i WHERE i.org_id=p_org AND i.lease_id=l.id AND i.status::text NOT IN ('draft','void') AND i.total_minor<>0
-     AND ((i.period_start>=s.first AND i.period_start<s.after) OR (i.period_start<s.first AND i.period_end>=s.after-1))))) AS other) o
+     AND ((i.period_start>=s.first AND i.period_start<s.after) OR (i.period_start<s.first AND i.period_end>=s.after-1 AND app.owner_space_long(i.id)))))) AS other) o
  CROSS JOIN LATERAL (SELECT s.first=date_trunc('month',s.today)::date AS now) t
  CROSS JOIN LATERAL (SELECT CASE WHEN o.other OR b.odd THEN 'unclear' WHEN cl.id IS NULL THEN CASE WHEN t.now THEN 'vacant' ELSE 'unclear' END
    WHEN b.n=0 THEN CASE WHEN NOT t.now OR e.runs THEN 'unclear' WHEN w.day IS NOT NULL THEN 'reported' WHEN w.before THEN 'unclear' ELSE 'no_bill' END
@@ -116,7 +124,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 $$;
 
 -- Private. The repairs somebody asks about. p_kind = what is broken, as the reader understood it; other = something our kinds don't have; NULL = nothing was named.
--- A repair stands for a room only when it was entered for it. One for the whole home or flat could be about the room or not: it is counted as loose, never named.
+-- A repair stands for a room only when it was entered for it, as on the owner's page. One for the whole home or flat, or for a room that is gone, is counted as loose, never named.
 -- With a room, repairs entered as "other" are named beside those of the kind: they may be the one that is meant, and their label says what they are.
 CREATE FUNCTION app.owner_group_repairs(p_org uuid,p_homes uuid[],p_named boolean,p_units uuid[],p_rooms uuid[],p_one boolean,p_kind text) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
@@ -128,13 +136,13 @@ BEGIN
   LEFT JOIN public.rooms r ON u.rental_mode='by_room' AND r.org_id=u.org_id AND r.unit_id=u.id AND r.archived_at IS NULL
   WHERE p.org_id=p_org AND p.id=ANY(p_homes) AND (u.rental_mode='whole_unit' OR r.id IS NOT NULL)),
  found AS (SELECT t.id,t.what,t.status,t.reported,t.done,s.*,CASE t.what WHEN '漏水' THEN 'plumbing' WHEN '電力' THEN 'electrical' WHEN '冷氣' THEN 'hvac' WHEN '熱水器' THEN 'heater' WHEN '門鎖' THEN 'locks_keys' WHEN '其他' THEN 'other' ELSE t.what END AS kind
-  FROM app.owner_space_repairs(p_org,p_homes) t CROSS JOIN LATERAL (SELECT count(*) AS spaces,bool_or(x.asked) AS asked,min(x.name) AS name,min(x.label) AS label,min(x.unit::text||coalesce(x.room::text,'')) AS place FROM spaces x
-   WHERE x.home=t.property_id AND (t.unit_id IS NULL OR x.unit=t.unit_id) AND (t.room_id IS NULL OR x.room IS NULL OR x.room=t.room_id)) s WHERE s.asked),
- meant AS (SELECT f.*,f.spaces=1 AND (f.kind=p_kind OR p_kind IS NULL OR v_room) AS clear FROM found f
+  FROM app.owner_space_repairs(p_org,p_homes) t CROSS JOIN LATERAL (SELECT count(*)=1 AND t.unit_id IS NOT NULL AND (t.room_id IS NOT NULL OR bool_and(x.room IS NULL)) AS exact,count(*)=0 AS gone,bool_or(x.asked) AS asked,min(x.name) AS name,min(x.label) AS label,min(x.unit::text||coalesce(x.room::text,'')) AS place FROM spaces x
+   WHERE x.home=t.property_id AND (t.unit_id IS NULL OR x.unit=t.unit_id) AND (t.room_id IS NULL OR x.room IS NULL OR x.room=t.room_id)) s WHERE s.asked OR (s.gone AND NOT v_room)),
+ meant AS (SELECT f.*,f.exact AND (f.kind=p_kind OR p_kind IS NULL OR v_room) AS clear FROM found f
   WHERE CASE WHEN p_kind IS NULL THEN v_room OR f.done IS NULL WHEN p_kind='other' THEN v_room ELSE f.kind IN (p_kind,'other') OR (p_kind='heater' AND f.kind='appliance') END),
  -- The open ones first, then the newest.
  shown AS (SELECT m.*,row_number() OVER (ORDER BY m.done IS NOT NULL,coalesce(m.done,m.reported) DESC,m.id) AS place_no FROM meant m WHERE m.clear)
- SELECT (SELECT count(*) FROM spaces WHERE asked),(SELECT count(*) FROM shown),(SELECT count(DISTINCT place) FROM shown),(SELECT count(*) FROM meant WHERE spaces>1),
+ SELECT (SELECT count(*) FROM spaces WHERE asked),(SELECT count(*) FROM shown),(SELECT count(DISTINCT place) FROM shown),(SELECT count(*) FROM meant WHERE exact IS NOT TRUE),
   (SELECT jsonb_agg(jsonb_build_object('name',CASE WHEN p_named THEN name||' ' ELSE '' END||label,'what',what,'state',status,'day',coalesce(done,reported)) ORDER BY place_no) FROM shown WHERE place_no<=5)
   INTO v_asked,v_n,v_places,v_loose,v_rows;
  IF v_room AND v_asked=0 THEN RETURN '{"kind":"nowhere"}'; END IF;
@@ -219,7 +227,7 @@ BEGIN
   AND a.said=md5(app.owner_group_facts(a.group_id,p_version,p_question,p_month,p_units,p_rooms,p_one,p_kind,p_amounts)::text));
 END $$;
 
-REVOKE ALL ON FUNCTION app.owner_group_amounts_on(uuid), app.owner_space_month(uuid,uuid[],date[]), app.owner_space_repairs(uuid,uuid[]), app.owner_report_shown(uuid), app.owner_group_report(uuid,uuid,date,date,uuid[],boolean), app.owner_group_places(uuid),
+REVOKE ALL ON FUNCTION app.owner_group_amounts_on(uuid), app.owner_space_long(uuid), app.owner_space_month(uuid,uuid[],date[]), app.owner_space_repairs(uuid,uuid[]), app.owner_report_shown(uuid), app.owner_group_report(uuid,uuid,date,date,uuid[],boolean), app.owner_group_places(uuid),
  app.owner_group_repairs(uuid,uuid[],boolean,uuid[],uuid[],boolean,text), app.owner_group_facts(uuid,text,text,date,uuid[],uuid[],boolean,text,boolean), app.owner_group_reply(uuid,text,text,timestamptz,text,text[],text,date,uuid[],uuid[],boolean,text,boolean),
  app.owner_group_reply_holds(uuid,uuid,text,text,timestamptz,text,text[],text,date,uuid[],uuid[],boolean,text,boolean) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.owner_space_month(uuid,uuid[],date[]), app.owner_space_repairs(uuid,uuid[]), app.owner_group_places(uuid), app.owner_group_reply(uuid,text,text,timestamptz,text,text[],text,date,uuid[],uuid[],boolean,text,boolean),
