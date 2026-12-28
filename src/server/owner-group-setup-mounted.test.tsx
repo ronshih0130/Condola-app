@@ -4,6 +4,7 @@ import { build } from "esbuild";
 import test from "node:test";
 import type { Page } from "playwright";
 import { ownerGroupSetupCopy } from "../i18n/lanes/owner-group-setup";
+import { staffLineCopy } from "../i18n/lanes/staff-line";
 import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
 
 /** PLT-60 in a browser: the page with stand-ins for its two actions. OWNER_GROUP_PICTURES=<folder> also keeps a picture of every step (made-up names). */
@@ -14,7 +15,7 @@ const source = `
   window.one = over => ({ id:"g1", name:"範例大樓屋主群", startedAt:"2026-12-27T02:00:00Z", silent:null, ...over });
   const run = async (what, input) => { window.calls.push([what, input]); if (window.slow) await new Promise(done => { window.answer = done; }); const said = window.answers[what]; if (said === "lost") throw new Error("lost"); return said; };
   function App() { const [view, set] = useState({ on:true, company:"範例管理公司", groups:[], token:null, locale:"zh-TW" }); window.show = more => set(old => ({ ...old, ...more })); window.go = address => { window.address = address; };
-    return <OwnerGroupsV4 key={view.token} locale={view.locale} org="org" token={view.token} page={{ on:view.on, company:view.company, groups:view.groups, ...("start" in view ? { start:view.start } : {}) }} startGroup={input => run("start", input)} stopGroup={input => run("stop", input)} />; }
+    return <OwnerGroupsV4 key={view.token} locale={view.locale} org="org" token={view.token} linkLine={view.linkLine} page={{ on:view.on, company:view.company, groups:view.groups, ...("start" in view ? { start:view.start } : {}) }} startGroup={input => run("start", input)} stopGroup={input => run("stop", input)} />; }
   createRoot(document.getElementById("root")).render(<App />);
 `;
 type Fake = { calls: [string, Record<string, unknown>][]; answers: { start: string; stop: string }; show: (more: object) => void; go: (address: string) => void; address: string; one: (over?: object) => object; slow?: boolean; answer: () => void; refreshed?: number };
@@ -54,6 +55,8 @@ test("PLT-60 the list, why the helper is silent, and stopping", { timeout: 120_0
   if (!await mountedBrowserAvailable()) return t.skip("No local Chromium or Chrome");
   const { page, broken, picture } = await open(t), box = page.getByTestId("owner-groups-v4"), text = () => box.innerText(), yes = page.getByTestId("owner-group-stop-yes"), title = c.askStop;
   assert.ok((await text()).includes(c.none)); for (const line of [...c.how, c.howTitle, c.howNote]) assert.ok((await text()).includes(line)); await picture("06-empty");
+  assert.equal(await page.getByTestId("owner-groups-line").count(), 0); await run(page, fake => fake.show({ linkLine: true })); await page.getByTestId("owner-groups-line").waitFor(); await picture("09-link-tip");
+  await page.getByRole("link", { name: staffLineCopy["zh-TW"].connect, exact: true }).click(); assert.equal(await run(page, fake => fake.address), "/m/account?panel=line"); await run(page, fake => fake.show({ linkLine: false }));
   await run(page, fake => fake.show({ groups: [fake.one(), fake.one({ id: "g2", name: "很長的群組名稱很長的群組名稱很長的群組名稱很長的群組名稱", silent: "channel" }), fake.one({ id: "g3", name: "第三個群組", silent: "off" })] })); await page.getByTestId("owner-groups").waitFor();
   for (const words of ["範例大樓屋主群", "2026/12/27 啟用", c.inUse, c.paused, c.channel, c.off]) assert.ok((await text()).includes(words), words); await picture("07-list");
   await button(page, `${c.stop} 範例大樓屋主群`).click(); await page.getByRole("heading", { name: title }).waitFor(); assert.ok((await page.locator("dialog[open]").innerText()).includes("範例大樓屋主群"), "which group"); await picture("08-ask-stop"); await button(page, c.cancel).click(); assert.equal(await yes.count(), 0); assert.equal(await run(page, fake => fake.calls.length), 0, "cancelling changes nothing");
