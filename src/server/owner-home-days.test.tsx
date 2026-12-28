@@ -26,7 +26,7 @@ test("PLT-60 我的物件: a payment with its day, in both designs; without the 
   const part = row({ status: "partial", remainingMinor: "400000", payment: day("partial") }); assert.match(text(<OwnerUnitsV4 result={{ state: "ready", rows: [part] }} locale="zh-TW" />), /部分已繳，還差 [^，]*4,000[^，]*，2026\/12\/5 到期/);
   // Past its day the page names no sum. The part that is confirmed is said all the same, as the group says it.
   for (const View of [OwnerUnitsView, OwnerUnitsV4]) assert.match(text(<View result={{ state: "ready", rows: [row({ payment: day("partial") })] }} locale="zh-TW" calendar="gregorian" />), /已確認部分繳款，其餘 .+ 到期/);
-  assert.match(statusText({ ...part, payment: day("partial", true) }, "en")!, /to go, due today$/); assert.match(statusText(row({ payment: day("reported") }), "en")!, /^Reported as paid on .+, waiting for confirmation$/);
+  assert.match(statusText({ ...part, payment: day("partial", true) }, "en")!, /to go, due today$/); assert.match(statusText(row({ payment: day("reported") }), "en")!, /^Reported paid on .+, to be confirmed$/);
   assert.match(renderToStaticMarkup(<OwnerUnitsV4 result={{ state: "ready", rows: [row({ payment: day("reported") })] }} locale="zh-TW" />), /b4-st mute/, "a waiting report is no alarm");
 });
 test("PLT-60 one home: each month with its day", () => {
