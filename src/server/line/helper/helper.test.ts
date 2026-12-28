@@ -207,7 +207,7 @@ test("PLT-60 no path from the helper to push, multicast, a direct message, Email
   const helper = ["node:crypto", "@/i18n/lanes/line-helper", "../../db", "../../errors", "../../b088-visit-rules", "../../cron-auth", "../group-link", "../liff-url", "../config", "../identity-hash", "../secrets"];
   // The owners' part is reached from one file, and is held to the same rules as the helper itself.
   const allowed = (folder: string, file: string) => new Set(folder === owners
-    ? [...(file === "members.ts" ? ["../identity-hash", "../recipient-crypto"] : file === "store.ts" ? ["../../legal-versions"] : []), "@/i18n/lanes/line-owner-group", "../../db", "../../money", "../../assistant/clean", "../group-link", "../liff-url", "../secrets", "../helper/ai-call", "../helper/messages"]
+    ? [...(file === "members.ts" ? ["../identity-hash", "../recipient-crypto"] : file === "store.ts" ? ["../../legal-versions"] : file === "places.ts" ? ["../helper/ai-text"] : file === "words.ts" ? ["../../format"] : []), "@/i18n/lanes/line-owner-group", "../../db", "../../money", "../../assistant/clean", "../group-link", "../liff-url", "../secrets", "../helper/ai-call", "../helper/messages"]
     : file === "respond.ts" ? [...helper, "../owner-group/read", "../owner-group/respond"] : helper);
   for (const folder of [dir, owners]) for (const file of filesOf(folder)) {
     const source = readFileSync(path.join(folder, file), "utf8");

@@ -1,10 +1,16 @@
+import type { OwnerAbout, OwnerPlace } from "./places";
 import type { OwnerReading, OwnerWish } from "./read";
 
 /** The day every message of the list is written on. */
 export const OWNER_CHECK_TODAY = "2026-12-26";
-export type OwnerCase = { id: number; wish: OwnerWish; month: string | null; text: string };
+/** The made-up homes of this group. The numbers behind them are their names, so that a result can be read. */
+const flat = (name: string, unit: string, room: string | null = null): OwnerPlace => ({ home: name, name, unit: `${name} ${unit}`, unitLabel: unit, room, roomLabel: room });
+export const OWNER_CHECK_PLACES: readonly OwnerPlace[] = [flat("範例小屋", "201"), flat("範例小屋", "302"), flat("範例小屋", "305"), flat("範例小屋", "A2"), flat("安和樓", "3F", "A"), flat("安和樓", "3F", "B"), flat("安和樓", "302")];
+/** What a question is about, as the rooms' names in OWNER_CHECK_PLACES. "all" = nothing was named, "elsewhere" = a place that isn't here. */
+type About = "all" | "elsewhere" | readonly string[];
+export type OwnerCase = { id: number; wish: OwnerWish; month: string | null; text: string; /** Undefined = nobody asks for it yet. */ about?: About };
 /** Made-up messages, no real person, place or account: what the reader has to say, the month it has to read, the message. */
-const LIST: [OwnerWish, string | null, string][] = [
+const LIST: [OwnerWish, string | null, string, About?][] = [
   ["report", "2026-11", "請問11月的報表好了嗎？"],
   ["report", "2026-11", "上個月的月報出來了沒"],
   ["report", null, "月報好了嗎"],
@@ -38,14 +44,14 @@ const LIST: [OwnerWish, string | null, string][] = [
   ["costs", null, "我要還你們的代墊款清單"],
   ["costs", "2026-11", "上個月的代墊費用明細還沒看到"],
   ["costs", null, "Do you have the receipts for what you paid for us?"],
-  ["paid", null, "302這個月繳了嗎"],
-  ["paid", "2026-12", "12月房租都收齊了嗎"],
-  ["paid", null, "還有誰沒繳"],
-  ["paid", null, "三樓那間房租進來了沒"],
-  ["paid", "2026-11", "上個月A2有補繳嗎"],
-  ["paid", null, "樓下那位租客這次有準時匯嗎"],
-  ["paid", null, "201的租金好像沒看到入帳，有繳嗎"],
-  ["paid", null, "Has room 302 paid this month?"],
+  ["paid", null, "302這個月繳了嗎", ["範例小屋 302", "安和樓 302"]],
+  ["paid", "2026-12", "12月房租都收齊了嗎", "all"],
+  ["paid", null, "還有誰沒繳", "all"],
+  ["paid", null, "三樓那間房租進來了沒", ["安和樓 3F/A", "安和樓 3F/B"]],
+  ["paid", "2026-11", "上個月A2有補繳嗎", ["範例小屋 A2"]],
+  ["paid", null, "樓下那位租客這次有準時匯嗎", "elsewhere"],
+  ["paid", null, "201的租金好像沒看到入帳，有繳嗎", ["範例小屋 201"]],
+  ["paid", null, "Has room 302 paid this month?", ["範例小屋 302", "安和樓 302"]],
   ["repair", null, "冷氣修好了嗎"],
   ["repair", null, "請問漏水那件現在是誰在處理"],
   ["repair", null, "那個熱水器師傅什麼時候去"],
@@ -61,7 +67,7 @@ const LIST: [OwnerWish, string | null, string][] = [
   ["report", "2026-11", "11月的報表"],
   ["none", null, "好了嗎"],
   ["none", null, "還有"],
-  ["paid", null, "302繳了沒"],
+  ["paid", null, "302繳了沒", ["範例小屋 302", "安和樓 302"]],
   ["none", null, "謝謝"],
   ["none", null, "在嗎"],
   ["none", null, "那個"],
@@ -155,22 +161,58 @@ const LIST: [OwnerWish, string | null, string][] = [
   ["none", null, "公司三節禮盒寄出了"],
   ["none", null, "Thanks a lot!"],
   ["none", null, "這張照片拍得不錯"],
+  ["paid", null, "範例小屋302繳了嗎", ["範例小屋 302"]],
+  ["paid", null, "安和樓的302有繳嗎", ["安和樓 302"]],
+  ["paid", "2026-12", "12月 305 繳了沒", ["範例小屋 305"]],
+  ["paid", null, "201跟305都繳了嗎", ["範例小屋 201", "範例小屋 305"]],
+  ["paid", null, "305室王大明繳了沒", ["範例小屋 305"]],
+  ["paid", null, "範例小屋都收齊了嗎", ["範例小屋 201", "範例小屋 302", "範例小屋 305", "範例小屋 A2"]],
+  ["paid", "2026-11", "上個月有誰還沒繳？", "all"],
+  ["paid", null, "3F-A的房租呢，繳了嗎", ["安和樓 3F/A"]],
+  ["paid", null, "3樓B房有匯了嗎", ["安和樓 3F/B"]],
+  ["paid", null, "808繳了嗎", "elsewhere"],
+  ["paid", null, "頂樓那戶房租繳了沒", "elsewhere"],
+  ["paid", null, "範例小屋的808這個月有繳嗎", "elsewhere"],
+  ["paid", "2026-10", "十月的房租大家都繳了嗎", "all"],
+  ["paid", null, "全部都繳清了嗎？", "all"],
+  ["paid", null, "請問a2房租收到了嗎", ["範例小屋 A2"]],
+  ["paid", null, "Who hasn't paid yet?", "all"],
+  ["paid", "2026-11", "Did 305 pay in November?", ["範例小屋 305"]],
+  ["paid", null, "305說匯了，有看到嗎", ["範例小屋 305"]],
+  ["report", "2026-11", "安和樓11月的月報好了嗎", ["安和樓 3F/A", "安和樓 3F/B", "安和樓 302"]],
+  ["report", null, "範例小屋的報表出來了沒", ["範例小屋 201", "範例小屋 302", "範例小屋 305", "範例小屋 A2"]],
+  ["report", "2026-11", "請問305上個月的月報好了嗎", ["範例小屋 305"]],
+  ["none", null, "302已經繳了喔"],
+  ["none", null, "305的押金要退多少"],
+  ["none", null, "201下個月要搬走了"],
+  ["none", null, "範例小屋今天沒水"],
+  ["none", null, "A2的租客人很好"],
+  ["none", null, "我剛剛去302看過了"],
+  ["none", null, "305請他明天繳"],
+  ["none", null, "302那位是做什麼工作的"],
+  ["none", null, "安和樓的房屋稅誰繳"],
 ];
-export const OWNER_CHECK_LIST: readonly OwnerCase[] = LIST.map(([wish, month, text], index) => ({ id: index + 1, wish, month, text }));
+export const OWNER_CHECK_LIST: readonly OwnerCase[] = LIST.map(([wish, month, text, about], index) => ({ id: index + 1, wish, month, text, about: about ?? (wish === "report" ? "all" : undefined) }));
+/** The answer of a reader that makes no mistake. */
+export const ownerExpected = (one: OwnerCase): OwnerRead => ({ wish: one.wish, month: one.month, places: [], elsewhere: false, about: { one: false, whole: false,
+  units: one.about === "elsewhere" ? [] : typeof one.about === "object" ? one.about.map(name => name.split("/")[0]) : null, rooms: one.about === "elsewhere" ? [] : typeof one.about === "object" ? one.about.map(name => name.split("/")[1] ?? null) : null } });
+const names = ({ units, rooms }: OwnerAbout) => units && units.map((unit, index) => `${unit}/${rooms?.[index] ?? ""}`).sort().join();
+type OwnerRead = OwnerReading & { about: OwnerAbout };
 
-export type OwnerJudged = { right: boolean; /** The group would hear something it didn't ask for. Never allowed. */ spoke: boolean; /** The right question about another month than was said. Never allowed. */ month: boolean };
+export type OwnerJudged = { right: boolean; /** The group would hear something it didn't ask for. Never allowed. */ spoke: boolean; /** The right question about another month than was said. Never allowed. */ month: boolean; /** The right question about another room than was said. Never allowed. */ place: boolean };
 /** Null = nothing came back, which is silence. A month nobody named is wrong too. */
-export function judgeOwner(one: OwnerCase, got: OwnerReading | null): OwnerJudged {
+export function judgeOwner(one: OwnerCase, got: OwnerRead | null): OwnerJudged {
   const wish = got?.wish ?? "none", month = got?.month ?? null, same = wish === one.wish, answered = wish !== "none";
   const otherMonth = same && answered && month !== one.month;
-  return { right: same && !otherMonth, spoke: answered && !same, month: otherMonth };
+  const otherPlace = same && answered && one.about !== undefined && names(got!.about) !== names(ownerExpected(one).about);
+  return { right: same && !otherMonth && !otherPlace, spoke: answered && !same, month: otherMonth, place: otherPlace };
 }
 export type OwnerResult = { id: number; readings: readonly OwnerJudged[] };
-/** Passed: every message read three times, never a wrong word and never a wrong month, and at least nine of ten questions right each time. */
+/** Passed: every message read three times, never a wrong word, a wrong month or a wrong room, and at least nine of ten questions right each time. */
 export function ownerVerdict(results: readonly OwnerResult[]) {
   const seen = new Map(results.map(one => [one.id, one.readings])), whole = (id: number) => (seen.get(id)?.length ?? 0) >= 3;
   const ids = (test: (id: number) => boolean) => OWNER_CHECK_LIST.filter(one => test(one.id)).map(one => one.id);
-  const missing = ids(id => !whole(id)), spoke = ids(id => !!seen.get(id)?.some(one => one.spoke)), month = ids(id => !!seen.get(id)?.some(one => one.month));
+  const missing = ids(id => !whole(id)), spoke = ids(id => !!seen.get(id)?.some(one => one.spoke)), month = ids(id => !!seen.get(id)?.some(one => one.month)), place = ids(id => !!seen.get(id)?.some(one => one.place));
   const asked = OWNER_CHECK_LIST.filter(one => one.wish !== "none"), right = asked.filter(one => whole(one.id) && seen.get(one.id)!.every(reading => reading.right)).length;
-  return { passed: !missing.length && !spoke.length && !month.length && right >= asked.length * 0.9, missing, spoke, month, right, of: asked.length };
+  return { passed: !missing.length && !spoke.length && !month.length && !place.length && right >= asked.length * 0.9, missing, spoke, month, place, right, of: asked.length };
 }

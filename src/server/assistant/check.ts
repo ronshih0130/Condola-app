@@ -5,7 +5,7 @@ import { helperWindow } from "../line/helper/config";
 import { ABILITIES } from "./abilities";
 import { CHECK_LIST, CHECK_TODAY, judge, type Judged } from "./check-list";
 import { createReader } from "./reader";
-import { judgeOwner, OWNER_CHECK_LIST, OWNER_CHECK_TODAY, type OwnerJudged } from "../line/owner-group/check-list";
+import { judgeOwner, OWNER_CHECK_LIST, OWNER_CHECK_PLACES, OWNER_CHECK_TODAY, type OwnerJudged } from "../line/owner-group/check-list";
 import { readOwnerWish } from "../line/owner-group/read";
 
 const PART = 8, AT_ONCE = 4, READINGS = 3, WAIT_MS = 12_000;
@@ -45,5 +45,5 @@ export const runAbilityCheck = (request: Request, deps: CheckDeps = {}) =>
   });
 /** The list for groups of owners: `?list=owners`. */
 export const runOwnerCheck = (request: Request, deps: CheckDeps = {}) =>
-  runCheck(request, deps, OWNER_CHECK_LIST, one => ({ wish: one.wish, month: one.month }), async (one, reader, signal): Promise<OwnerJudged> =>
-    judgeOwner(one, await readOwnerWish({ text: one.text, today: OWNER_CHECK_TODAY, mayRead: async () => true, signal }, reader)));
+  runCheck(request, deps, OWNER_CHECK_LIST, one => ({ wish: one.wish, month: one.month, about: one.about }), async (one, reader, signal): Promise<OwnerJudged> =>
+    judgeOwner(one, await readOwnerWish({ text: one.text, today: OWNER_CHECK_TODAY, places: OWNER_CHECK_PLACES, mayRead: async () => true, signal }, reader)));

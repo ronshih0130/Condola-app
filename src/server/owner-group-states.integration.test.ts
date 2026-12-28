@@ -1,0 +1,203 @@
+// PLT-60 (20270101000040): how a rent stands in a month and whether a report is there, for a LINE group of owners and for the owner's page. The real functions; every name and id is made up.
+import "./legal-texts-test-loader";
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { Client } from "pg";
+import { decisionSession, syntheticOwner } from "./b062-owner-payments.test.fixture";
+import { asApiRole } from "./esign/line-source-guard.test";
+import { ORG_ID, ORG2_ID, USERS } from "./ids";
+import { OWNER_GROUP_NOTICE_VERSION as NOTICE } from "./line/owner-group/store";
+import { cloneTestDatabase } from "./test-database-clone";
+import { disposableDbUrl } from "./test-disposable-db";
+
+disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+const originalUrl = process.env.DATABASE_URL!, NAME = "20270101000040_owner_group_states", POLICY = "test-policy-names-groups-and-ai";
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined, db: Client, channel: string, today: string;
+const q = async <T extends object = Record<string, unknown>>(sql: string, values: unknown[] = []) => (await db.query(sql, values)).rows as T[];
+const one = async <T = string>(sql: string, values: unknown[] = []) => Object.values((await q(sql, values))[0])[0] as T;
+const hex = () => randomBytes(32).toString("hex"), ago = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+type Who = { user: string; org?: string; env?: string };
+async function as<T>(who: Who | "service_role" | "anon", sql: string, values: unknown[] = []): Promise<T> {
+  const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect();
+  try {
+    await c.query("BEGIN");
+    if (typeof who === "object") await c.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claim.role','authenticated',true),set_config('app.active_org_id',$2,true),set_config('app.env',$3,true)", [who.user, who.org ?? ORG_ID, who.env ?? "live"]);
+    await asApiRole(c, typeof who === "object" ? "authenticated" : who);
+    const value = (await c.query(sql, values)).rows[0]?.v as T; await c.query("COMMIT"); return value;
+  } finally { await c.end(); }
+}
+
+type Link = { line: string; identity: string };
+type Person = Link & { contact: string; user: string; home: string };
+type Group = { id: string; hash: string };
+const home = (org = ORG_ID) => one("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW','TWD','Asia/Taipei') RETURNING id::text", [org, `Synthetic ${randomUUID()}`]);
+const owns = (contact: string, property: string, org = ORG_ID) => q("INSERT INTO property_owners(org_id,property_id,owner_contact_id,is_primary,effective_from) VALUES($1,$2,$3,false,$4::date-400)", [org, property, contact, today]);
+/** Connected, with a number the server could ask LINE about. It is no real one: only its form is right. */
+async function connect(contact: string, user: string, persona: string, org = ORG_ID): Promise<Link> {
+  const line = hex(), identity = await one("INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona) VALUES($1,$2,$3,$4) RETURNING id::text", [channel, line, user, persona]);
+  const link = await one("INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,login_identity_id,identity_verified_at,persona,is_friend) VALUES($1,$2,$3,'linked',now(),$4,now(),$5,true) RETURNING id::text", [org, contact, channel, identity, persona]);
+  await q("INSERT INTO app.b137_line_recipients(link_id,identity_id,provider_user_hash,provider_id,recipient_id) SELECT $1,$2,$3,line_provider_id,$4 FROM line_channels WHERE id=$5", [link, identity, line, `v1:${"A".repeat(82)}`, channel]);
+  return { line, identity };
+}
+async function owner(org = ORG_ID): Promise<Person> {
+  const made = await syntheticOwner(db, org), user = made.session.userId, property = await home(org); await owns(made.contact, property, org);
+  return { contact: made.contact, user, home: property, ...await connect(made.contact, user, "owner", org) };
+}
+/** Somebody who rents this home and is connected as a tenant. */
+async function tenantOf(property: string, contact?: string) {
+  const unit = await one("INSERT INTO units(org_id,property_id,label) VALUES($1,$2,'1F') RETURNING id::text", [ORG_ID, property]);
+  const lease = await one("INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,status,esign_status) VALUES($1,$2,$3,$3,$4::date-30,$4::date+300,'TWD',0,'active','imported') RETURNING id::text", [ORG_ID, property, unit, today]);
+  let person: { contact: string; user: string } & Partial<Link>;
+  if (contact) person = { contact, user: await one("SELECT user_id::text FROM contacts WHERE id=$1", [contact]) };
+  else { const made = await syntheticOwner(db); person = { contact: made.contact, user: made.session.userId }; await q("UPDATE contacts SET is_owner=false,is_tenant=true WHERE id=$1", [made.contact]); Object.assign(person, await connect(made.contact, person.user, "tenant")); }
+  await q("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, lease, person.contact]); return { ...person, lease } as { contact: string; user: string; lease: string } & Link;
+}
+/** A group that is started and told an hour ago. */
+async function group(hash = hex()): Promise<Group> {
+  return { hash, id: await one(`INSERT INTO app.owner_groups(org_id,line_channel_id,group_hash,token_hash,joined_at,shown_name,started_at,told_version,told_at)
+    VALUES($1,$2,$3,$4,now()-interval '30 hours','Synthetic group',now()-interval '29 hours',$5,now()-interval '29 hours') RETURNING id::text`, [ORG_ID, channel, hash, hex(), NOTICE]) };
+}
+const heard = (g: Group, line: string | null, at = new Date(), policies = [POLICY]) => as<{ do: string; stop?: boolean } | null>("service_role", "SELECT app.owner_group_heard($1,$2,$3,$4,$5,$6) v", [channel, g.hash, line, at, NOTICE, policies]);
+const moved = (g: { hash: string }, people: string[], left: boolean, at = new Date()) => as<{ do: string; round?: number } | null>("service_role", "SELECT app.owner_group_moved($1,$2,$3,$4,$5) v", [channel, g.hash, people, left, at]);
+const asked = (g: Group, inside: string[], outside: string[], at = new Date()) => as("service_role", "SELECT app.owner_group_asked($1,$2::uuid[],$3::uuid[],$4) v", [g.id, inside, outside, at]);
+test.before(async () => {
+  clone = await cloneTestDatabase(); process.env.DATABASE_URL = clone.url; db = new Client({ connectionString: clone.url }); await db.connect();
+  for (const key of ["line_platform", "owner_group", "vendor_account"]) await q("INSERT INTO platform_settings(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID, ORG2_ID] })]);
+  await q(`UPDATE organizations SET feature_flags=feature_flags||'{"line_platform":true,"owner_group":true,"vendor_account":true,"brand_v2":true,"brand_v3":true,"brand_v4":true}'::jsonb WHERE id=ANY($1::uuid[])`, [[ORG_ID, ORG2_ID]]);
+  channel = await one("SELECT id::text FROM line_channels WHERE mode='platform_default' AND is_active");
+  await q("UPDATE line_channels SET liff_id_tenant='local-tenant' WHERE id=$1", [channel]); await q("SELECT app.b033_channel_verify($1)", [channel]);
+  today = await one("SELECT (now() AT TIME ZONE timezone)::date::text FROM organizations WHERE id=$1", [ORG_ID]); await decisionSession(db, USERS.admin, "staff", "admin");
+});
+test.after(async () => { await db?.end(); try { await clone?.cleanup(); } finally { process.env.DATABASE_URL = originalUrl; } });
+
+/** YYYY-MM-DD, the n-th month from this one. */
+const month = (n: number, day = "01") => `${new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1 + n, 1)).toISOString().slice(0, 7)}-${day}`;
+const unit = (property: string, label: string, mode = "whole_unit") => one("INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,$3,$4) RETURNING id::text", [ORG_ID, property, label, mode]);
+const room = (of: string, label: string) => one("INSERT INTO rooms(org_id,unit_id,label) VALUES($1,$2,$3) RETURNING id::text", [ORG_ID, of, label]);
+const lease = (property: string, of: string, into: string | null = null, { status = "active", start = "2001-01-01" } = {}) => one(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,target_room_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
+  VALUES($1,$2,$3,$4,$5,$6,'imported',$7::date,'2099-12-31','TWD',1200000) RETURNING id::text`, [ORG_ID, property, of, into ? null : of, into, status, start]);
+/** A sent bill of one month, `due` days from today. */
+async function bill(of: string, from = month(0), { total = 1200000, due = -3, to = "", status = "open" } = {}) {
+  const id = await one(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,period_end,status)
+    SELECT $1,property_id,id,$3,'TWD',$4::date+$5::int,$6::date,coalesce(nullif($7,'')::date,($6::date+interval '1 month')::date-1),$8 FROM leases WHERE id=$2 RETURNING id::text`, [ORG_ID, of, randomUUID(), today, due, from, to, status]);
+  await q("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',$3::bigint,$3::bigint)", [ORG_ID, id, total]); return id;
+}
+async function paid(of: string, invoice: string | null, amount: number, on: string, status = "confirmed") {
+  const id = await one(`INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source,confirmed_by,confirmed_at,rejected_reason)
+    SELECT $1,property_id,id,'TWD',$3,$4::date,'bank_transfer',$5::payment_status,CASE WHEN $5='confirmed' THEN 'manager_entry' ELSE 'tenant_portal' END::payment_source,CASE WHEN $5='confirmed' THEN $6::uuid END,CASE WHEN $5='confirmed' THEN now() END,CASE WHEN $5='rejected' THEN 'Synthetic' END
+    FROM leases WHERE id=$2 RETURNING id::text`, [ORG_ID, of, amount, on, status, USERS.admin]);
+  if (invoice) await q("INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor) VALUES($1,$2,$3,$4)", [ORG_ID, id, invoice, amount]); return id;
+}
+type State = { unit: string; room: string | null; state: string; day: string | null; billed: boolean; rest: string | null };
+const states = (homes: string[], months: string[] | null = null) => q<State>("SELECT unit_id::text unit,room_id::text room,state,day::text,billed,rest_minor::text rest FROM app.owner_space_month($1,$2::uuid[],$3::date[])", [ORG_ID, homes, months]);
+const state = async (home: string, months: string[] | null = null) => { const rows = await states([home], months); assert.equal(rows.length, 1); return [rows[0].state, rows[0].day, rows[0].rest]; };
+
+type Room = { name: string; state: string; day?: string; rest?: string; currency?: string };
+type Facts = { kind: string; month?: string; rooms?: Room[]; state?: string; day?: string; sum?: string; currency?: string };
+type Ask = { question?: string; month?: string | null; units?: string[] | null; rooms?: (string | null)[] | null; one?: boolean; sums?: boolean; line?: string | null; policies?: string[] };
+const args = (g: Group, { question = "paid", month: when = null, units = null, rooms = units && units.map(() => null), one: single = false, sums = false, line = null, policies = [POLICY] }: Ask) => [channel, g.hash, line, new Date(), NOTICE, policies, question, when, units, rooms, single, sums];
+const reply = (g: Group, ask: Ask = {}) => as<{ id: string; orgId: string; facts: Facts } | null>("service_role", "SELECT app.owner_group_reply($1,$2,$3,$4,$5,$6,$7,$8,$9::uuid[],$10::uuid[],$11,$12) v", args(g, ask));
+const holds = (g: Group, id: string, ask: Ask = {}) => as<boolean>("service_role", "SELECT app.owner_group_reply_holds($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::uuid[],$11::uuid[],$12,$13) v", [id, ...args(g, ask)]);
+/** The facts alone, as if nothing had been asked before. */
+const facts = async (g: Group, ask: Ask = {}) => { await q("DELETE FROM app.owner_group_answers"); await q("DELETE FROM app.owner_group_days"); return (await reply(g, ask))?.facts ?? null; };
+/** A group with these owners in it, just seen there. */
+async function groupOf(...people: Person[]) { const g = await group(); for (const person of people) await heard(g, person.line); return g; }
+const amounts = async (on: boolean) => {
+  await q("INSERT INTO platform_settings(key,value) VALUES('owner_group_amounts',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [JSON.stringify({ enabled: on, allowed_org_ids: [ORG_ID] })]);
+  await q("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('owner_group_amounts',$2::boolean) WHERE id=$1", [ORG_ID, on]);
+};
+
+test("PLT-60 a room in a month: paid, open, a part, a waiting report, no bill, nobody there", async () => {
+  const at = await home(), of = await unit(at, "302"); assert.deepEqual(await state(at), ["vacant", null, null]); const rents = await lease(at, of); assert.deepEqual(await state(at), ["no_bill", null, null]);
+  await bill(rents, month(0), { status: "draft" }); assert.deepEqual(await state(at), ["no_bill", null, null], "a draft is no bill");
+  const due = await one("SELECT ($1::date-3)::text", [today]), before = await one("SELECT ($1::date-1)::text", [today]), one_ = await bill(rents); assert.deepEqual(await state(at), ["open", due, null]);
+  await paid(rents, null, 1200000, before, "rejected"); assert.deepEqual((await state(at))[0], "open", "a refused report isn't waiting"); const waits = await paid(rents, null, 1200000, before, "submitted"); assert.deepEqual(await state(at), ["reported", before, null]);
+  assert.deepEqual(await state(at, [month(-1)]), ["unclear", null, null], "a past month without a bill"); await q("UPDATE payments SET status='rejected',rejected_reason='Synthetic' WHERE id=$1", [waits]);
+  await paid(rents, one_, 800000, before); assert.deepEqual(await state(at), ["partial", due, "400000"]); const later = await bill(rents, month(0), { total: 100000, due: 5 }); assert.deepEqual(await state(at), ["partial", due, "500000"], "two bills of a month are one answer, with the first day due");
+  await paid(rents, one_, 400000, today); assert.deepEqual(await state(at), ["partial", await one("SELECT ($1::date+5)::text", [today]), "100000"]); await paid(rents, later, 100000, before); assert.deepEqual(await state(at), ["paid", today, null], "the day of the last payment");
+  await paid(rents, null, 5000, today, "submitted"); assert.equal((await state(at))[0], "paid", "what is fully confirmed stays so"); assert.deepEqual((await states([at], [month(0), month(-1), month(0, "15")])).length, 2, "each month once");
+});
+test("PLT-60 a room in a month: where the words would be wrong it says so, and doesn't guess", async () => {
+  const fresh = async () => { const at = await home(), of = await unit(at, "302"), rents = await lease(at, of); return { at, of, rents }; };
+  const a = await fresh(), used = await bill(a.rents); await q("ALTER TABLE invoices DISABLE TRIGGER USER"); try { await q("UPDATE invoices SET deposit_settled_minor=100 WHERE id=$1", [used]); } finally { await q("ALTER TABLE invoices ENABLE TRIGGER USER"); } assert.equal((await state(a.at))[0], "unclear", "a deposit was used");
+  const b = await fresh(); await bill(b.rents, month(-1), { to: month(1, "05") }); assert.equal((await state(b.at))[0], "unclear", "one bill for several months"); assert.equal((await state(b.at, [month(-1)]))[0], "open");
+  const c = await fresh(), old = await lease(c.at, c.of, null, { status: "ended", start: "2000-01-01" }); await bill(c.rents); assert.equal((await state(c.at))[0], "open"); await bill(old); assert.equal((await state(c.at))[0], "unclear", "two leases with a bill in the month");
+  const d = await home(), empty = await unit(d, "303"); await lease(d, empty, null, { start: month(1) }); assert.equal((await state(d))[0], "unclear", "somebody is about to move in");
+});
+test("PLT-60 rooms of one flat stand for themselves, archived ones are left out, and only the homes that were asked for", async () => {
+  const at = await home(), other = await home(), flat = await unit(at, "3F", "by_room"), a = await room(flat, "A"), b = await room(flat, "B"), gone = await room(flat, "X"); await unit(other, "1F"); await q("UPDATE rooms SET archived_at=now() WHERE id=$1", [gone]);
+  await bill(await lease(at, flat, a)); assert.deepEqual((await states([at])).map(row => [row.room, row.state, row.billed]).sort(), [[a, "open", true], [b, "vacant", false]].sort()); assert.equal((await states([at, other])).length, 3); assert.deepEqual(await states([]), []);
+  await q("UPDATE properties SET archived_at=now() WHERE id=$1", [other]); assert.equal((await states([at, other])).length, 2); assert.equal((await q("SELECT 1 FROM app.owner_space_month($1,$2::uuid[],NULL)", [ORG2_ID, [at]])).length, 0, "another company");
+});
+test("PLT-60 the group hears how its rooms stand: one, a home, all; sums only when the switch and the notice both say so", async () => {
+  const a = await owner(), of = await unit(a.home, "302"), next = await unit(a.home, "305"), rents = await lease(a.home, of), invoice = await bill(rents), g = await groupOf(a), due = await one("SELECT ($1::date-3)::text", [today]), now = month(0).slice(0, 7); await paid(rents, invoice, 800000, today);
+  assert.deepEqual(await facts(g, { units: [of] }), { kind: "rooms", month: now, rooms: [{ name: "302", state: "partial", day: due, billed: true }] }); assert.deepEqual((await facts(g))!.rooms!.map(row => [row.name, row.state]), [["302", "partial"], ["305", "vacant"]]);
+  await amounts(true);
+  try { assert.equal((await facts(g, { units: [of] }))!.rooms![0].rest, undefined, "not without the notice"); assert.deepEqual((await facts(g, { units: [of], sums: true }))!.rooms![0], { name: "302", state: "partial", day: due, billed: true, rest: "400000", currency: "TWD" }); } finally { await amounts(false); }
+  assert.equal((await facts(g, { units: [of], sums: true }))!.rooms![0].rest, undefined, "not without the switch"); assert.doesNotMatch(JSON.stringify(await reply(g, { units: [next], sums: true })), /1200000|400000|Synthetic (?:owner|rent)/);
+  const b = await owner(), second = await unit(b.home, "302"); await heard(g, b.line); const both = (await facts(g))!.rooms!; assert.equal(both.length, 3); assert.ok(both.every(row => / 30[25]$/.test(row.name) && row.name.startsWith("Synthetic ")), "with two homes each room says which");
+  assert.deepEqual(await facts(g, { units: [of, second], one: true }), { kind: "which" }, "302 is two rooms"); assert.equal((await facts(g, { units: [of, second] }))!.rooms!.length, 2, "two were named");
+});
+test("PLT-60 a home that isn't this group's gets the same words as one that doesn't exist, whatever is handed in", async () => {
+  const a = await owner(), b = await owner(), mine = await unit(a.home, "302"), theirs = await unit(b.home, "302"), flat = await unit(a.home, "3F", "by_room"), inside = await room(flat, "A"), g = await groupOf(a); await bill(await lease(b.home, theirs));
+  for (const units of [[theirs], [randomUUID()], []]) for (const question of ["paid", "report"]) assert.deepEqual(await facts(g, { units, question }), { kind: "nowhere" }, question);
+  assert.deepEqual((await facts(g, { units: [mine, theirs] }))!.rooms!.map(row => row.name), ["302"]); assert.deepEqual(await facts(g, { units: [mine], rooms: [inside] }), { kind: "nowhere" }, "a room of another flat"); assert.equal((await facts(g, { units: [flat], rooms: [inside] }))!.rooms![0].name, "3F A");
+  const places = await as<{ unit: string; room: string | null; name: string }[]>("service_role", "SELECT app.owner_group_places($1) v", [g.id]); assert.deepEqual(places.map(row => row.room ?? row.unit).sort(), [mine, inside].sort());
+  await q("UPDATE app.owner_groups SET ended_at=now(),ended_why='staff',shown_name=NULL WHERE id=$1", [g.id]); assert.equal(await as("service_role", "SELECT app.owner_group_places($1) v", [g.id]), null); assert.equal(await reply(g), null);
+});
+test("PLT-60 no state while a tenant may read it, while LINE has to be asked, or when the last sign is too old", async () => {
+  const a = await owner(), of = await unit(a.home, "302"); await bill(await lease(a.home, of)); const g = await groupOf(a), button = { kind: "button", month: month(0).slice(0, 7) }; assert.equal((await facts(g))!.kind, "rooms");
+  const tenant = await tenantOf(a.home); assert.deepEqual(await facts(g), button, "nobody has asked LINE about this tenant"); await asked(g, [], [tenant.identity]); assert.equal((await facts(g))!.kind, "rooms", "not in the group");
+  await moved(g, [tenant.line], false); await q("UPDATE app.owner_groups SET told_at=now()-interval '1 minute',told_version=$2 WHERE id=$1", [g.id, NOTICE]); assert.deepEqual(await facts(g), button, "in the group"); assert.deepEqual(await facts(g, { question: "report" }), { ...button, month: month(-1).slice(0, 7) });
+  assert.deepEqual(await facts(g, { units: [randomUUID()] }), button, "and then nothing says whether a home is here"); await moved(g, [tenant.line], true); assert.equal((await facts(g))!.kind, "rooms");
+  await q("UPDATE app.owner_group_people SET seen_at=seen_at-interval '25 hours' WHERE group_id=$1 AND identity_id=$2", [g.id, a.identity]); assert.deepEqual(await facts(g), button, "an owner we haven't seen for a day"); await heard(g, a.line); assert.equal((await facts(g))!.kind, "rooms");
+  await moved(g, [a.line], true); assert.equal(await facts(g), null, "no owner left"); assert.equal(await facts(await group()), null);
+});
+test("PLT-60 this month and the one before, and no report of a month that isn't over", async () => {
+  const a = await owner(); await lease(a.home, await unit(a.home, "302")); const g = await groupOf(a), [now, last] = [month(0).slice(0, 7), month(-1).slice(0, 7)];
+  for (const far of [-2, -12, 1]) for (const question of ["paid", "report"]) assert.deepEqual(await facts(g, { question, month: month(far) }), { kind: "months", from: last, to: now }); assert.deepEqual(await facts(g, { question: "report", month: month(0) }), { kind: "running", month: now });
+  assert.equal((await facts(g, { month: month(-1) }))!.month, last); assert.equal((await facts(g, { question: "report" }))!.month, last, "without a month the last full one"); assert.deepEqual(await facts(g, { question: "repair" }), { kind: "button" });
+  for (const question of ["called", "rents", ""]) assert.equal(await facts(g, { question }), null, question); assert.equal(await facts(g, { policies: [] }), null, "no policy says so");
+});
+async function report(contact: string, homes: string[], { status = "issued", closing = null as string | null, at = month(-1), currency = "TWD" } = {}) {
+  await q("BEGIN");
+  try {
+    const id = await one("INSERT INTO owner_statements(org_id,owner_contact_id,currency,period_start,period_end,status,issued_at) SELECT $1,$2,$3,$4::date,($4::date+interval '1 month')::date-1,$5::statement_status,CASE WHEN $5='issued' THEN now() END RETURNING id::text", [ORG_ID, contact, currency, at, status]);
+    for (const property of homes) await q("INSERT INTO owner_statement_lines(org_id,statement_id,property_id,line_type,description,amount_minor) VALUES($1,$2,$3,'adjustment','Synthetic',0)", [ORG_ID, id, property]);
+    if (closing !== null) await q(`INSERT INTO app.owner_statement_details(org_id,statement_id,version_id,detail) SELECT $1,s.id,NULL,jsonb_build_object('owner_contact_id',s.owner_contact_id,'properties',$3::jsonb,'lines','[]'::jsonb,'receipts','[]'::jsonb,'transfers','[]'::jsonb,'deposits','[]'::jsonb,'deposit','0',
+      'snapshot',jsonb_build_object('statement_id',s.id,'currency',s.currency,'period_start',s.period_start,'period_end',s.period_end,'closing_minor',$4::text,'calculation_policy','calc-s3-v1')) FROM owner_statements s WHERE s.id=$2`, [ORG_ID, id, JSON.stringify(homes), closing]);
+    await q("COMMIT"); return id;
+  } catch (error) { await q("ROLLBACK"); throw error; }
+}
+test("PLT-60 a report: ready with its day, not yet, or the button; its sum is one owner's and never below zero", async () => {
+  const a = await owner(), of = await unit(a.home, "302"), g = await groupOf(a), when = month(-1).slice(0, 7), ask = { question: "report" }, button = { kind: "button", month: when };
+  assert.deepEqual(await facts(g, ask), button, "nothing was let"); await lease(a.home, of); assert.deepEqual(await facts(g, ask), { kind: "report", month: when, state: "not_yet" });
+  const draft = await report(a.contact, [a.home], { status: "draft" }); assert.deepEqual(await facts(g, ask), button, "a draft"); await q("UPDATE owner_statements SET status='void' WHERE id=$1", [draft]); assert.deepEqual(await facts(g, ask), button, "withdrawn");
+  await report(a.contact, [a.home], { closing: "3245000" }); const ready = { kind: "report", month: when, state: "ready", day: today }; assert.deepEqual(await facts(g, ask), ready); assert.deepEqual(await facts(g, { ...ask, units: [of] }), ready, "asked with a room");
+  await amounts(true);
+  try {
+    assert.deepEqual(await facts(g, { ...ask, sums: true }), { ...ready, sum: "3245000", currency: "TWD" });
+    for (const closing of ["-100", null]) { const b = await owner(), h = await groupOf(b); await lease(b.home, await unit(b.home, "1")); await report(b.contact, [b.home], { closing }); assert.deepEqual(await facts(h, { ...ask, sums: true }), ready, `${closing}: its page leads with no sum we could say`); }
+    const c = await owner(); await lease(c.home, await unit(c.home, "7")); await heard(g, c.line); assert.deepEqual(await facts(g, { ...ask, sums: true }), { kind: "which_report", month: when }, "one has it, the other doesn't"); await report(c.contact, [c.home], { closing: "100" });
+    assert.deepEqual(await facts(g, { ...ask, sums: true }), { kind: "which_report", month: when }, "two sums are two answers"); assert.deepEqual(await facts(g, ask), ready, "without sums it is the same sentence for both"); assert.equal((await facts(g, { ...ask, sums: true, units: [of] }))!.sum, "3245000");
+  } finally { await amounts(false); }
+  const d = await owner(), hidden = await home(), h = await groupOf(d); await lease(d.home, await unit(d.home, "1")); await report(d.contact, [d.home, hidden]); assert.deepEqual(await facts(h, ask), button, "it is also about a home that isn't theirs");
+});
+test("PLT-60 the same question isn't answered twice in ten minutes, another room and another state are; what changed stops the reply", async () => {
+  const a = await owner(), of = await unit(a.home, "302"), other = await unit(a.home, "305"), rents = await lease(a.home, of), invoice = await bill(rents); await lease(a.home, other); const g = await groupOf(a), ask = { units: [of] };
+  const first = (await reply(g, ask))!; assert.equal(first.orgId, ORG_ID); assert.equal(await reply(g, ask), null, "on its way"); assert.ok(await reply(g, { units: [other] }), "another room"); assert.equal(await holds(g, first.id, ask), true); assert.equal(await holds(g, first.id, { units: [other] }), false); assert.equal(await holds(await groupOf(a), first.id, ask), false, "another group");
+  await as("service_role", "SELECT app.owner_group_answered($1) v", [first.id]); assert.equal(await holds(g, first.id, ask), false, "sent once"); await q("UPDATE app.owner_group_answers SET created_at=created_at-interval '9 minutes',accepted_at=accepted_at-interval '9 minutes'"); assert.equal(await reply(g, ask), null);
+  await paid(rents, invoice, 1200000, today); const second = (await reply(g, ask))!; assert.equal(second.facts.rooms![0].state, "paid", "news is said at once"); await bill(rents, month(0), { total: 5000 }); assert.equal(await holds(g, second.id, ask), false, "changed since");
+  const third = (await reply(g, ask))!; assert.equal(await holds(g, third.id, ask), true); const tenant = await tenantOf(a.home); assert.equal(await holds(g, third.id, ask), false, "a tenant nobody has asked LINE about"); await asked(g, [], [tenant.identity]); assert.equal(await holds(g, third.id, ask), true);
+  await q("UPDATE app.owner_group_days SET answer_count=30 WHERE group_id=$1", [g.id]); assert.equal(await reply(g), null, "the day is full"); assert.deepEqual(Object.keys((await q("SELECT * FROM app.owner_group_answers"))[0]).sort(), ["about", "accepted_at", "created_at", "group_id", "id", "month", "question", "said"]);
+});
+test("PLT-60 only the server has these doors, and the undo takes them away and leaves the rest", async () => {
+  const a = await owner(), g = await groupOf(a), SERVER = ["owner_group_places", "owner_group_reply", "owner_group_reply_holds", "owner_space_month"], INSIDE = ["owner_group_amounts_on", "owner_group_facts", "owner_group_report", "owner_report_shown"];
+  const doors = () => q("SELECT proname::text name,has_function_privilege('anon',oid,'EXECUTE') a,has_function_privilege('authenticated',oid,'EXECUTE') u,has_function_privilege('service_role',oid,'EXECUTE') s FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname=ANY($1) ORDER BY 1", [[...SERVER, ...INSIDE]]);
+  const now = await doors(); assert.deepEqual(now, [...SERVER, ...INSIDE].sort().map(name => ({ name, a: false, u: false, s: SERVER.includes(name) }))); for (const who of [{ user: a.user }, "anon"] as const) await assert.rejects(as(who, `SELECT app.owner_group_places('${g.id}') v`), { code: "42501" });
+  await db.query(readFileSync(`scripts/rollback/${NAME}.sql`, "utf8")); assert.deepEqual(await doors(), []); assert.equal((await heard(g, a.line))!.do, "read", "the group goes on");
+  assert.ok(await as("service_role", "SELECT app.owner_group_answer($1,$2,$3,now(),$4,$5,'paid',NULL) v", [channel, g.hash, a.line, NOTICE, [POLICY]]), "and so do the answers of the version before");
+  await db.query(readFileSync(`supabase/migrations/${NAME}.sql`, "utf8")); assert.deepEqual(await doors(), now);
+});

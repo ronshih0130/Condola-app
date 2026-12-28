@@ -27,7 +27,7 @@ export function OwnerUnitsV4({ result, locale, calendar, anchorProperty, summary
   const paid = result.rows.filter(row => row.status === "paid"), folded = paid.length > 1 ? paid : [], open = result.rows.filter(row => !folded.includes(row));
   const line = (row: OwnerUnitRow) => {
     const next = shownNext(row), lease = row.status === "vacant" ? next : row, status = rowWords(row, locale, calendar);
-    const tone = row.status === "overdue" ? " danger" : row.status === "partial" ? " warn" : " mute";
+    const tone = row.payment?.state === "reported" ? " mute" : row.status === "overdue" ? " danger" : row.status === "partial" ? " warn" : " mute";
     const body = <><span><b>{displaySampleName(`${row.property} ${row.space}`)}</b>
       {lease ? <span className="b4-m">{lease.tenant === null ? c.tenantHidden : displaySampleName(lease.tenant)}</span> : null}
       {status ? <span className={`b4-st${tone}`}>{status}</span> : null}</span>

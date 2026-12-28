@@ -1061,6 +1061,24 @@ flags:
     org_override: "organizations.feature_flags.owner_group must be boolean true; missing or malformed is OFF"
     activation: "PLT-60: a LINE group of owners. Only after line_group_leave is on, and only for a company on the shared LINE account and on 4.0: without it no button is sent and no group starts. Added to a group, the account shows a button; an admin or manager starts the group on the signed-in page; the helper says its notice with the next message and answers three questions with a button to a signed-in page. Replies only. AI at most US$0.10 of the shared US$1, of which it can't use more. Nobody's words are read before an approved policy names groups (OWNER_GROUP_POLICIES is empty). Made-up homes and Ron's test group only; a real group needs Ron's agreement on the day, his approved policy text and everybody's knowledge"
 
+  owner_group_amounts:
+    owner: Ron
+    expires_at: "2027-06-30T23:59:59-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.owner_group_amounts enabled must be boolean true and allowed_org_ids must name the company; missing or malformed is OFF. No row is seeded"
+    org_override: "organizations.feature_flags.owner_group_amounts must be boolean true; missing or malformed is OFF"
+    activation: "PLT-60: sums in the answers of a LINE group of owners: what a report's page leads with, and the open rest of a bill that is partly paid. Everybody in the group reads them. Off, the database hands none out. It also needs a notice that says so (OWNER_GROUP_NOTICE_SUMS), so a new notice version, which Ron approves first"
+
+  owner_payment_days:
+    owner: Ron
+    expires_at: "2027-06-30T23:59:59-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.owner_payment_days enabled must be boolean true and allowed_org_ids must name the company; missing or malformed is OFF. No row is seeded"
+    org_override: "organizations.feature_flags.owner_payment_days must be boolean true; missing or malformed is OFF"
+    activation: "PLT-60: 我的物件 shows the day a rent was paid, was reported or is due, from app.owner_space_month, the reader that answers in a LINE group of owners. Read only. Off, the page has the words it had. It goes on no later than the group does, so that the page never knows less than the group; what owners see is Ron's to decide"
+
   line_group_leave:
     owner: Ron
     expires_at: "2027-06-30T23:59:59-07:00 PT (America/Los_Angeles)"

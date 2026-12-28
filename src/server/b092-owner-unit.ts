@@ -2,6 +2,7 @@ import { svc } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { TENANT_LIVES_THERE_SQL } from "./property-occupancy";
 import { isUuid } from "./repair-rules";
+import { paymentDays, paymentKey, type PaymentDay } from "./owner-payment-days";
 import { nextLeases, spaceKey, type NextLease } from "./own39-next-lease";
 import { admit, sqlDenied, type Deps } from "./b092-owner-units";
 import type { Session } from "./types";
@@ -18,7 +19,7 @@ export type MonthStatus = (typeof MONTH_STATUSES)[number];
 /** Open ticket statuses only: the gateway never returns resolved, closed or cancelled repairs. */
 export const OPEN_REPAIR_STATUSES = ["open", "triaged", "assigned", "in_progress", "on_hold"] as const;
 export type OpenRepairStatus = (typeof OPEN_REPAIR_STATUSES)[number];
-export type OwnerUnitMonth = { month: string; status: MonthStatus; remainingMinor: string | null };
+export type OwnerUnitMonth = { month: string; status: MonthStatus; remainingMinor: string | null; /** PLT-60: added after the gateway's own answer; absent while owner_payment_days is off. */ payment?: PaymentDay };
 export type OwnerUnitRepair = { id: string; title: string; status: OpenRepairStatus };
 export type OwnerUnitDetail = {
   property: string; space: string; vacant: boolean; tenant: string | null; phone: string | null;
@@ -82,6 +83,8 @@ export async function ownerUnit(input: Session, unitId: unknown, roomId: unknown
         WHERE l.org_id=$1 AND l.unit_id=$2 AND ($3::uuid IS NULL AND l.target_room_id IS NULL OR l.target_room_id=$3::uuid)
           AND l.status IN ('active','pending_signature') AND l.start_date=$4::date ORDER BY l.id LIMIT 1`, [session.orgId, unitId, roomId, unit.startDate])).rows[0]?.here) unit.phone = null;
       const next = (await nextLeases(client, session, unitId)).get(spaceKey(unitId.toLowerCase(), roomId?.toLowerCase() ?? null));
+      const days = await paymentDays(client, session, { unitId }, unit.months.map(month => month.month));
+      for (const month of unit.months) { const payment = days.get(paymentKey(unitId, roomId, month.month)); if (payment) month.payment = payment; }
       return { state: "ready" as const, unit: next ? { ...unit, next } : unit };
     }, { isolation: "repeatable read" });
   } catch (error) {

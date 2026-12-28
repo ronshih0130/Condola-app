@@ -1,5 +1,6 @@
 /**
- * The helper in a LINE group of owners. LINE replies are Chinese only, as in line-helper.ts. Never a state, an amount, a tenant or a home.
+ * The helper in a LINE group of owners. LINE replies are Chinese only, as in line-helper.ts. A room, a day and how something stands, never a tenant, a vendor,
+ * an account or a repair's own words, and never 「未繳」, 「尚未收到」 or 「逾期」: the money may be there already. A sum only with its own switch.
  * A change in the notice needs a new OWNER_GROUP_NOTICE_VERSION, and Ron reads it before any group does.
  */
 export const ownerGroupCopy = {
@@ -20,6 +21,16 @@ export const ownerGroupCopy = {
   called: "我可以回覆屋主詢問的月報、繳款狀況和報修進度，並提供登入查看的按鈕。尚未連結 LINE 的屋主，請向管理公司索取邀請連結。其他事項請直接聯絡管理公司。",
   reportMonth: "請登入查看 {month} 月月報的進度。", reportAny: "請登入查看月報。", paid: "請登入查看各房的繳款狀況。", repair: "請登入查看報修進度和待核准的項目。",
   report: "查看月報", homes: "查看我的物件",
+  // The answers themselves. Drafts (hub: owner-group-answers-design), for building and staging only. {month} = 「11 月」, {room} = 「302」 or 「範例小屋 302」.
+  reportReady: "{month}月報已完成，{day} 提供。", /** What the report's own page leads with. */ reportSum: "應匯 {sum}。",
+  reportNotYet: "{month}月報尚未完成。", reportRunning: "{month}尚未結束，目前沒有月報。",
+  roomPaid: "{room}：{month}已確認繳款，{day}。", roomReported: "{room}：已回報 {day} 繳款，待確認。",
+  roomPartial: "{room}：{month}已確認部分繳款，其餘{due}。", roomPartialSum: "{room}：{month}已確認部分繳款，還差 {sum}，{due}。",
+  roomOpen: "{room}：{month}尚未確認繳款，{due}。", due: " {day} 到期", dueToday: "今日到期",
+  roomNoBill: "{room}：{month}帳單尚未產生。", roomVacant: "{room} 目前待出租。", roomUnclear: "{room} 的 {month}繳款狀況請登入查看。",
+  all: "{month}有帳單的 {n} 間：", allMixed: "{month}繳款狀況：", allPaid: "{n} 間已確認", allPartial: "{n} 間已確認部分", allOpen: "{n} 間尚未確認", allReported: "{n} 間已回報待確認", allNoBill: "{month}帳單尚未產生。",
+  allMore: "其他請登入查看。",
+  which: "有多間符合，請加上物件名稱和房號再問一次。", nowhere: "在這個群組找不到這一間。", months: "這裡只能查詢 {from}和 {to}，其他月份請登入查看。",
 } as const;
 
 /** 屋主 › 通知: an owner ends the answers about their homes in one LINE group. Drafts until Design's words come. */

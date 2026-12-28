@@ -6,6 +6,7 @@ import { brandV3OwnerUnitsCopy } from "../../../i18n/lanes/brand-v3-owner-units"
 import type { OwnerUnitRow, OwnerUnits } from "../../../server/b092-owner-units";
 import { formatDate, moneyLabel } from "../../../server/format";
 import type { NextLease } from "../../../server/own39-next-lease";
+import type { PaymentDay } from "../../../server/owner-payment-days";
 import { displaySampleName } from "../../../server/sandbox-data";
 import type { CalendarMode } from "../../../server/types";
 
@@ -19,6 +20,15 @@ export function nextLeaseText(next: NextLease, locale: Locale, calendar: Calenda
   if (!next.waitingFor) return c.signed(formatDate(next.startDate, locale, calendar, dictionary(locale)));
   return c.waiting(next.waitingFor.who === "others" ? c.waitingOthers : next.waitingFor.name === null ? c.waitingTenant : displaySampleName(next.waitingFor.name));
 }
+/** PLT-60: a payment with its day, in the words of OWN-41. Null = the page's own words stand. `partial` = what they say about the open rest. */
+export function paymentDayText(payment: PaymentDay | undefined, partial: string | null, locale: Locale, date: (value: string) => string): string | null {
+  if (!payment) return null;
+  const c = brandV3OwnerUnitsCopy(locale), { state, today } = payment, day = date(payment.day);
+  if (state === "paid") return c.paidOn(day);
+  if (state === "reported") return c.reportedOn(day);
+  if (state === "open") return today ? c.openToday : c.openUntil(day);
+  return partial && (today ? c.partialToday(partial) : c.partialUntil(partial, day));
+}
 /** The next lease a row speaks about: on an empty space, or while the space's own lease is still being signed. Beside a
  * running lease the row keeps its payment status, and the unit page shows the next one below it (AC2). */
 export function shownNext(row: Pick<OwnerUnitRow, "status" | "next">): NextLease | undefined {
@@ -30,9 +40,11 @@ export function shownNext(row: Pick<OwnerUnitRow, "status" | "next">): NextLease
  * hides names), rent, this month's status. Read-only; never a phone. A status the story does not name shows nothing.
  * Placement: under the v3 首頁 until 總覽 exists (OQ-095).
  */
-export function statusText(row: OwnerUnitRow, locale: Locale, calendar: CalendarMode = "gregorian"): string | null {
+export function statusText(row: OwnerUnitRow, locale: Locale, calendar: CalendarMode = "gregorian", date = (value: string) => formatDate(value, locale, calendar, dictionary(locale))): string | null {
   const c = brandV3OwnerUnitsCopy(locale), next = shownNext(row);
   if (next) return nextLeaseText(next, locale, calendar);
+  const dated = paymentDayText(row.payment, row.status === "partial" && row.remainingMinor && row.currency ? c.partial(moneyLabel(row.remainingMinor, row.currency, locale)) : null, locale, date);
+  if (dated) return dated;
   if (row.status === "paid") return c.paid;
   if (row.status === "settled") return c.settled;
   if (row.status === "overdue") return c.overdue;

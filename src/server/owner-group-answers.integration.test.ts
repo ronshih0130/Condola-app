@@ -14,7 +14,7 @@ import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
-const originalUrl = process.env.DATABASE_URL!, NAME = "20261231235990_owner_group_answers", POLICY = "test-policy-names-groups-and-ai";
+const originalUrl = process.env.DATABASE_URL!, NAME = "20261231235990_owner_group_answers", STATES = "20270101000040_owner_group_states", POLICY = "test-policy-names-groups-and-ai";
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined, db: Client, channel: string, today: string;
 const q = async <T extends object = Record<string, unknown>>(sql: string, values: unknown[] = []) => (await db.query(sql, values)).rows as T[];
 const one = async <T = string>(sql: string, values: unknown[] = []) => Object.values((await q(sql, values))[0])[0] as T;
@@ -74,7 +74,7 @@ test("PLT-60 whoever calls may ask, connected or not, and reads the same; withou
   for (const line of [a.line, abroad.line, hex()]) assert.equal(await ask(g, line, "report", null, []), null); assert.equal(await kept(), before);
   const said = []; for (const line of [a.line, abroad.line, hex()]) { const got = await ask(g, line, "report", month(-2)); assert.ok(got); said.push([got.orgId, got.month]); await q("DELETE FROM app.owner_group_answers"); } assert.deepEqual(said, Array(3).fill([ORG_ID, month(-2)]));
   // The app's own calls: no policy says so yet, so nobody is read, whoever asks.
-  assert.equal(await ownerGroupStore.answer(channel, g.hash, a.line, new Date(), "report", null), null); assert.equal((await ownerGroupStore.heard(channel, g.hash, a.line, new Date()))!.do, "unread");
+  assert.equal(await ownerGroupStore.reply(channel, g.hash, a.line, new Date(), { question: "report", month: null, about: { units: null, rooms: null, one: false, whole: false } }), null); assert.equal((await ownerGroupStore.heard(channel, g.hash, a.line, new Date()))!.do, "unread");
 });
 test("PLT-60 what changed between question and answer stops the reply", async () => {
   const when = month(-2), changes: [string, (a: Person, g: Group) => Promise<unknown>][] = [
@@ -96,7 +96,7 @@ test("PLT-60 the same question isn't answered twice in ten minutes, and a month 
   await q("UPDATE app.owner_group_answers SET created_at=created_at-interval '2 minutes'"); assert.equal(await ask(g, a.line), null); await q("UPDATE app.owner_group_answers SET accepted_at=accepted_at-interval '11 minutes'"); assert.ok(await ask(g, a.line));
   for (const far of [month(-13), month(2), "2020-01"]) { await q("DELETE FROM app.owner_group_answers"); assert.equal(await ask(g, a.line, "report", far).then(got => got!.month), null, far); }
   for (const question of ["rents", "costs", "none", ""]) assert.equal(await ask(g, a.line, question), null, question);
-  assert.deepEqual(Object.keys((await q("SELECT * FROM app.owner_group_answers"))[0]).sort(), ["accepted_at", "created_at", "group_id", "id", "month", "question"], "no text and no person");
+  assert.deepEqual(Object.keys((await q("SELECT * FROM app.owner_group_answers"))[0]).sort(), ["about", "accepted_at", "created_at", "group_id", "id", "month", "question", "said"], "no text and no person");
 });
 test("PLT-60 a call by @ gets one fixed reply an hour in a group, whoever calls, never before the notice, and as one of the day's 30", async () => {
   const a = await owner(), g = await group(), call = (at: Group, line: string | null, when = new Date()) => as<string | null>("service_role", "SELECT app.owner_group_called($1,$2,$3,$4,$5,$6) v", [channel, at.hash, line, when, OWNER_GROUP_NOTICE_VERSION, [POLICY]]);
@@ -162,8 +162,8 @@ test("PLT-60 only the server may ask, and answers go after 90 days", async () =>
 });
 test("PLT-60 the undo takes the answers away, keeps what was spent, and the migration can come back", async () => {
   const body = () => one("SELECT string_agg(md5(prosrc),',' ORDER BY proname) FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname IN ('helper_ai_reserve','owner_group_purge')"), now = await body();
-  await q("INSERT INTO app.helper_ai_calls(purpose,reserved_nano) VALUES('owner_group',5)"); await db.query(readFileSync(`scripts/rollback/${NAME}.sql`, "utf8"));
+  await q("INSERT INTO app.helper_ai_calls(purpose,reserved_nano) VALUES('owner_group',5)"); await db.query(readFileSync(`scripts/rollback/${STATES}.sql`, "utf8")); await db.query(readFileSync(`scripts/rollback/${NAME}.sql`, "utf8"));
   assert.equal(await one("SELECT to_regclass('app.owner_group_answers')::text"), null); assert.equal(await one<number>("SELECT count(*)::int FROM app.helper_ai_calls WHERE purpose='owner_group'"), 1); assert.notEqual(await body(), now);
   await assert.rejects(as("service_role", "SELECT app.helper_ai_reserve('owner_group',1) v"), { code: "22023" });
-  await db.query(readFileSync(`supabase/migrations/${NAME}.sql`, "utf8")); assert.equal(await body(), now);
+  await db.query(readFileSync(`supabase/migrations/${NAME}.sql`, "utf8")); await db.query(readFileSync(`supabase/migrations/${STATES}.sql`, "utf8")); assert.equal(await body(), now);
 });

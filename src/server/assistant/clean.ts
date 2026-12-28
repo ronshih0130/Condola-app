@@ -8,7 +8,7 @@ export type Kept = {
   value: number | null;
 };
 export type Cleaned =
-  | { status: "ok"; words: string; numbers: readonly Kept[]; held: boolean }
+  | { status: "ok"; words: string; numbers: readonly Kept[]; held: boolean; /** Only with `names`: which of them stands behind [P1], [P2] and so on. */ named?: readonly number[] }
   /** Nothing to read: only signs or hidden parts. */
   | { status: "empty" }
   /** A sentence about being let in was all there was. It isn't sent. */
@@ -18,7 +18,7 @@ export type Cleaned =
 
 const HIDDEN = "〇";
 // Private characters while the rules run, so that nothing a person types can look like our own marks.
-const GONE = "\ue000", OPEN = "\ue001", CLOSE = "\ue002";
+const GONE = "\ue000", OPEN = "\ue001", CLOSE = "\ue002", PLACE = "\ue003", END = "\ue004";
 const DIGIT: Record<string, number> = { 零: 0, "○": 0, 〇: 0, 一: 1, 壹: 1, 二: 2, 貳: 2, 兩: 2, 三: 3, 參: 3, 四: 4, 肆: 4, 五: 5, 伍: 5, 六: 6, 陸: 6, 七: 7, 柒: 7, 八: 8, 捌: 8, 九: 9, 玖: 9 };
 const UNIT: Record<string, number> = { 十: 10, 百: 100, 千: 1_000, 萬: 10_000 };
 const HAN_DIGIT = "[零○〇一二三四五六七八九壹貳參肆伍陸柒捌玖]", ANY_DIGIT = "[0-9零○〇一二三四五六七八九壹貳參肆伍陸柒捌玖]";
@@ -68,8 +68,8 @@ const LATIN_NAME = /(?<![A-Za-z])(?!(?:Paid|Rent|Please|Hello|Hi|Thanks?|Good|Wh
  */
 const FULL_NAME = `(?!康是美|[伍陸][十百千萬])${NO_NAME}(?:(?:歐陽|司馬|上官|諸葛|張簡|范姜)\\p{Script=Han}{1,2}|${SURNAME}(?![款錢租])\\p{Script=Han}(?![了嗎呢的吧喔啊是沒嘛匯轉付繳已剛昨今前末後房租款錢])\\p{Script=Han})`;
 const PAYER = new RegExp([
-  `(?<=^|[\\s\\p{P}0-9${GONE}客是用我幫替])${FULL_NAME}(?=[\\s\\p{P}${GONE}]*(?:已|剛|昨|今天|前天|匯|轉|付|繳|房租|租金|[0-9]|末|後五|帳|的?(?:這|上)個月|的(?:帳|戶頭|名義|房租|租金)))`,
-  `(?<=[匯轉付繳款帳租][了款]?[\\s\\p{P}]+|[0-9]\\s*)${FULL_NAME}(?=$|[\\s\\p{P}])`,
+  `(?<=^|[\\s\\p{P}0-9${GONE}${END}客是用我幫替])${FULL_NAME}(?=[\\s\\p{P}${GONE}]*(?:已|剛|昨|今天|前天|匯|轉|付|繳|房租|租金|[0-9]|末|後五|帳|的?(?:這|上)個月|的(?:帳|戶頭|名義|房租|租金)))`,
+  `(?<=[匯轉付繳款帳租][了款]?[\\s\\p{P}]+|[0-9${END}]\\s*)${FULL_NAME}(?=$|[\\s\\p{P}])`,
 ].join("|"), "gu");
 
 /** 一萬二 = 12,000, 三千五 = 3,500, 1萬2 = 12,000, 1.2萬 = 12,000, 12,345. Null when it isn't one plain amount. */
@@ -99,12 +99,19 @@ export function amountOf(text: string): number | null {
 /**
  * The only words of a person that may leave our server for the assistant's reader. Names, addresses and accounts are taken out, every longer
  * number is replaced by its place, and a sentence that could be leave to enter is kept back. What these rules don't know isn't sent.
+ * `names` are places the caller knows: each one becomes a mark, [P1], before any other rule could take it for a number or an address.
  */
-export function clean(text: string): Cleaned {
+export function clean(text: string, names?: readonly RegExp[]): Cleaned {
   const all = plain(text).replace(/[\ufe0f\u20e3]/g, "").replace(/[<>[\]{}#【】〔〕「」『』\ue000-\uf8ff]/g, " ");
   if ([...all].length > 2 * AI_TEXT_MAX || FOREIGN.test(all)) return { status: "refused" };
   const { text: open, held } = withoutEntry(all);
-  let words = open.replace(/U[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/gi, GONE)
+  const named: number[] = [];
+  let words = open;
+  names?.forEach((name, index) => { words = words.replace(name, () => {
+    if (!named.includes(index)) named.push(index);
+    return `${PLACE}${GONE.repeat(named.indexOf(index) + 1)}${END}`;
+  }); });
+  words = words.replace(/U[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/gi, GONE)
     .replace(/(?:(?![給到把向跟由匯付轉帳繳款租碼已])[\p{Script=Han}A-Za-z]){2,10}(?=有限公司|物業公司|物業管理公司)/gu, GONE)
     .replace(ON_ROAD, GONE).replace(LATIN_NAME, GONE);
   for (const [pattern] of PEOPLE_AND_PLACES) words = words.replace(pattern, GONE);
@@ -130,9 +137,10 @@ export function clean(text: string): Cleaned {
   // Dates and times are known by now; whatever else still looks like a long number isn't ours to send.
   if (LEFT.test(words.replace(NUMBER, "|"))) return { status: "refused" };
   words = words.replace(/[^\S\n]+/g, " ").trim();
-  if (!/[\p{L}0-9\ue001]/u.test(words.replaceAll(HIDDEN, ""))) return { status: held ? "held" : "empty" };
+  if (!/[\p{L}0-9\ue001\ue003]/u.test(words.replaceAll(HIDDEN, ""))) return { status: held ? "held" : "empty" };
+  words = words.replace(/\ue003(\ue000+)\ue004/g, (_, count: string) => `[P${count.length}]`);
   words = words.replace(/\ue001(x+)\ue002/g, (_, count: string) => `[#${count.length} ${tells[count.length - 1]}]`).replaceAll(GONE, HIDDEN);
-  return [...words].length > AI_TEXT_MAX ? { status: "refused" } : { status: "ok", words, numbers, held };
+  return [...words].length > AI_TEXT_MAX ? { status: "refused" } : { status: "ok", words, numbers, held, ...names && { named } };
 }
 /** Our marks in cleaned words. */
 export const MARK = /\[#\d+ (?:amount|code|\d+ digits)\]/g;
