@@ -109,7 +109,7 @@ test("PLT-60 the same question isn't answered twice in ten minutes, and a month 
   await q("UPDATE app.owner_group_answers SET created_at=created_at-interval '2 minutes'"); assert.equal(await ask(g, a.line), null); await q("UPDATE app.owner_group_answers SET accepted_at=accepted_at-interval '11 minutes'"); assert.ok(await ask(g, a.line));
   for (const far of [month(-13), month(2), "2020-01"]) { await q("DELETE FROM app.owner_group_answers"); assert.equal(await ask(g, a.line, "report", far).then(got => got!.month), null, far); }
   for (const question of ["rents", "costs", "none", ""]) assert.equal(await ask(g, a.line, question), null, question);
-  assert.deepEqual(Object.keys((await q("SELECT * FROM app.owner_group_answers"))[0]).sort(), ["about", "accepted_at", "created_at", "group_id", "id", "month", "question", "said"], "no text and no person");
+  assert.deepEqual(Object.keys((await q("SELECT * FROM app.owner_group_answers"))[0]).sort(), ["about", "accepted_at", "created_at", "group_id", "id", "month", "options", "question", "said"], "no text and no person; options stays empty but for a card"); assert.deepEqual(await q("SELECT DISTINCT options FROM app.owner_group_answers"), [{ options: null }]);
 });
 test("PLT-60 a call by @ gets one fixed reply an hour in a group, whoever calls, never before the notice, and as one of the day's 30", async () => {
   const a = await owner(), g = await group(), call = (at: Group, line: string | null, when = new Date()) => as<string | null>("service_role", "SELECT app.owner_group_called($1,$2,$3,$4,$5,$6) v", [channel, at.hash, line, when, OWNER_GROUP_NOTICE_VERSION, [POLICY]]);
