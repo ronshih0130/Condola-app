@@ -1,2 +1,3 @@
 tsx --test --test-force-exit
-src/server/line/owner-group/rule.test.ts
+src/server/line/owner-group/plain.test.ts
+src/server/line/owner-group/choice.test.ts

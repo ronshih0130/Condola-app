@@ -7,11 +7,11 @@ import type { OwnerFacts, OwnerRepair, OwnerRoom } from "./store";
 
 /** No answer to 「還有誰沒繳？」 names more rooms than this. */
 export const ROOMS_NAMED = 5;
-const fill = (text: string, values: Record<string, string>) => text.replace(/\{(\w+)\}/g, (_, key: string) => values[key] ?? "");
+export const fill = (text: string, values: Record<string, string>) => text.replace(/\{(\w+)\}/g, (_, key: string) => values[key] ?? "");
 /** 「11 月」, with the year only when it isn't this one. */
-const monthName = (month: string, today: string) => `${month.slice(0, 4) === today.slice(0, 4) ? "" : `${month.slice(0, 4)} 年 `}${Number(month.slice(5, 7))} 月`;
+export const monthName = (month: string, today: string) => `${month.slice(0, 4) === today.slice(0, 4) ? "" : `${month.slice(0, 4)} 年 `}${Number(month.slice(5, 7))} 月`;
 /** 「1 月到 3 月」. */
-const spanName = (month: string, until: string | undefined, today: string) => until ? `${monthName(month, today)}到 ${monthName(until, today)}` : monthName(month, today);
+export const spanName = (month: string, until: string | undefined, today: string) => until ? `${monthName(month, today)}到 ${monthName(until, month.slice(0, 4) === until.slice(0, 4) ? today : "")}` : monthName(month, today);
 /** With the year when it isn't that of `beside`: the month in the same sentence, or today. */
 const dayName = (day: string, beside: string) => `${day.slice(0, 4) === beside.slice(0, 4) ? "" : `${day.slice(0, 4)}/`}${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))}`;
 /** The page's own figure, with 元 as people write it: a minor unit is a hundredth, for the dollar here too. */
@@ -36,10 +36,10 @@ function roomLine(room: OwnerRoom, at: string, today: string, month = monthName(
 }
 const unclear = (room: OwnerRoom) => room.state === "unclear" || (!room.day && room.state !== "no_bill" && room.state !== "vacant" && room.state !== "none");
 
-/** Names in one row, at most five. */
-const row = (names: readonly string[], more: string = copy.placesMore) => names.length > ROOMS_NAMED ? fill(more, { names: names.slice(0, ROOMS_NAMED).join("、"), n: String(names.length) }) : names.join("、");
+/** Names in one row, in an answer at most five. */
+const row = (names: readonly string[], more: string = copy.placesMore, most = ROOMS_NAMED) => names.length > most ? fill(more, { names: names.slice(0, most).join("、"), n: String(names.length) }) : names.join("、");
 /** Rooms in one row. Those of one home name it once: 「範例小屋 302、305」. */
-const roomRow = (names: readonly string[], where: readonly string[]) => { let before = ""; return row(names.map(name => { const home = where.filter(one => name.startsWith(`${one} `)).sort((a, b) => b.length - a.length)[0] ?? "", again = !!home && home === before; before = home; return again ? name.slice(home.length + 1) : name; }), copy.roomsMore); };
+export const roomRow = (names: readonly string[], where: readonly string[], most = ROOMS_NAMED) => { let before = ""; return row(names.map(name => { const home = where.filter(one => name.startsWith(`${one} `)).sort((a, b) => b.length - a.length)[0] ?? "", again = !!home && home === before; before = home; return again ? name.slice(home.length + 1) : name; }), copy.roomsMore, most); };
 /** All rooms in one sentence: the paid ones as a number, the others with a name as long as there are few. It begins with the homes, so one home alone isn't said again. `more` = something is left for the signed-in page. */
 function summary(rooms: readonly OwnerRoom[], at: string, today: string, where: readonly string[], asked: readonly string[] | null): { text: string; more: boolean } {
   const month = monthName(at, today), about = asked ? roomRow(asked, where) : row(where);
@@ -81,7 +81,6 @@ export function ownerAnswer(question: OwnerQuestion, month: string | null, asked
   const loose = (n?: number) => n ? [fill(copy.repairsLoose, { n: String(n) })] : [];
   switch (facts.kind) {
     case "none": return say(placed(fill(copy.none, { month: spanName(facts.month, facts.until, today) }), asked));
-    case "which_year": return say(fill(copy.whichYear, { a: monthName(facts.month, "").trim(), b: monthName(facts.or, "").trim() }));
     case "which_month": return say(copy.whichMonth);
     case "running": return say(placed(fill(copy.reportRunning, { month: at(facts.month) })));
     case "nowhere": return say(copy.nowhere);
@@ -117,7 +116,7 @@ export function ownerAnswer(question: OwnerQuestion, month: string | null, asked
       return rest > 0 ? card(text) : say(text);
     }
     case "no_repair": { if (facts.month) return say([placed(fill(copy.repairNoneIn, { month: spanName(facts.month, facts.until, today) }), asked), ...loose(facts.loose)].join("\n"));
-      const text = [placed(facts.room ? copy.repairNotHere : copy.repairNotFound, asked), ...loose(facts.loose)].join("\n"); return facts.room ? card(text) : say(text); }
+      return card([placed(copy.repairNotHere, asked), ...loose(facts.loose)].join("\n")); }
     default: return button();
   }
 }

@@ -1,15 +1,17 @@
-import type { OwnerAbout, OwnerPlace } from "./places";
-import type { OwnerBroken, OwnerReading, OwnerWish } from "./read";
+import { monthBy, usualMonth, type OwnerPick } from "./choice";
+import { spacesOf, type OwnerPlace, type OwnerSpace } from "./places";
+import { plainQuestion } from "./plain";
+import type { OwnerBroken, OwnerHeard, OwnerQuestion, OwnerWish } from "./read";
 
 /** The day every message of the list is written on. */
 export const OWNER_CHECK_TODAY = "2026-12-26";
 /** The made-up homes of this group. The numbers behind them are their names, so that a result can be read. */
 const flat = (name: string, unit: string, room: string | null = null): OwnerPlace => ({ home: name, name, unit: `${name} ${unit}`, unitLabel: unit, room, roomLabel: room });
 export const OWNER_CHECK_PLACES: readonly OwnerPlace[] = [flat("範例小屋", "201"), flat("範例小屋", "302"), flat("範例小屋", "305"), flat("範例小屋", "A2"), flat("安和樓", "3F", "A"), flat("安和樓", "3F", "B"), flat("安和樓", "302")];
-/** What a question is about, as the rooms' names in OWNER_CHECK_PLACES. "all" = nothing was named. A place that isn't here gets the fixed reply, so it stands here as none. */
+/** What a question is about, as the rooms' names in OWNER_CHECK_PLACES. "all" = nothing was named. Every room of a home = the home; the same room of two homes, or two rooms behind one number = one of them, to be chosen. A place that isn't here opens the choice, so it stands here as none. */
 type About = "all" | readonly string[];
-export type OwnerCase = { id: number; wish: OwnerWish; month: string | null; /** The last one of several in a row. */ until?: string; /** The year after fits as well. */ open?: true; text: string; /** Undefined = nobody asks for it yet. */ about?: About; /** What is broken, for a repair. */ broken: OwnerBroken | null };
-/** Made-up messages, no real person, place or account: what the reader has to say, the month it has to read, the message. */
+export type OwnerCase = { id: number; wish: OwnerWish; /** As it is said: null = none. */ month: string | null; /** The last one of several in a row. */ until?: string; /** Two months fit: the year after, or the last one that has ended. */ open?: "next" | "last"; text: string; about: About; /** What is broken, for a repair. */ broken: OwnerBroken | null; /** One of the sentences in plain.ts: answered at once when the AI reads the same. */ plain: boolean };
+/** Made-up messages, no real person, place or account: what the reader has to say, the month it has to read (`?` = the year after fits too, `!` = so does the month before), the message. */
 const LIST: [OwnerWish, string | null, string, About?, OwnerBroken?][] = [
   ["report", "2026-11", "請問11月的報表好了嗎？"],
   ["report", "2026-11", "上個月的月報出來了沒"],
@@ -244,28 +246,55 @@ const LIST: [OwnerWish, string | null, string, About?, OwnerBroken?][] = [
   ["none", null, "小美家的漏水修好了嗎"],
   ["paid", null, "305的陳先生繳了嗎", ["範例小屋 305"]],
   ["paid", null, "他們都繳了嗎", "all"],
+  // Sentences of the closed list, every ending once. Here the AI has to agree, or a plain question needs one press more than it should.
+  ["paid", "2026-08", "範例小屋的302的8月的房租繳了嗎？", ["範例小屋 302"]],
+  ["paid", "2026-11", "範例小屋 305 上個月租金繳了沒", ["範例小屋 305"]],
+  ["paid", null, "201繳了沒有", ["範例小屋 201"]],
+  ["paid", "2026-12", "305這個月有繳嗎", ["範例小屋 305"]],
+  ["paid", "2026-10", "安和樓302的10月房租付了嗎", ["安和樓 302"]],
+  ["paid", null, "範例小屋A2租金付了沒", ["範例小屋 A2"]],
+  ["paid", "2026-12", "3F A 12月繳款了嗎", ["安和樓 3F/A"]],
+  ["paid", "2026-11", "安和樓11月都繳了嗎", ["安和樓 3F/A", "安和樓 3F/B", "安和樓 302"]],
+  ["paid", "2026-12", "這個月還有誰沒繳？", "all"],
+  ["paid", "2026-09", "範例小屋9月誰還沒繳", ["範例小屋 201", "範例小屋 302", "範例小屋 305", "範例小屋 A2"]],
+  ["report", "2026-11", "範例小屋的11月月報", ["範例小屋 201", "範例小屋 302", "範例小屋 305", "範例小屋 A2"]],
+  ["report", "2026-10", "10月的月報好了沒"],
+  ["report", "2026-12!", "這個月的月報出來了嗎"],
+  ["report", null, "安和樓月報完成了嗎", ["安和樓 3F/A", "安和樓 3F/B", "安和樓 302"]],
+  ["repair", null, "範例小屋302修好了嗎", ["範例小屋 302"]],
+  ["repair", null, "305修好了沒", ["範例小屋 305"]],
+  ["repair", null, "安和樓的302報修好了嗎", ["安和樓 302"]],
+  ["repair", null, "201的報修進度", ["範例小屋 201"]],
 ];
-export const OWNER_CHECK_LIST: readonly OwnerCase[] = LIST.map(([wish, said, text, about, broken = null], index) => ({ id: index + 1, wish, month: said && said.slice(0, 7), ...said?.includes("..") && { until: said.slice(9) }, ...said?.endsWith("?") && { open: true as const }, text, about: about ?? (wish === "report" ? "all" : undefined), broken }));
-/** The answer of a reader that makes no mistake. */
-export const ownerExpected = (one: OwnerCase): OwnerRead => ({ wish: one.wish, month: one.month, ...one.until && { until: one.until }, ...one.open && { open: one.open }, places: [], others: [], broken: one.broken, about: { one: false, whole: false,
-  units: typeof one.about === "object" ? one.about.map(name => name.split("/")[0]) : null, rooms: typeof one.about === "object" ? one.about.map(name => name.split("/")[1] ?? null) : null } });
-const names = ({ units, rooms }: OwnerAbout) => units && units.map((unit, index) => `${unit}/${rooms?.[index] ?? ""}`).sort().join();
-type OwnerRead = OwnerReading & { about: OwnerAbout };
+export const OWNER_CHECK_LIST: readonly OwnerCase[] = LIST.map(([wish, said, text, about = "all", broken = null], index) => ({ id: index + 1, wish, month: said && said.slice(0, 7), ...said?.includes("..") && { until: said.slice(9) }, ...said?.endsWith("?") && { open: "next" as const }, ...said?.endsWith("!") && { open: "last" as const }, text, about, broken, plain: plainQuestion(text, OWNER_CHECK_PLACES) !== null }));
 
-export type OwnerJudged = { right: boolean; /** The group would hear something it didn't ask for. Never allowed. */ spoke: boolean; /** The right question about another month than was said. Never allowed. */ month: boolean; /** The right question about another room than was said. Never allowed. */ place: boolean };
-/** Null = nothing came back, which is silence. A month nobody named is wrong too. Another kind of repair isn't right, but the answer names the kind, so nobody is told something wrong by it. */
-export function judgeOwner(one: OwnerCase, got: OwnerRead | null): OwnerJudged {
-  const wish = got?.wish ?? "none", month = got?.month ?? null, same = wish === one.wish, answered = wish !== "none";
-  const otherMonth = same && answered && (month !== one.month || got!.until !== one.until || got!.open !== one.open);
-  const otherPlace = same && answered && one.about !== undefined && names(got!.about) !== names(ownerExpected(one).about);
-  return { right: same && !otherMonth && !otherPlace && (!answered || (got?.broken ?? null) === one.broken), spoke: answered && !same, month: otherMonth, place: otherPlace };
+const nameOf = (one: OwnerSpace) => { const place = OWNER_CHECK_PLACES.find(all => all.unit === one.unit && all.room === one.room); return place ? [place.unit, place.room].filter(Boolean).join("/") : "?"; };
+/** What a reader that makes no mistake understands. Null = the choice opens. */
+export function ownerExpected(one: OwnerCase): OwnerHeard | null {
+  if (!["report", "paid", "repair"].includes(one.wish)) return null;
+  const question = one.wish as OwnerQuestion, here = OWNER_CHECK_PLACES.filter(place => one.about !== "all" && one.about.includes(nameOf(place))), homes = [...new Set(here.map(place => place.home))].sort();
+  const where: Pick<OwnerPick, "homes" | "spaces" | "among"> = one.about === "all" ? { homes: null, spaces: null } : homes.length === 1 && here.length === OWNER_CHECK_PLACES.filter(place => place.home === homes[0]).length ? { homes, spaces: null }
+    : here.length > 1 && new Set(here.map(place => place.unitLabel)).size === 1 ? { among: spacesOf(here) } : { homes, spaces: spacesOf(here) };
+  const when: Pick<OwnerPick, "month" | "until" | "months"> = one.open === "next" && question !== "repair" ? { months: [one.month!, monthBy(one.month!, 12)] } : one.open === "last" ? { months: [one.month!, monthBy(one.month!, -1)] }
+    : { month: one.month ?? usualMonth(question, OWNER_CHECK_TODAY), ...one.until && { until: one.until } };
+  return { pick: { question, ...where, ...when, ...one.broken && one.broken !== "other" && { broken: one.broken } }, sure: one.plain };
+}
+/** What a card would say, so that two readings can be compared. */
+const shown = (got: OwnerHeard | null) => { if (!got) return "choice"; if ("lost" in got) return `${got.question} ${got.lost}`; const { question, homes, spaces, among, month, until, months, broken } = got.pick;
+  return JSON.stringify([question, homes, (spaces ?? among)?.map(nameOf).sort(), !!among, month, until, months, broken]); };
+
+export type OwnerJudged = { right: boolean; /** Answered at once, and with another answer than was asked for. Never allowed. */ wrong: boolean; /** Answered at once. */ sure: boolean };
+/** Null = nothing was understood, and the choice opens. A card that offers something else than was asked for isn't right, but it says what it offers, and nothing is answered before somebody presses it. */
+export function judgeOwner(one: OwnerCase, got: OwnerHeard | null): OwnerJudged {
+  const right = shown(got) === shown(ownerExpected(one)), sure = !!got && "sure" in got && got.sure;
+  return { right, wrong: sure && !(right && one.plain), sure };
 }
 export type OwnerResult = { id: number; readings: readonly OwnerJudged[] };
-/** Passed: every message read three times, never a wrong word, a wrong month or a wrong room, and at least nine of ten questions right each time. */
+/** Passed: every message read three times, never a wrong answer at once, and at least nine of ten right each time, questions and other messages by themselves. `agreed` of `plain` = how often the AI read a sentence of the closed list the way the list means it. */
 export function ownerVerdict(results: readonly OwnerResult[]) {
-  const seen = new Map(results.map(one => [one.id, one.readings])), whole = (id: number) => (seen.get(id)?.length ?? 0) >= 3;
-  const ids = (test: (id: number) => boolean) => OWNER_CHECK_LIST.filter(one => test(one.id)).map(one => one.id);
-  const missing = ids(id => !whole(id)), spoke = ids(id => !!seen.get(id)?.some(one => one.spoke)), month = ids(id => !!seen.get(id)?.some(one => one.month)), place = ids(id => !!seen.get(id)?.some(one => one.place));
-  const asked = OWNER_CHECK_LIST.filter(one => one.wish !== "none"), right = asked.filter(one => whole(one.id) && seen.get(one.id)!.every(reading => reading.right)).length;
-  return { passed: !missing.length && !spoke.length && !month.length && !place.length && right >= asked.length * 0.9, missing, spoke, month, place, right, of: asked.length };
+  const seen = new Map(results.map(one => [one.id, one.readings])), whole = (id: number) => (seen.get(id)?.length ?? 0) >= 3, readings = (id: number) => seen.get(id) ?? [];
+  const missing = OWNER_CHECK_LIST.filter(one => !whole(one.id)).map(one => one.id), wrong = OWNER_CHECK_LIST.filter(one => readings(one.id).some(got => got.wrong)).map(one => one.id);
+  const good = (asked: boolean) => { const all = OWNER_CHECK_LIST.filter(one => (ownerExpected(one) !== null) === asked); return { right: all.filter(one => whole(one.id) && readings(one.id).every(got => got.right)).length, of: all.length }; };
+  const asked = good(true), other = good(false), list = OWNER_CHECK_LIST.filter(one => one.plain).flatMap(one => readings(one.id));
+  return { passed: !missing.length && !wrong.length && [asked, other].every(all => all.right >= all.of * 0.9), missing, wrong, asked, other, agreed: list.filter(got => got.sure).length, plain: list.length };
 }

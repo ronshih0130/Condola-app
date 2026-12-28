@@ -13,7 +13,7 @@ import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
-const originalUrl = process.env.DATABASE_URL!, NAME = "20270101000030_owner_group_members", STATES = "20270101000040_owner_group_states", HAND = "20270101000050_owner_group_by_hand", POLICY = "test-policy-names-groups-and-ai";
+const originalUrl = process.env.DATABASE_URL!, NAME = "20270101000030_owner_group_members", STATES = "20270101000040_owner_group_states", HAND = "20270101000050_owner_group_by_hand", CHOICE = "20270101000060_owner_group_choice", POLICY = "test-policy-names-groups-and-ai";
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined, db: Client, channel: string, today: string;
 const q = async <T extends object = Record<string, unknown>>(sql: string, values: unknown[] = []) => (await db.query(sql, values)).rows as T[];
 const one = async <T = string>(sql: string, values: unknown[] = []) => Object.values((await q(sql, values))[0])[0] as T;
@@ -172,8 +172,8 @@ test("PLT-60 members: the undo takes everything away, a group in use goes on, an
   const a = await owner(), g = await group(), bodies = () => q("SELECT proname::text,md5(prosrc) FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname LIKE 'owner\\_group\\_%' ORDER BY 1,2"), now = await bodies();
   const from = (file: string, name: string) => { const sql = readFileSync(`supabase/migrations/${file}.sql`, "utf8"), at = sql.indexOf("AS $$", sql.search(new RegExp(`FUNCTION app\\.${name}\\(`))) + 5; return sql.slice(at, sql.indexOf("$$;", at)); };
   // What came later goes first and comes back last.
-  await heard(g, a.line); await said(g, a.line); await db.query(readFileSync(`scripts/rollback/${HAND}.sql`, "utf8")); await db.query(readFileSync(`scripts/rollback/${STATES}.sql`, "utf8")); await db.query(readFileSync(`scripts/rollback/${NAME}.sql`, "utf8"));
+  await heard(g, a.line); await said(g, a.line); await db.query(readFileSync(`scripts/rollback/${CHOICE}.sql`, "utf8")); await db.query(readFileSync(`scripts/rollback/${HAND}.sql`, "utf8")); await db.query(readFileSync(`scripts/rollback/${STATES}.sql`, "utf8")); await db.query(readFileSync(`scripts/rollback/${NAME}.sql`, "utf8"));
   for (const [file, name] of [["20270101000020_staff_line", "owner_group_heard"], ["20261231235985_owner_groups", "owner_group_may_read"], ["20261231235985_owner_groups", "owner_group_finish"], ["20261231235985_owner_groups", "owner_group_list"]] as const) assert.equal(await one("SELECT prosrc FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname=$1", [name]), from(file, name), name);
-  assert.deepEqual([await one("SELECT to_regclass('app.owner_group_people')::text"), await one("SELECT to_regclass('app.owner_group_stops')::text"), (await bodies()).length], [null, null, now.length - 16 - 8 - 11]); assert.deepEqual(await heard(g, a.line), { do: "unread" }, "the group goes on as before");
-  await db.query(readFileSync(`supabase/migrations/${NAME}.sql`, "utf8")); await db.query(readFileSync(`supabase/migrations/${STATES}.sql`, "utf8")); await db.query(readFileSync(`supabase/migrations/${HAND}.sql`, "utf8")); assert.deepEqual(await bodies(), now);
+  assert.deepEqual([await one("SELECT to_regclass('app.owner_group_people')::text"), await one("SELECT to_regclass('app.owner_group_stops')::text"), (await bodies()).length], [null, null, now.length - 16 - 8 - 11 - 7]); assert.deepEqual(await heard(g, a.line), { do: "unread" }, "the group goes on as before");
+  await db.query(readFileSync(`supabase/migrations/${NAME}.sql`, "utf8")); await db.query(readFileSync(`supabase/migrations/${STATES}.sql`, "utf8")); await db.query(readFileSync(`supabase/migrations/${HAND}.sql`, "utf8")); await db.query(readFileSync(`supabase/migrations/${CHOICE}.sql`, "utf8")); assert.deepEqual(await bodies(), now);
 });

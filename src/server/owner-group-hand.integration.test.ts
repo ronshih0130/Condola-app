@@ -13,7 +13,7 @@ import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
-const originalUrl = process.env.DATABASE_URL!, NAME = "20270101000050_owner_group_by_hand", POLICY = "test-policy-names-groups-and-ai";
+const originalUrl = process.env.DATABASE_URL!, NAME = "20270101000050_owner_group_by_hand", CHOICE = "20270101000060_owner_group_choice", POLICY = "test-policy-names-groups-and-ai";
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined, db: Client, channel: string, today: string;
 const q = async <T extends object = Record<string, unknown>>(sql: string, values: unknown[] = []) => (await db.query(sql, values)).rows as T[];
 const one = async <T = string>(sql: string, values: unknown[] = []) => Object.values((await q(sql, values))[0])[0] as T;
@@ -205,9 +205,9 @@ test("PLT-60 by hand: the list to choose from is this company's, and only admin 
 });
 test("PLT-60 by hand: the undo takes it away, the owners LINE shows stay, and the migration can come back", async () => {
   const a = await plain(), b = await owner(), g = await group(), bodies = () => q("SELECT proname::text,md5(prosrc) FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname LIKE 'owner\\_group\\_%' ORDER BY 1,2"), now = await bodies(); await add(g, a.contact); await told(g); await heard(g, b.line);
-  await db.query(readFileSync(`scripts/rollback/${NAME}.sql`, "utf8")); assert.equal((await bodies()).length, now.length - 11); assert.equal(await one("SELECT to_regclass('app.owner_group_hand')::text"), null); assert.deepEqual(await ids(g), [b.home]); assert.deepEqual(await moved(g, [hex()], true), { do: "silent" });
+  await db.query(readFileSync(`scripts/rollback/${CHOICE}.sql`, "utf8")); await db.query(readFileSync(`scripts/rollback/${NAME}.sql`, "utf8")); assert.equal((await bodies()).length, now.length - 7 - 11, "the choice (20270101000060) stands on it, so it goes first"); assert.equal(await one("SELECT to_regclass('app.owner_group_hand')::text"), null); assert.deepEqual(await ids(g), [b.home]); assert.deepEqual(await moved(g, [hex()], true), { do: "silent" });
   const earlier = readFileSync("supabase/migrations/20270101000030_owner_group_members.sql", "utf8"); for (const name of ["linked", "own", "own_save", "moved", "can_stop", "stop_said", "finish", "list"]) assert.ok(earlier.includes(await one("SELECT prosrc FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname=$1", [`owner_group_${name}`])), name);
-  await db.query(readFileSync(`supabase/migrations/${NAME}.sql`, "utf8")); assert.deepEqual(await bodies(), now); assert.deepEqual(await ids(g), [b.home], "who was added has to be added again");
+  await db.query(readFileSync(`supabase/migrations/${NAME}.sql`, "utf8")); await db.query(readFileSync(`supabase/migrations/${CHOICE}.sql`, "utf8")); assert.deepEqual(await bodies(), now); assert.deepEqual(await ids(g), [b.home], "who was added has to be added again");
 });
 test("PLT-60 by hand: a request to stop that can't be any owner's ends nothing, is answered once in ten minutes, and stands on the manager's page until it is dealt with", async () => {
   const b = await owner(), g = await group(), other = await group(), stranger = hex(), taken = () => as("service_role", "SELECT app.owner_group_unclear_told($1,$2) v", [channel, g.hash]), page = async (of = g) => (await listed(of)).unclear; await heard(g, b.line); await heard(other, b.line);

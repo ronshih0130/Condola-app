@@ -19,8 +19,12 @@ export const ownerGroupCopy = {
   stopAsked: "已暫停回覆由管理公司新增的屋主物件，屋主同意後才會恢復。",
   stopUnclear: "無法確認你是哪位屋主，因此尚未停止。請登入租多啦，到「通知」按「停止回覆我的物件」，或聯絡管理公司。",
   stopFailed: "無法確認是否已停止。請再傳一次「停止回覆我的物件」，或登入租多啦，到「通知」停止。",
-  // S2: the one reply to a call by @ that has no other answer.
-  called: "我可以回覆已加入的屋主的月報、各房繳款和報修進度。請再次 @我，並寫出房號或月份，例如「302 的 11 月房租繳了嗎」。其他事項請直接聯絡管理公司。",
+  // S2: a call by @ in which nothing was understood, with the three buttons.
+  called: "我可以回覆已加入的屋主的月報、各房繳款和報修進度，請選擇要查詢的項目。其他事項請直接聯絡管理公司。",
+  // What was understood, and the choice (PLT-84-AC4c, AC4d). No card says anything about how something stands, nor whether there is anything.
+  askThis: "你要問的是{what}嗎？", yes: "是", other: "選其他", choose: "請選擇要查詢的項目。", kinds: { report: "月報", paid: "繳款", repair: "報修" },
+  chooseHome: "請選擇要查詢{what}的物件。", chooseRoom: "{home}，請選擇房號。", chooseMonth: "{where}，請選擇月份。", pickHome: "{what}，請選擇物件。", pickRoom: "{what}，請選擇房號。", pickMonth: "{what}，請選擇月份。",
+  allHomes: "全部物件", allRooms: "全部房間", more: "顯示更多", older: "更早的月份", expired: "這張卡片已失效，請再次 @我 詢問。",
   reportMonth: "請登入查看 {month} 月月報的進度。", reportAny: "請登入查看月報。", paid: "請登入查看各房的繳款狀況。", repair: "請登入查看報修進度和待核准的項目。",
   report: "查看月報", homes: "查看我的物件",
   // The answers themselves. Drafts (hub: owner-group-answers-design), for building and staging only. {month} = 「11 月」, {room} = 「範例小屋 302」, always with its home. Whatever names no room begins with its homes, {where}.
@@ -36,11 +40,12 @@ export const ownerGroupCopy = {
   allMore: "其餘請登入查看。",
   // A repair: its kind and its state in the words of the owner's page, never its title.
   repairOpen: "{room} {what}：{state}，{day} 報修。", repairDone: "{room} {what}：{day} {state}。", repairsNone: "目前沒有進行中的報修。", repairsMore: "其餘 {n} 件請登入查看。",
-  repairsLoose: "另有 {n} 件未指定房號的報修，請聯絡管理公司。", repairsOnlyLoose: "有 {n} 件未指定房號的報修，請聯絡管理公司。", repairNotHere: "查不到符合的報修，請登入查看。", repairNotFound: "找不到符合的報修。請再次 @我，並加上房號。", repairNoneIn: "{month}查不到符合的報修。", repairsIn: "{month}的報修：",
+  repairsLoose: "另有 {n} 件未指定房號的報修，請聯絡管理公司。", repairsOnlyLoose: "有 {n} 件未指定房號的報修，請聯絡管理公司。", repairNotHere: "查不到符合的報修，請登入查看。", repairNoneIn: "{month}查不到符合的報修。", repairsIn: "{month}的報修：",
   repairStates: { open: "待派工", triaged: "待派工", assigned: "已派工", in_progress: "處理中", on_hold: "暫停", resolved: "已解決", closed: "已結案" },
   repairKinds: { 漏水: "漏水", 電力: "電力", 冷氣: "冷氣", 熱水器: "熱水器", 門鎖: "門鎖", 其他: "其他報修", plumbing: "給排水", electrical: "電力", appliance: "家電", hvac: "冷氣", structural: "結構", pest: "蟲害", locks_keys: "鎖與鑰匙", internet: "網路", cleaning: "清潔", other: "其他報修" },
-  which: "有多間符合。請再次 @我，並加上物件名稱和房號。", /** Several owners' reports, where the home's name tells them apart. */ whichReport: "有多份月報符合。請再次 @我，並加上物件名稱。", nowhere: "在此群組查不到這一間，請確認物件名稱和房號。",
-  none: "{month}目前沒有資料。", whichYear: "請問是 {a}還是 {b}？請再次 @我，並加上年份。", whichMonth: "有多件符合的報修。請再次 @我，並加上月份。",
+  which: "有多間符合。請再次 @我，並加上物件名稱和房號。", /** Several owners' reports, where the home's name tells them apart. */ whichReport: "有多份月報符合。請再次 @我，並加上物件名稱。", whichHome: "有多個物件符合。請再次 @我，並加上物件名稱。",
+  nowhere: "在此群組查不到這一間，請確認物件名稱和房號。", nowhereHome: "在此群組查不到這一間，請選擇物件。",
+  none: "{month}目前沒有資料。", whichMonth: "有多件符合的報修。請再次 @我，並加上月份。",
 } as const;
 
 /** 屋主 › 通知: an owner ends the answers about their homes in one LINE group. Drafts until Design's words come. */

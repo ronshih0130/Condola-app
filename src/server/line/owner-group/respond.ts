@@ -8,9 +8,10 @@ import type { LineReplyAction, LineReplyMessage } from "../transport";
 import { buildLiffUrl, LIFF_ID } from "../liff-url";
 import { createGroupLook, type GroupLook } from "./look";
 import { createGroupMembers, type GroupMembers } from "./members";
-import type { OwnerReader } from "./read";
-import { ownerGroupStore, type OwnerGroupStep, type OwnerGroupStore } from "./store";
-import { roomNames } from "./places";
+import { askedNames, askedOf, choiceMessage, confirm, lost, mayList, nextStep, pressedOf, start, stillHere, type OwnerOption, type OwnerPick } from "./choice";
+import type { OwnerPlace } from "./places";
+import type { OwnerHeard, OwnerQuestion, OwnerReader } from "./read";
+import { ownerGroupStore, type OwnerAsked, type OwnerGroupStep, type OwnerGroupStore } from "./store";
 import { ownerAnswer } from "./words";
 
 type At = { channelId: string; group: string; person: string | null; /** The server's key behind the button's token. */ pepper: string; /** Who joined or left, as hashes. */ people?: string[]; readBy?: number };
@@ -23,9 +24,10 @@ export const OWNER_STOP = copy.stopSentence;
 /**
  * PLT-60, a LINE group of owners. When the account joins it shows the button that starts the group: whoever is recognised starts it with the tap, everybody
  * else signs in on our page. Until then no text is looked at but this button's own sentence. Then the helper says the notice and answers three
- * questions about the homes of the owners it knows here, whoever asks: with the answer itself, or with a button where one sentence can't say it. Only a message that LINE itself marks as a call by @ is read; of all other messages only one
- * sentence of ours is recognised, the one that ends the answers about somebody's homes. A call without an answer gets one fixed sentence. Everything else is
- * silence, also when the AI is down, slow, over its limit or unsure. Nobody's words are stored or logged. `keep` tries again what LINE tells only once.
+ * questions about the homes of the owners it knows here, whoever asks. PLT-84: it answers at once only what the closed list and the AI read the same way; whatever else was
+ * asked is shown back with buttons, and a press is answered with the data of that moment and read by nobody. Only a message that LINE itself marks as a call by @ is read; of
+ * all other messages only one sentence of ours is recognised, the one that ends the answers about somebody's homes. With the AI down, slow or over its limit a call gets the
+ * buttons; what isn't a call gets silence. Nobody's words are stored or logged. `keep` tries again what LINE tells only once.
  */
 export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLook; members?: GroupMembers; log: (code: string) => void; read: OwnerReader; today?: () => string;
   startLink?: (token: string) => string | null; keep: <T>(run: () => Promise<T>, code: string) => Promise<T | null> }): OwnerGroupResponder {
@@ -64,29 +66,51 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     const uri = said?.do === "card" ? button(at, new Date(said.joined)).uri : null;
     return uri ? { messages: [cardMessage([copy.signIn], [{ type: "uri", label: copy.signInButton, uri }])] } : SILENT;
   }
-  /** One message that calls the helper by @. */
-  async function reply(text: string, tagged: boolean, groupId: string, lineGroup: string, { channelId, group, person, pepper, readBy }: At, when: Date): Promise<HelperAnswer> {
-    const today = (deps.today ?? taipeiToday)();
-    const [places, people] = [await store.places(groupId), await store.people(groupId)];
-    if (!places || !people) return SILENT;
-    const wish = await deps.read({ text, tagged, today, readBy, places, people, mayRead: async () => { const free = await store.mayRead(groupId); if (!free) deps.log("owner_group_not_read"); return free; } });
-    if (!wish) return SILENT;
-    // Whoever LINE hasn't been asked about today holds every state back, so it is asked now, while nothing in the database waits for it.
-    await members({ channelId, group, groupId: lineGroup, pepper, readBy });
-    const got = await store.reply(channelId, group, person, when, wish);
+  /** One card, or one sentence without buttons. */
+  async function show(card: { text: string; options: OwnerOption[]; row?: number }, { channelId, group, person }: At, when: Date): Promise<HelperAnswer> {
+    const id = await store.card(channelId, group, person, when, card.text, card.options.map(one => one.pick));
+    return id ? { messages: [choiceMessage(card, id)], still: () => store.cardHolds(id, channelId, group, person, when),
+      accepted: async () => { await deps.keep(() => store.answered(id), "owner_group_answered_not_saved"); } } : SILENT;
+  }
+  /** The answer itself, with the data of this moment. `pick` null = no home may be named here now, and the database says so without one. */
+  async function tell(question: OwnerQuestion, pick: OwnerPick | null, places: readonly OwnerPlace[], pressed: boolean, { channelId, group, person }: At, when: Date, today: string): Promise<HelperAnswer> {
+    const asked: OwnerAsked = pick ? askedOf(pick, places) : { question, month: null, about: { units: [], rooms: [] }, broken: null }, got = await store.reply(channelId, group, person, when, asked, pressed);
     if (!got) return SILENT;
     const entry = await store.entry(channelId, got.orgId), liffId = entry && LIFF_ID.test(entry.liffId) ? entry.liffId : null;
     const link = entry && liffId ? (next: string) => buildLiffUrl({ liffId, mode: entry.mode, portal: "owner", orgId: got.orgId, next }) : null;
-    const message = ownerAnswer(wish.question, got.facts.kind === "button" && got.facts.month ? got.facts.month : wish.until ? null : wish.month, roomNames(places, wish.about), got.facts, link, today);
+    const message = ownerAnswer(question, got.facts.kind === "button" && got.facts.month ? got.facts.month : asked.until ? null : asked.month, pick && askedNames(pick, places), got.facts, link, today);
     if (!message) { deps.log("owner_group_no_link"); return SILENT; }
-    return { messages: [message], still: () => store.replyHolds(got.id, channelId, group, person, when, wish),
+    return { messages: [message], still: () => store.replyHolds(got.id, channelId, group, person, when, asked),
       accepted: async () => { await deps.keep(() => store.answered(got.id), "owner_group_answered_not_saved"); } };
   }
-  /** The one fixed reply to a call by @. LINE's mark brings it, never the words, and it is the same for everybody. */
-  async function called({ channelId, group, person }: At, when: Date): Promise<HelperAnswer> {
-    const id = await store.called(channelId, group, person, when);
-    return id ? { messages: [textMessage(copy.called)], still: () => store.holds(id, channelId, group, person, when),
-      accepted: async () => { await deps.keep(() => store.answered(id), "owner_group_answered_not_saved"); } } : SILENT;
+  /** What comes next: the answer, when everything is known and nobody has to confirm it, or the next card. */
+  async function go(heard: OwnerHeard, pressed: boolean, places: readonly OwnerPlace[], groupId: string, lineGroup: string, at: At, when: Date, today: string): Promise<HelperAnswer> {
+    const question = "lost" in heard ? heard.question : heard.pick.question;
+    // Whoever LINE hasn't been asked about today holds every home's name back, so it is asked now, while nothing in the database waits for it.
+    await members({ channelId: at.channelId, group: at.group, groupId: lineGroup, pepper: at.pepper, readBy: at.readBy });
+    const here = await store.choosing(groupId);
+    if (!here) return SILENT;
+    if (!here.open || !places.length) return tell(question, null, places, pressed, at, when, today);
+    const by = { places, today, lists: mayList(here.owners) }, step = "lost" in heard ? lost(heard.lost, question, by) : nextStep(heard.pick, by);
+    if (!("done" in step)) return show(step, at, when);
+    return pressed || ("sure" in heard && heard.sure) ? tell(question, step.done, places, pressed, at, when, today) : show(confirm(step.done, by), at, when);
+  }
+  /** One message that calls the helper by @. The AI reads it; when nothing is understood, or nobody could read it, the choice opens. */
+  async function reply(text: string, tagged: boolean, groupId: string, lineGroup: string, at: At, when: Date): Promise<HelperAnswer> {
+    const today = (deps.today ?? taipeiToday)(), [places, people] = [await store.places(groupId), await store.people(groupId)];
+    if (!places || !people) return SILENT;
+    const heard = await deps.read({ text, tagged, today, readBy: at.readBy, places, people, mayRead: async () => { const free = await store.mayRead(groupId); if (!free) deps.log("owner_group_not_read"); return free; } });
+    return heard ? go(heard, false, places, groupId, lineGroup, at, when, today) : show(start(copy.called), at, when);
+  }
+  /** A press. It carries a number and nothing else, nothing goes to the AI, and everything is checked anew. */
+  async function press(data: string, groupId: string, lineGroup: string, at: At, when: Date): Promise<HelperAnswer> {
+    const button = pressedOf(data);
+    if (!button) return SILENT;
+    const pick = await store.pressed(groupId, button.card, button.button), places = await store.places(groupId);
+    if (!places) return SILENT;
+    if (!pick || !stillHere(pick, places)) return show({ text: copy.expired, options: [] }, at, when);
+    const { question } = pick;
+    return question ? go({ pick: { ...pick, question }, sure: true }, true, places, groupId, lineGroup, at, when, (deps.today ?? taipeiToday)()) : show(start(), at, when);
   }
   /** For every message of every group: twice at once, without the long waits, so a failure here doesn't hold anybody up for long. */
   const quick = async <T>(run: () => Promise<T>, code: string): Promise<T | null> => {
@@ -119,6 +143,7 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
       if (step.tap && event.kind === "message" && event.raw === copy.startButton) return tapped(at, event.at, event.groupId);
       return step.text === false ? unknown() : null;
     }
+    if (event.kind === "postback" && step?.do === "read") return press(event.data, step.groupId, event.groupId, at, event.at);
     if (event.kind !== "message") return act(step);
     // An owner's message, with the call or without: nothing but this one sentence is compared, and the whole message has to be it. With somebody else's @ it is said to them.
     // From anybody else it is compared only once the group has been told, and they hear that nothing has ended.
@@ -126,7 +151,6 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     if (step?.do !== "read" && step?.do !== "unread") return act(step);
     // THE ONE PLACE for "only with @": no text of any other message goes further.
     if (!event.called) return SILENT;
-    const answer = step.do === "read" ? await reply(event.text, event.others, step.groupId, event.groupId, at, event.at) : SILENT;
-    return answer.messages.length ? answer : called(at, event.at);
+    return step.do === "read" ? reply(event.text, event.others, step.groupId, event.groupId, at, event.at) : SILENT;
   };
 }

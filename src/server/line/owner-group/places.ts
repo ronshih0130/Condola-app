@@ -4,8 +4,12 @@ import { plain } from "../helper/ai-text";
 export type OwnerPlace = { home: string; name: string; unit: string; unitLabel: string; room: string | null; roomLabel: string | null };
 /** A name people may use here, and what it can stand for; without a place it could also be something else. `home` = a whole home, not one of its rooms. */
 export type PlaceName = { pattern: RegExp; home: boolean; places: readonly OwnerPlace[] };
-/** What a question is about. units and rooms side by side; null = no home was named, empty = one was that isn't here. one = a room was named that could be several, whole = only homes were named, no room. */
-export type OwnerAbout = { units: string[] | null; rooms: (string | null)[] | null; one: boolean; whole: boolean };
+/** What a question to the database is about. units and rooms side by side; null = all homes, empty = one that isn't here. */
+export type OwnerAbout = { units: string[] | null; rooms: (string | null)[] | null };
+/** One room, or a home let as a whole (`room` null), by its ids. */
+export type OwnerSpace = { home: string; unit: string; room: string | null };
+/** Which homes and rooms. homes null = all of the group; spaces null = all rooms of these homes. */
+export type OwnerWhere = { homes: string[] | null; spaces: OwnerSpace[] | null };
 
 const SEP = "[\\s_之-]", HAN = "一二三四五六七八九", SHORT = /^(?:[0-9]{1,2}|[一二三四五六七八九十]{1,3})$/, DASH = "\\s*[_之-]\\s*";
 /** What stands between two parts of a name. 「1-2」 is never 12. And in 「302 8月」, 「5樓 2個」 the last number is no room: a short one after a number or a floor needs its dash, 「302-8」. */
@@ -38,13 +42,8 @@ function roomName(label: string) {
 const ENDS_SHORT = /(?:^|[^0-9一二三四五六七八九十])(?:[0-9]{1,2}|[一二三四五六七八九十]{1,3})$/, ENDS_NUMBER = /[0-9一二三四五六七八九十]$/;
 /** A home's name may stand right before a number: 「範例小屋302」. */
 const homeName = (label: string) => { const name = loose(plain(label)); return name && { ...name, source: name.source + (/[0-9a-z]$/i.test(name.source) ? "(?![0-9a-z])" : "") }; };
-// Not a piece of a longer number; only 「3F8月」 is plain. Whatever else stands beside it is judged by the rule in assistant/clean.ts: nothing may be left over.
-const NUM = "[0-9一二三四五六七八九十]", BEFORE = `(?<![0-9a-z])(?:(?<![一二三四五六七八九十])|(?![一二三四五六七八九十]))`, AFTER = "(?:(?<=[a-z])(?=(?:1[0-2]|0?[1-9])\\s*月)|(?!(?<=[0-9a-z])[0-9a-z]))";
-
-/** 「114年11月」 is a year, also where a room is called 114. 「302年底」 is a room and a day. */
-const YEAR_KEY = /^(?:1[0-3][0-9]|(?:19|20)[0-9]{2})$/;
-/** A number that could be read as something else is nobody's room: 「302 120度」, and after a short one also a month, a day or the first of several months, 「A2月租金」, 「套房2號前」, 「302-1、2月」. A number right before 月 is always a month. */
-const COUNTED = "(?!\\s*(?:[個件間筆期人位塊坪樓度倍隻顆盞扇組種]|元(?!月)|天(?!花)|戶(?!外)|次(?!臥)|點(?![交收])|層(?!板)|台(?![電北中南])|小時|分鐘|星期|禮拜|[%$]))", NO_TIME = `(?!\\s*(?:[月號]|日(?!光))|\\s*[、,/和跟與及到至~-]\\s*${NUM}{1,3}\\s*[月號日])`;
+// Not a piece of a longer number, and no year or month: 「114年11月」 also where a room is called 114, 「套房2月」.
+const NUM = "[0-9一二三四五六七八九十]", BEFORE = `(?<![0-9a-z])(?:(?<![一二三四五六七八九十])|(?![一二三四五六七八九十]))`, AFTER = "(?!(?<=[0-9a-z])[0-9a-z])", NO_TIME = "(?!\\s*[年月])";
 
 /** Every name of these places, those of whole homes first and then the longest first, so that 「範例小屋 302」 is tried before 「302」. */
 export function placeNames(places: readonly OwnerPlace[]): PlaceName[] {
@@ -69,33 +68,23 @@ export function placeNames(places: readonly OwnerPlace[]): PlaceName[] {
     const number = bare(place.roomLabel!), gap = `(?:${ROOM}|${SEP}|的)${ENDS_NUMBER.test(bare(label)) && ENDS_NUMBER.test(number[0]) ? "+" : "*"}${last.source}`;
     add({ key: `${flat.key}-${last.key}`, source: flat.source + (between(bare(label), number) === DASH ? `(?:${gap}${NUMBERED}|${DASH}${last.source})` : `${gap}${ENDS_SHORT.test(last.key) ? NUMBERED : ROOM}?`) }, place);
   }
-  return [...names].sort(([a, one], [b, two]) => Number(two.home) - Number(one.home) || b.length - a.length || a.localeCompare(b)).flatMap(([key, one]) => {
-    const name = `${/^(?:\(\?:)?[0-9A-Za-z]/.test(one.source) ? BEFORE : new RegExp(`^${NUM}`).test(one.source) ? `(?<!${NUM})` : ""}${one.source}`, short = ENDS_SHORT.test(key), pattern = (end: string) => new RegExp(name + end, "giu");
-    const said = { pattern: pattern(`${one.home ? "" : AFTER}${YEAR_KEY.test(key) ? "(?!\\s*年)" : ENDS_NUMBER.test(key) ? COUNTED + (short ? NO_TIME : "") : ""}`), home: one.home, places: [...one.places] };
-    // 「套房2月」 is the room or the month, and nobody chooses: a name that stands for no place, so there is no answer.
-    return short ? [said, { pattern: pattern(NO_TIME.replace("(?!", "(?=")), home: false, places: [] }] : [said];
-  });
+  return [...names].sort(([a, one], [b, two]) => Number(two.home) - Number(one.home) || b.length - a.length || a.localeCompare(b)).map(([key, one]) => ({ home: one.home, places: [...one.places],
+    pattern: new RegExp(`${/^(?:\(\?:)?[0-9A-Za-z]/.test(one.source) ? BEFORE : new RegExp(`^${NUM}`).test(one.source) ? `(?<!${NUM})` : ""}${one.source}${one.home ? "" : AFTER}${ENDS_NUMBER.test(key) ? NO_TIME : ""}`, "giu") }));
 }
-
-/** The rooms that were named, with their homes, as the answer says them. Null when none was. */
-export const roomNames = (places: readonly OwnerPlace[], { units, rooms, whole }: OwnerAbout) => units?.length && !whole
-  ? places.filter(one => units.some((unit, n) => unit === one.unit && (rooms![n] ?? null) === one.room)).map(one => [one.name, one.unitLabel, one.roomLabel].filter(Boolean).join(" ")) : null;
-/** The rooms that the names in one question stand for. A home beside a room says which one is meant. */
-export function placesMeant(named: readonly PlaceName[]): OwnerAbout {
-  const homes = named.filter(one => one.home), rooms = named.filter(one => !one.home), found = new Set<OwnerPlace>();
-  let one = false;
-  if (!named.length) return { units: null, rooms: null, one: false, whole: false };
-  if (!rooms.length) homes.forEach(home => home.places.forEach(place => found.add(place)));
-  for (const room of rooms) {
-    // 「範例小屋 302」 is the 302 of that home, also when another home has one.
-    const here = homes.length ? room.places.filter(place => homes.some(home => home.places.some(other => other.home === place.home))) : room.places;
-    // A room that isn't in the home beside it: rather nothing than only the others.
-    if (!here.length) return { units: [], rooms: [], one: false, whole: false };
-    one ||= here.length > 1; here.forEach(place => found.add(place));
-  }
+/** Without what only the names are for, and in one order: the same rooms are the same question. */
+export const spacesOf = (places: readonly OwnerPlace[]): OwnerSpace[] => [...new Map(places.map(({ home, unit, room }) => [`${unit}${room ?? ""}`, { home, unit, room }])).entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, space]) => space);
+/**
+ * What the names in one message can stand for. A home beside a room says which one is meant. among = one room was named and several fit; nowhere = something was named that isn't here;
+ * which = several rooms were named, and one of them fits several.
+ */
+export function placesMeant(named: readonly PlaceName[]): OwnerWhere | { among: OwnerSpace[] } | { lost: "nowhere" | "which" } {
+  const homes = named.filter(one => one.home), rooms = named.filter(one => !one.home), ids = [...new Set(homes.flatMap(one => one.places.map(place => place.home)))].sort();
+  if (!rooms.length) return { homes: homes.length ? ids : null, spaces: null };
+  // 「範例小屋 302」 is the 302 of that home, also when another home has one. A room that isn't in the home beside it: rather nothing than only the others.
+  const fit = rooms.map(room => homes.length ? room.places.filter(place => ids.includes(place.home)) : room.places), all = fit.flat();
   // 「範例小屋302和安和樓」: a home none of whose rooms was named is asked about as a whole, and one answer can't be both.
-  if (rooms.length && homes.some(home => !home.places.some(one => found.has(one)))) return { units: [], rooms: [], one: false, whole: false };
-  // In one order, whatever the order in the message: the same question is the same question.
-  const all = [...found].sort((a, b) => `${a.unit}${a.room ?? ""}`.localeCompare(`${b.unit}${b.room ?? ""}`));
-  return { units: all.map(place => place.unit), rooms: all.map(place => place.room), one, whole: !rooms.length };
+  if (fit.some(one => !one.length) || homes.some(home => !home.places.some(place => all.some(one => one.home === place.home)))) return { lost: "nowhere" };
+  if (fit.some(one => one.length > 1)) return fit.length === 1 ? { among: spacesOf(all) } : { lost: "which" };
+  const spaces = spacesOf(all);
+  return { homes: [...new Set(spaces.map(one => one.home))].sort(), spaces };
 }

@@ -1,0 +1,122 @@
+import { ownerGroupCopy as copy } from "@/i18n/lanes/line-owner-group";
+import { cardMessage, textMessage } from "../helper/messages";
+import type { LineReplyAction, LineReplyMessage } from "../transport";
+import { spacesOf, type OwnerPlace, type OwnerSpace } from "./places";
+import type { OwnerBroken, OwnerQuestion } from "./read";
+import type { OwnerAsked } from "./store";
+import { fill, monthName, roomRow, spanName } from "./words";
+
+/** What a button stands for, as far as it goes. A part that is missing is still to be chosen. The button itself carries only a number; this stays in our database for a day. Ids and months, never a name or a word anybody wrote. */
+export type OwnerPick = { question?: OwnerQuestion; /** null = all homes of the group. */ homes?: string[] | null; /** null = all rooms of these homes. */ spaces?: OwnerSpace[] | null; /** One room was named and these fit. */ among?: OwnerSpace[];
+  /** YYYY-MM. null = a repair without a month. */ month?: string | null; until?: string; /** These months fit. */ months?: string[]; broken?: Exclude<OwnerBroken, "other">; /** The step that is open goes on from here. */ from?: number };
+export type OwnerOption = { label: string; pick: OwnerPick };
+type Shown = { text: string; options: OwnerOption[]; /** Side by side; undefined = plain buttons for a few short words. */ row?: number };
+/** done = everything is known. */
+export type OwnerStep = { done: OwnerPick } | Shown;
+export type OwnerChoosing = { places: readonly OwnerPlace[]; today: string; /** May homes and rooms be listed for choosing? */ lists: boolean };
+
+/** THE ONE PLACE that decides whether the choice lists homes and rooms in front of the group: "every" = always, "one" = only where one owner is known. With several the asker writes the home's name. Ron decides (2026-12-28); until then "one". */
+const LISTS: "every" | "one" = "one";
+export const mayList = (owners: number) => (LISTS as string) === "every" || owners === 1;
+
+/** Homes or older months on one card, and short rooms. */
+const ROWS = 10, ROOMS = 12, NEWEST = 3, OLDEST = 60;
+export const monthBy = (month: string, by: number) => { const at = Number(month.slice(0, 4)) * 12 + Number(month.slice(5, 7)) - 1 + by; return `${Math.floor(at / 12)}-${String(at % 12 + 1).padStart(2, "0")}`; };
+/** What is meant without a month: this one for a payment, the last one that has ended for a report. */
+export const usualMonth = (question: OwnerQuestion, today: string) => question === "repair" ? null : monthBy(today.slice(0, 7), question === "report" ? -1 : 0);
+const labelOf = (place: OwnerPlace) => [place.unitLabel, place.roomLabel].filter(Boolean).join(" "), fullName = (place: OwnerPlace) => `${place.name} ${labelOf(place)}`;
+const placesIn = (places: readonly OwnerPlace[], spaces: readonly OwnerSpace[]) => places.filter(one => spaces.some(space => space.unit === one.unit && space.room === one.room));
+const inHomes = (places: readonly OwnerPlace[], homes: readonly string[] | null) => homes ? places.filter(one => homes.includes(one.home)) : places;
+const distinct = (all: readonly string[]) => [...new Set(all)];
+/** Chinese signs are twice as wide. */
+const wide = (text: string) => [...text].reduce((sum, sign) => sum + (/[\u0000-\u00ff]/.test(sign) ? 1 : 2), 0);
+
+/** The homes or rooms by name, so that everybody sees what a button is about: every one of them. */
+function whereName({ question, homes, spaces }: OwnerPick, places: readonly OwnerPlace[]): string {
+  if (spaces) return roomRow(placesIn(places, spaces).map(fullName), distinct(places.map(one => one.name)), Infinity);
+  if (!homes) return copy.allHomes;
+  const here = inHomes(places, homes), names = distinct(here.map(one => one.name)).join("、");
+  return question === "report" ? names : here.length === 1 ? fullName(here[0]) : `${names}${copy.allRooms}`;
+}
+const matter = ({ question, broken }: OwnerPick) => question === "repair" ? `${broken && broken !== "quote" ? (copy.repairKinds as Record<string, string>)[broken === "heater" ? "熱水器" : broken] : ""}${copy.kinds.repair}` : copy.kinds[question!];
+/** 「範例小屋 302 的 8 月繳款」. */
+const phrase = (where: string, pick: OwnerPick, today: string) => `${where}${/[\u0021-\u007e]$/.test(where) ? " " : ""}的${pick.month ? ` ${spanName(pick.month, pick.until, today)}` : ""}${matter(pick)}`;
+
+const without = ({ from: _, ...pick }: OwnerPick): OwnerPick => pick;
+/** Every button that wasn't asked for has the way out beside it. It starts from the beginning: what was understood was wrong. */
+const OTHER: OwnerOption = { label: copy.other, pick: {} };
+const say = (text: string): Shown => ({ text, options: [] });
+export const start = (text: string = copy.choose): Shown => ({ text, options: (["report", "paid", "repair"] as const).map(question => ({ label: copy.kinds[question], pick: { question } })) });
+export const confirm = (pick: OwnerPick, { places, today }: OwnerChoosing): Shown => ({ text: fill(copy.askThis, { what: phrase(whereName(pick, places), pick, today) }), options: [{ label: copy.yes, pick }, OTHER] });
+/** A room that isn't here, or names that fit in too many ways. Nothing else of the question is kept: nobody could see it on the card. */
+export function lost(why: "nowhere" | "which", question: OwnerQuestion, at: OwnerChoosing): OwnerStep {
+  if (!at.lists || why === "which") return say(copy[why]);
+  const step = nextStep({ question }, at);
+  return "text" in step && step.options.some(one => one.pick.homes) && !step.options.some(one => one.pick.spaces) ? { ...step, text: copy.nowhereHome } : step;
+}
+
+/** The next card, or that everything is known. A step with one possibility is left out. */
+export function nextStep(asked: OwnerPick, at: OwnerChoosing): OwnerStep {
+  const { places, today, lists } = at, from = asked.from ?? 0, page = (all: readonly OwnerOption[], size: number, more: string): OwnerOption[] => [...all.slice(from, from + size), ...all.length > from + size ? [{ label: more, pick: { ...asked, from: from + size } }] : []];
+  if (!asked.question) return start();
+  let pick = without(asked);
+  const names = distinct(places.map(one => one.name)), only = distinct(places.map(one => one.home)).length === 1, homesOf = (name: string) => distinct(places.filter(one => one.name === name).map(one => one.home)).sort();
+  if (pick.among) {
+    const fit = placesIn(places, pick.among), own = distinct(fit.map(one => one.name)), labels = fit.map(own.length === fit.length ? one => one.name : own.length === 1 ? labelOf : fullName), { among: _, ...rest } = pick;
+    if (!lists || fit.length > ROWS || distinct(labels).length < fit.length) return say(copy.which);
+    return { text: own.length === 1 ? fill(copy.pickRoom, { what: phrase(own[0], rest, today) }) : fill(copy.pickHome, { what: phrase(labelOf(fit[0]), rest, today) }), row: 1,
+      options: [...fit.map((one, n) => ({ label: labels[n], pick: { ...rest, homes: [one.home], spaces: spacesOf([one]) } })), OTHER] };
+  }
+  if (!only && !lists && !pick.homes) return say(copy.whichHome);
+  if (only && !pick.homes) pick = { ...pick, homes: [places[0].home] };
+  if (pick.homes === undefined) return { text: fill(copy.chooseHome, { what: copy.kinds[pick.question!] }), row: 1,
+    options: [...pick.question === "report" && !from ? [{ label: copy.allHomes, pick: { ...pick, homes: null } }] : [], ...page(names.map(name => ({ label: name, pick: { ...pick, homes: homesOf(name) } })), ROWS, copy.more)] };
+  if (pick.spaces === undefined) {
+    const here = inHomes(places, pick.homes);
+    if (pick.question === "report" || here.length < 2 || pick.homes!.length > 1) pick = { ...pick, spaces: null };
+    else if (!lists) return say(copy.which);
+    else {
+      const shown = here.map(one => ({ label: labelOf(one), pick: { ...pick, spaces: spacesOf([one]) } })), short = shown.every(one => wide(one.label) <= 8);
+      return { text: fill(copy.chooseRoom, { home: here[0].name }), row: short ? 3 : 1, options: [...from ? [] : [{ label: copy.allRooms, pick: { ...pick, spaces: null } }], ...page(shown, short ? ROOMS : ROWS, copy.more)] };
+    }
+  }
+  if (pick.month === undefined) {
+    const where = whereName(pick, places), { months, ...rest } = pick, twice = months && distinct(months.map(one => one.slice(5))).length < months.length;
+    if (months) return { text: fill(copy.pickMonth, { what: phrase(where, rest, today) }), row: 1, options: [...months.map(month => ({ label: monthName(month, twice ? "" : today), pick: { ...rest, month } })), OTHER] };
+    const first = usualMonth(pick.question!, today);
+    if (first === null) pick = { ...pick, month: null };
+    else {
+      const size = from ? ROOMS : NEWEST;
+      return { text: fill(copy.chooseMonth, { where }), row: from ? 2 : 1, options: [...Array.from({ length: size }, (_, n) => monthBy(first, -from - n)).map(month => ({ label: monthName(month, today), pick: { ...pick, month } })), ...from + size < OLDEST ? [{ label: copy.older, pick: { ...pick, from: from + size } }] : []] };
+    }
+  }
+  return { done: pick };
+}
+
+/** Is everything a button names still here? A home whose owner has stopped, or that somebody else has now, isn't, and then the button is an old one. */
+export const stillHere = ({ homes, spaces, among }: OwnerPick, places: readonly OwnerPlace[]) => places.length > 0 && (homes ?? []).every(home => places.some(one => one.home === home)) && [...spaces ?? [], ...among ?? []].every(space => places.some(one => one.home === space.home && one.unit === space.unit && one.room === space.room));
+/** The question to the database. All rooms are those of this moment. Only for a pick that is done. */
+export function askedOf(pick: OwnerPick, places: readonly OwnerPlace[]): OwnerAsked {
+  // A repair of one kind is looked for room by room, also in all homes: otherwise the database would ask which one is meant.
+  const every = !pick.homes && !pick.spaces && !(pick.question === "repair" && pick.broken), here = every ? [] : pick.spaces ? placesIn(places, pick.spaces) : inHomes(places, pick.homes ?? null), spaces = spacesOf(here);
+  return { question: pick.question!, month: pick.month ?? null, ...pick.until && { until: pick.until }, broken: pick.broken ?? null, about: every ? { units: null, rooms: null } : { units: spaces.map(one => one.unit), rooms: spaces.map(one => one.room) } };
+}
+/** The rooms that were chosen one by one, as the answer names them. */
+export const askedNames = ({ spaces }: OwnerPick, places: readonly OwnerPlace[]) => spaces ? placesIn(places, spaces).map(fullName) : null;
+
+const DATA = /^og:([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}):([0-9]{1,2})$/;
+/** Which button of which card. Null = none of ours. */
+export const pressedOf = (data: string) => { const got = data.match(DATA); return got && { card: got[1], button: Number(got[2]) }; };
+/** The card itself. Names stand in boxes whose text goes on in a second line, because LINE cuts off what doesn't fit a button. A press posts nothing in the group. */
+export function choiceMessage({ text, options, row }: Shown, id: string): LineReplyMessage {
+  if (!options.length) return textMessage(text);
+  const action = (n: number): LineReplyAction => ({ type: "postback", label: [...options[n].label].slice(0, 40).join(""), data: `og:${id}:${n}` });
+  if (!row) return cardMessage([text], options.map((_, n) => action(n)), options.map((_, n) => options[n].pick === OTHER.pick ? "secondary" : options.length === 2 ? "primary" : "secondary"));
+  const box = (n: number) => ({ type: "box", layout: "vertical", flex: 1, justifyContent: "center", paddingAll: "10px", cornerRadius: "8px", backgroundColor: "#E9ECF1", action: action(n), contents: [{ type: "text", text: options[n].label, wrap: true, align: "center", size: "md" }] });
+  // Only what is chosen from stands side by side: 「全部房間」 before it and 「顯示更多」 after it have their own row.
+  const rows: number[][] = [], alone = new Set<string>([copy.allRooms, copy.allHomes, copy.more, copy.older, copy.other]);
+  options.forEach((one, n) => { const last = rows.at(-1); if (row > 1 && last && last.length < row && !alone.has(one.label) && !alone.has(options[last[0]].label)) last[last.length] = n; else rows[rows.length] = [n]; });
+  // An empty place at the end keeps the last ones as wide as the others.
+  const lines = rows.map(all => all.length === 1 && (row === 1 || alone.has(options[all[0]].label)) ? box(all[0]) : { type: "box", layout: "horizontal", spacing: "sm", contents: [...all.map(box), ...Array.from({ length: row - all.length }, () => ({ type: "filler" }))] });
+  return { type: "flex", altText: text.slice(0, 400), contents: { type: "bubble", body: { type: "box", layout: "vertical", spacing: "sm", contents: [{ type: "text", text, wrap: true, size: "md" }, ...lines] } } };
+}

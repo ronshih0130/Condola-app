@@ -18,7 +18,7 @@ import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
-const originalUrl = process.env.DATABASE_URL!, NAME = "20270101000040_owner_group_states", POLICY = "test-policy-names-groups-and-ai";
+const originalUrl = process.env.DATABASE_URL!, NAME = "20270101000040_owner_group_states", CHOICE = "20270101000060_owner_group_choice", POLICY = "test-policy-names-groups-and-ai";
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined, db: Client, channel: string, today: string;
 const q = async <T extends object = Record<string, unknown>>(sql: string, values: unknown[] = []) => (await db.query(sql, values)).rows as T[];
 const one = async <T = string>(sql: string, values: unknown[] = []) => Object.values((await q(sql, values))[0])[0] as T;
@@ -196,11 +196,12 @@ test("PLT-60 no state while a tenant may read it, while LINE has to be asked, or
 });
 /** From LINE's event to the words of the reply, with the real responder, store and database. Only what the AI would have understood is handed in, and the policy that lets people be read; no policy in force does so yet. */
 function group60(g: Group, members: () => Promise<void> = async () => {}) {
-  const sums = (asked: OwnerAsked) => ({ month: asked.month && `${asked.month}-01`, until: null, open: false, units: asked.about.units, rooms: asked.about.rooms, one: asked.about.one, kind: asked.broken, question: asked.question, sums: true });
+  const sums = (asked: OwnerAsked) => ({ month: asked.month && `${asked.month}-01`, until: null, open: false, units: asked.about.units, rooms: asked.about.rooms, one: false, kind: asked.broken, question: asked.question, sums: true });
   let units: string[] | null = null;
-  const owners = createOwnerGroup({ log: () => {}, members, look: async () => null, keep: async run => run(), read: async ({ mayRead }) => await mayRead() ? { question: "paid", month: null, about: { units, rooms: units && units.map(() => null), one: false, whole: false }, broken: null } : null,
+  const pick = async () => { const spaces = units && await Promise.all(units.map(async unit => ({ home: await one("SELECT property_id::text FROM units WHERE id=$1", [unit]), unit, room: null }))); return { question: "paid" as const, homes: spaces && spaces.map(space => space.home), spaces, month: today.slice(0, 7) }; };
+  const owners = createOwnerGroup({ log: () => {}, members, look: async () => null, keep: async run => run(), read: async ({ mayRead }) => await mayRead() ? { pick: await pick(), sure: true } : null,
     store: { ...ownerGroupStore, heard: (_channel, _group, line, at) => heard(g, line, at) as never, reply: (_channel, _group, line, _at, asked) => reply(g, { ...sums(asked), line }) as never, replyHolds: (id, _channel, _group, line, _at, asked) => holds(g, id, { ...sums(asked), line }),
-      called: (_channel, _group, line, at) => as("service_role", "SELECT app.owner_group_called($1,$2,$3,$4,$5,$6) v", [channel, g.hash, line, at, NOTICE, [POLICY]]), holds: (id, _channel, _group, line, at) => as("service_role", "SELECT app.owner_group_answer_holds($1,$2,$3,$4,$5,$6,$7) v", [id, channel, g.hash, line, at, NOTICE, [POLICY]]) } });
+      card: (_channel, _group, line, at, text, picks) => as("service_role", "SELECT app.owner_group_card($1,$2,$3,$4,$5,$6,$7,$8::jsonb) v", [channel, g.hash, line, at, NOTICE, [POLICY], text, JSON.stringify(picks)]), cardHolds: (id, _channel, _group, line, at) => as("service_role", "SELECT app.owner_group_card_holds($1,$2,$3,$4,$5,$6,$7) v", [id, channel, g.hash, line, at, NOTICE, [POLICY]]) } });
   const say = (event: Partial<HelperEvent> & { kind: string }, person: string | null, people: string[] = [], at = new Date()) => owners({ at, groupId: `C${"0".repeat(32)}`, userId: null, ...event } as HelperEvent, { channelId: channel, group: g.hash, person, pepper: "local", people }, true);
   return { say,
     /** Everything the group reads after somebody asked about these rooms by @, as it would stand right before LINE is called. */
@@ -210,7 +211,7 @@ function group60(g: Group, members: () => Promise<void> = async () => {}) {
     } };
 }
 /** One of the sentences that say nothing about any home, or silence. */
-const nothing = (said: string | null, why: string) => { assert.ok(said === null || [copy.paid, copy.nowhere, copy.called, copy.none.replace("{month}", "")].some(words => said.includes(words)), `${why}: ${said}`); assert.doesNotMatch(said ?? "", /已確認|尚未確認|已回報|還差|帳單|待出租|Synthetic|12,000/, why); };
+const nothing = (said: string | null, why: string) => { assert.ok(said === null || [copy.paid, copy.nowhere, copy.called, copy.whichHome, copy.none.replace("{month}", "")].some(words => said.includes(words)), `${why}: ${said}`); assert.doesNotMatch(said ?? "", /已確認|尚未確認|已回報|還差|帳單|待出租|Synthetic|12,000/, why); };
 const open302 = async (person: Person, label = "302") => { const of = await unit(person.home, label); await bill(await lease(person.home, of), month(0), { due: 3 }); return of; };
 
 test("PLT-60 through to the answer: with a vendor, a tenant or an owner who rents here in the group, nobody reads a state, whoever asks and whatever they name", async () => {
@@ -348,7 +349,7 @@ test("PLT-60 the same question isn't answered twice in ten minutes, another room
   await as("service_role", "SELECT app.owner_group_answered($1) v", [first.id]); assert.equal(await holds(g, first.id, ask), false, "sent once"); await q("UPDATE app.owner_group_answers SET created_at=created_at-interval '9 minutes',accepted_at=accepted_at-interval '9 minutes'"); assert.equal(await reply(g, ask), null);
   await paid(rents, invoice, 1200000, today); const second = (await reply(g, ask))!; assert.equal(second.facts.rooms![0].state, "paid", "news is said at once"); await bill(rents, month(0), { total: 5000 }); assert.equal(await holds(g, second.id, ask), false, "changed since");
   const third = (await reply(g, ask))!; assert.equal(await holds(g, third.id, ask), true); const tenant = await tenantOf(a.home); assert.equal(await holds(g, third.id, ask), false, "a tenant nobody has asked LINE about"); await asked(g, [], [tenant.identity]); assert.equal(await holds(g, third.id, ask), true);
-  await q("UPDATE app.owner_group_days SET answer_count=30 WHERE group_id=$1", [g.id]); assert.equal(await reply(g), null, "the day is full"); assert.deepEqual(Object.keys((await q("SELECT * FROM app.owner_group_answers"))[0]).sort(), ["about", "accepted_at", "created_at", "group_id", "id", "month", "question", "said"]);
+  await q("UPDATE app.owner_group_days SET answer_count=60 WHERE group_id=$1", [g.id]); assert.equal(await reply(g), null, "the day is full"); assert.deepEqual(Object.keys((await q("SELECT * FROM app.owner_group_answers"))[0]).sort(), ["about", "accepted_at", "created_at", "group_id", "id", "month", "options", "question", "said"]);
 });
 test("PLT-60 an answer names the homes it is about: the one that was asked, all of them, and for a report all homes of its owner here", async () => {
   const a = await owner(), b = await owner(), of = await unit(a.home, "302"), theirs = await unit(b.home, "302"), more = await home(); await owns(a.contact, more); await unit(more, "101"); await bill(await lease(a.home, of), month(-1)); await bill(await lease(b.home, theirs), month(-1)); const g = await groupOf(a, b), name = (id: string) => one("SELECT name FROM properties WHERE id=$1", [id]);
@@ -369,7 +370,8 @@ test("PLT-60 only the server has these doors, and the undo takes them away and l
   const doors = () => q("SELECT proname::text name,has_function_privilege('anon',oid,'EXECUTE') a,has_function_privilege('authenticated',oid,'EXECUTE') u,has_function_privilege('service_role',oid,'EXECUTE') s FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname=ANY($1) ORDER BY 1", [[...SERVER, ...INSIDE]]);
   const now = await doors(); assert.deepEqual(now, [...SERVER, ...INSIDE].sort().map(name => ({ name, a: false, u: false, s: SERVER.includes(name) }))); for (const who of [{ user: a.user }, "anon"] as const) await assert.rejects(as(who, `SELECT app.owner_group_places('${g.id}') v`), { code: "42501" });
   const both = async () => (await q<{ body: string }>("SELECT prosrc body FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname=ANY($1) ORDER BY proname", [["owner_group_tap", "owner_group_waiting", "staff_line_status"]])).map(row => row.body), later = await both(); assert.ok(later.slice(0, 2).every(body => body.includes("app.owner_group_amounts_on(")), "no start without the switch for amounts");
-  await db.query(readFileSync(`scripts/rollback/${NAME}.sql`, "utf8")); assert.deepEqual(await doors(), []); const old = await both(); for (const [n, file] of ["20270101000020_staff_line", "20261231235985_owner_groups", "20270101000020_staff_line"].entries()) assert.ok(readFileSync(`supabase/migrations/${file}.sql`, "utf8").includes(old[n]), file); assert.equal((await heard(g, a.line))!.do, "read", "the group goes on");
+  // The choice (20270101000060) stands on it, so it goes first and comes back last.
+  await db.query(readFileSync(`scripts/rollback/${CHOICE}.sql`, "utf8")); await db.query(readFileSync(`scripts/rollback/${NAME}.sql`, "utf8")); assert.deepEqual(await doors(), []); const old = await both(); for (const [n, file] of ["20270101000020_staff_line", "20261231235985_owner_groups", "20270101000020_staff_line"].entries()) assert.ok(readFileSync(`supabase/migrations/${file}.sql`, "utf8").includes(old[n]), file); assert.equal((await heard(g, a.line))!.do, "read", "the group goes on");
   assert.ok(await as("service_role", "SELECT app.owner_group_answer($1,$2,$3,now(),$4,$5,'paid',NULL) v", [channel, g.hash, a.line, NOTICE, [POLICY]]), "and so do the answers of the version before");
-  await db.query(readFileSync(`supabase/migrations/${NAME}.sql`, "utf8")); assert.deepEqual(await doors(), now); assert.deepEqual(await both(), later);
+  await db.query(readFileSync(`supabase/migrations/${NAME}.sql`, "utf8")); await db.query(readFileSync(`supabase/migrations/${CHOICE}.sql`, "utf8")); assert.deepEqual(await doors(), now); assert.deepEqual(await both(), later);
 });

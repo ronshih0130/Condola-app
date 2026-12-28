@@ -1,6 +1,7 @@
 import { svc } from "../../db";
 import { linePushEntryOn, type LiffMode } from "../liff-url";
 import { PRIVACY_VERSION } from "../../legal-versions";
+import type { OwnerPick } from "./choice";
 import type { OwnerAbout, OwnerPlace } from "./places";
 import type { OwnerBroken, OwnerQuestion } from "./read";
 
@@ -14,7 +15,7 @@ export const OWNER_GROUP_NOTICE_SUMS: boolean = true;
 /** The one in force, if it says so. An older one that did doesn't count. */
 const inForce = OWNER_GROUP_POLICIES.filter(version => version === PRIVACY_VERSION);
 
-/** What may be done with this event. look = the button waits (`name` = LINE's name for the group is missing, `tap` = our own sentence in the button starts it, `text` = a tenants' code may be posted here, so the text goes on to it), tell = the notice is due, read = a message that calls the helper by @ may be read, unread = not even that, but whoever calls it by @ gets the one fixed reply.
+/** What may be done with this event. look = the button waits (`name` = LINE's name for the group is missing, `tap` = our own sentence in the button starts it, `text` = a tenants' code may be posted here, so the text goes on to it), tell = the notice is due, read = a message that calls the helper by @ may be read, unread = not even that: no policy in force allows it, so nothing is answered either.
  * unknown = nobody has set this group up, neither for owners nor for tenants. stop = this person is an owner here, so their message is compared with OWNER_STOP. */
 export type OwnerGroupStep = ({ do: "silent"; unknown?: boolean } | { do: "unread" } | { do: "look"; name?: boolean; tap?: boolean; text?: boolean } | { do: "tell"; round: number } | { do: "read"; groupId: string }) & { stop?: boolean };
 /** Somebody LINE should be asked about. `needed` = no home may be mentioned before that. `recipient` is encrypted. */
@@ -49,38 +50,43 @@ export interface OwnerGroupStore {
   places(groupId: string): Promise<OwnerPlace[] | null>;
   /** The names of the people around these homes, to take them out of one message. Never logged, never kept. */
   people(groupId: string): Promise<string[] | null>;
-  /** Checks everything again and counts the answer. Null = say nothing. */
-  reply(channelId: string, group: string, person: string | null, at: Date, asked: OwnerAsked): Promise<{ id: string; orgId: string; facts: OwnerFacts } | null>;
+  /** How many owners the helper knows here now, and whether a home may be named at all: not with a tenant or vendor in the group, nor before LINE has been asked who is there. Null = the group has ended. */
+  choosing(groupId: string): Promise<{ owners: number; open: boolean } | null>;
+  /** Checks everything again and counts the answer. Null = say nothing. `pressed` = a button asked, and not a message. */
+  reply(channelId: string, group: string, person: string | null, at: Date, asked: OwnerAsked, pressed: boolean): Promise<{ id: string; orgId: string; facts: OwnerFacts } | null>;
   /** Would the same be said now? Asked right before LINE is called. */
   replyHolds(answerId: string, channelId: string, group: string, person: string | null, at: Date, asked: OwnerAsked): Promise<boolean>;
-  /** LINE marked a call by @, and there is no answer for it. Counts the fixed reply; null = say nothing. */
-  called(channelId: string, group: string, person: string | null, at: Date): Promise<string | null>;
-  /** The same check once more for the fixed reply. */
-  holds(answerId: string, channelId: string, group: string, person: string | null, at: Date): Promise<boolean>;
+  /** Counts one card and keeps what its buttons stand for, for a day. An empty list = only a sentence. The id is what the buttons carry; null = say nothing. */
+  card(channelId: string, group: string, person: string | null, at: Date, text: string, picks: readonly OwnerPick[]): Promise<string | null>;
+  /** What a button stands for. Null = the card is too old, or it isn't this group's. */
+  pressed(groupId: string, card: string, button: number): Promise<OwnerPick | null>;
+  /** The check once more, right before the card goes to LINE. */
+  cardHolds(answerId: string, channelId: string, group: string, person: string | null, at: Date): Promise<boolean>;
   /** LINE accepted the answer. */
   answered(answerId: string): Promise<void>;
   /** The owners' LIFF entry on this channel, or null when it isn't set up. */
   entry(channelId: string, orgId: string): Promise<{ mode: LiffMode; liffId: string } | null>;
 }
 export type OwnerGroupTap = { do: "silent" } | { do: "tell"; round: number } | { do: "card"; joined: number };
-/** One question. `month` and `until` = YYYY-MM, the months the message names; `open` = the year after `month` fits as well. */
-export type OwnerAsked = { question: OwnerQuestion; month: string | null; until?: string; open?: true; about: OwnerAbout; /** What is broken, for a repair. */ broken: OwnerBroken | null };
+/** One question. `month` and `until` = YYYY-MM. */
+export type OwnerAsked = { question: OwnerQuestion; month: string | null; until?: string; about: OwnerAbout; /** What is broken, for a repair. */ broken: OwnerBroken | null };
 /** How one room stands. `day` = when it was paid, reported or is due, `today` = that is today, `billed` = the month has a bill, `rest` in the smallest unit. */
 export type OwnerRoom = { name: string; /** Only in an answer about several months. */ month?: string; state: "paid" | "reported" | "partial" | "open" | "no_bill" | "vacant" | "unclear" | "none"; day?: string; today?: true; billed?: true; rest?: string; currency?: string };
 /** One repair. `what` = its kind as it was entered, `day` = when it was solved or closed, and for an open one when it was reported. */
 export type OwnerRepair = { name: string; what: string; state: string; day: string };
 type Where = { /** The names of the homes the answer is about. */ where: string[] };
 /** What app.owner_group_facts says. Months are YYYY-MM, days YYYY-MM-DD. */
-export type OwnerFacts = { kind: "button"; month?: string } | ({ kind: "none"; month: string; until?: string } & Where) | { kind: "which_year"; month: string; or: string } | { kind: "which_month" } | ({ kind: "running"; month: string } & Where) | { kind: "nowhere" } | { kind: "which" } | { kind: "which_report"; month: string }
+export type OwnerFacts = { kind: "button"; month?: string } | ({ kind: "none"; month: string; until?: string } & Where) | { kind: "which_month" } | ({ kind: "running"; month: string } & Where) | { kind: "nowhere" } | { kind: "which" } | { kind: "which_report"; month: string }
   | ({ kind: "report"; month: string; state: "ready"; day: string; sum?: string; currency?: string } & Where) | ({ kind: "report"; month: string; state: "not_yet" } & Where) | ({ kind: "rooms"; month: string; rooms: OwnerRoom[] } & Where)
   // Several months: paid = how many are, over `spaces` rooms (name = the first one's); n = how many aren't, of which five are here; blank = how many of their months have nothing; empty = the rooms that were named and have nothing at all.
   | ({ kind: "span"; month: string; until: string; paid: number; blank?: number; empty?: string[]; spaces: number; name?: string; n: number; rooms: OwnerRoom[] } & Where)
   // n = all of them, of which five are here; loose = how many more were entered without a room and could be meant; room = one was named; month and until = the months that were.
   | ({ kind: "repairs"; n: number; repairs: OwnerRepair[]; loose?: number; month?: string; until?: string } & Where) | ({ kind: "no_repair"; room?: true; loose?: number; month?: string; until?: string } & Where);
 
-const askedAs = ({ question, month, until, open, about, broken }: OwnerAsked) => [question, month && `${month}-01`, until ? `${until}-01` : null, open === true, about.units, about.rooms, about.one, broken, OWNER_GROUP_NOTICE_SUMS];
+/** The database can also ask back about a year and about a room that fits several. Here that is settled before, so both are false. */
+const askedAs = ({ question, month, until, about, broken }: OwnerAsked) => [question, month && `${month}-01`, until ? `${until}-01` : null, false, about.units, about.rooms, false, broken, OWNER_GROUP_NOTICE_SUMS];
 const value = <T>(sql: string, params: unknown[]): Promise<T> => svc(null, async c => (await c.query<{ value: T }>(sql, params)).rows[0].value);
-/** The database gateways (20261231235985, 20261231235990, 20270101000020, 20270101000030, 20270101000040). Each one checks both switches, the company, the channel and the group itself. */
+/** The database gateways (20261231235985, 20261231235990, 20270101000020, 20270101000030, 20270101000040, 20270101000060). Each one checks both switches, the company, the channel and the group itself. */
 export const ownerGroupStore: OwnerGroupStore = {
   invite: (channel, group, token, at) => value("SELECT app.owner_group_invite($1,$2,$3,$4) AS value", [channel, group, token, at]),
   tappable: token => value("SELECT app.owner_group_tappable($1) AS value", [token]),
@@ -98,12 +104,14 @@ export const ownerGroupStore: OwnerGroupStore = {
   mayRead: groupId => value("SELECT app.owner_group_read($1) AS value", [groupId]),
   places: groupId => value("SELECT app.owner_group_places($1) AS value", [groupId]),
   people: groupId => value("SELECT app.owner_group_names($1) AS value", [groupId]),
-  reply: (channel, group, person, at, asked) => value("SELECT app.owner_group_reply($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::uuid[],$12::uuid[],$13,$14,$15) AS value",
-    [channel, group, person, at, OWNER_GROUP_NOTICE_VERSION, inForce, ...askedAs(asked)]),
+  choosing: groupId => value("SELECT app.owner_group_choosing($1,$2) AS value", [groupId, OWNER_GROUP_NOTICE_VERSION]),
+  reply: (channel, group, person, at, asked, pressed) => value("SELECT app.owner_group_reply($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::uuid[],$12::uuid[],$13,$14,$15,$16) AS value",
+    [channel, group, person, at, OWNER_GROUP_NOTICE_VERSION, inForce, ...askedAs(asked), pressed]),
   replyHolds: (answerId, channel, group, person, at, asked) => value("SELECT app.owner_group_reply_holds($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::uuid[],$13::uuid[],$14,$15,$16) AS value",
     [answerId, channel, group, person, at, OWNER_GROUP_NOTICE_VERSION, inForce, ...askedAs(asked)]),
-  called: (channel, group, person, at) => value("SELECT app.owner_group_called($1,$2,$3,$4,$5,$6) AS value", [channel, group, person, at, OWNER_GROUP_NOTICE_VERSION, inForce]),
-  holds: (answerId, channel, group, person, at) => value("SELECT app.owner_group_answer_holds($1,$2,$3,$4,$5,$6,$7) AS value",
+  card: (channel, group, person, at, text, picks) => value("SELECT app.owner_group_card($1,$2,$3,$4,$5,$6,$7,$8::jsonb) AS value", [channel, group, person, at, OWNER_GROUP_NOTICE_VERSION, inForce, text, JSON.stringify(picks)]),
+  pressed: (groupId, card, button) => value("SELECT app.owner_group_pressed($1,$2,$3) AS value", [groupId, card, button]),
+  cardHolds: (answerId, channel, group, person, at) => value("SELECT app.owner_group_card_holds($1,$2,$3,$4,$5,$6,$7) AS value",
     [answerId, channel, group, person, at, OWNER_GROUP_NOTICE_VERSION, inForce]),
   answered: async answerId => { await value("SELECT app.owner_group_answered($1) AS value", [answerId]); },
   entry: (channel, org) => svc(null, async c => {
