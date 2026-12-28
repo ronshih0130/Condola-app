@@ -275,7 +275,9 @@ export function ownerExpected(one: OwnerCase): OwnerHeard | null {
   const question = one.wish as OwnerQuestion, here = OWNER_CHECK_PLACES.filter(place => one.about !== "all" && one.about.includes(nameOf(place))), homes = [...new Set(here.map(place => place.home))].sort();
   const where: Pick<OwnerPick, "homes" | "spaces" | "among"> = one.about === "all" ? { homes: null, spaces: null } : homes.length === 1 && here.length === OWNER_CHECK_PLACES.filter(place => place.home === homes[0]).length ? { homes, spaces: null }
     : here.length > 1 && new Set(here.map(place => place.unitLabel)).size === 1 ? { among: spacesOf(here) } : { homes, spaces: spacesOf(here) };
-  const when: Pick<OwnerPick, "month" | "until" | "months"> = one.open === "next" && question !== "repair" ? { months: [one.month!, monthBy(one.month!, 12)] } : one.open === "last" ? { months: [one.month!, monthBy(one.month!, -1)] }
+  // A report is one month's: several are a choice, the newest first.
+  const months = question === "report" && one.until ? Array.from({ length: 12 }, (_, n) => monthBy(one.until!, -n)).filter(month => month >= one.month! && month < OWNER_CHECK_TODAY.slice(0, 7)) : null;
+  const when: Pick<OwnerPick, "month" | "until" | "months"> = months ? { months } : one.open === "next" && question !== "repair" ? { months: [one.month!, monthBy(one.month!, 12)] } : one.open === "last" ? { months: [one.month!, monthBy(one.month!, -1)] }
     : { month: one.month ?? usualMonth(question, OWNER_CHECK_TODAY), ...one.until && { until: one.until } };
   return { pick: { question, ...where, ...when, ...one.broken && one.broken !== "other" && { broken: one.broken } }, sure: one.plain };
 }

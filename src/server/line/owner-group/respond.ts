@@ -97,9 +97,16 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     if (!("done" in step)) return show(step, places, at, when);
     return pressed || ("sure" in heard && heard.sure) ? tell(question, step.done, places, pressed, at, when, today) : show(confirm(step.done, by), places, at, when);
   }
+  /** The homes this group is about. Without any, LINE is asked first who is in it: an owner may have connected their LINE since. */
+  async function homes(groupId: string, lineGroup: string, at: At): Promise<OwnerPlace[] | null> {
+    const places = await store.places(groupId);
+    if (!places || places.length) return places;
+    await members({ channelId: at.channelId, group: at.group, groupId: lineGroup, pepper: at.pepper, readBy: at.readBy });
+    return store.places(groupId);
+  }
   /** One message that calls the helper by @. The AI reads it; when nothing is understood, or nobody could read it, the choice opens. */
   async function reply(text: string, tagged: boolean, groupId: string, lineGroup: string, at: At, when: Date): Promise<HelperAnswer> {
-    const today = (deps.today ?? taipeiToday)(), [places, people] = [await store.places(groupId), await store.people(groupId)];
+    const today = (deps.today ?? taipeiToday)(), places = await homes(groupId, lineGroup, at), people = places && await store.people(groupId);
     if (!places || !people) return SILENT;
     if (!places.length) return show(NO_HOME, places, at, when);
     const heard = await deps.read({ text, tagged, today, readBy: at.readBy, places, people, mayRead: async () => { const free = await store.mayRead(groupId); if (!free) deps.log("owner_group_not_read"); return free; } });
@@ -109,7 +116,7 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
   async function press(data: string, groupId: string, lineGroup: string, at: At, when: Date): Promise<HelperAnswer> {
     const button = pressedOf(data);
     if (!button) return SILENT;
-    const pick = await store.pressed(groupId, button.card, button.button), places = await store.places(groupId);
+    const pick = await store.pressed(groupId, button.card, button.button), places = await homes(groupId, lineGroup, at);
     if (!places) return SILENT;
     if (!pick || !stillHere(pick, places)) return show({ text: copy.expired, options: [] }, places, at, when);
     if (!places.length) return show(NO_HOME, places, at, when);

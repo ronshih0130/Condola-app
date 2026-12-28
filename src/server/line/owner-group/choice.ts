@@ -101,8 +101,8 @@ export function nextStep(asked: OwnerPick, at: OwnerChoosing): OwnerStep {
   return { done: pick };
 }
 
-/** What the button names, by id and by name: rooms, homes, or all homes there are. A home that was named with all its rooms may get another one. */
-const sealOf = ({ homes, spaces }: OwnerPick, places: readonly OwnerPlace[]) => cardSeal([...new Set((spaces ? placesIn(places, spaces) : inHomes(places, homes ?? null)).map(one => JSON.stringify(spaces ? [one.home, one.unit, one.room, fullName(one)] : [one.home, one.name])))].sort());
+/** What the button names, by id and by name: rooms, every home that is called so, or all homes there are. A home that was named with all its rooms may get another one. */
+const sealOf = ({ homes, spaces }: OwnerPick, places: readonly OwnerPlace[]) => cardSeal([...new Set((spaces ? placesIn(places, spaces) : places.filter(one => !homes || inHomes(places, homes).some(home => home.name === one.name))).map(one => JSON.stringify(spaces ? [one.home, one.unit, one.room, fullName(one)] : [one.home, one.name])))].sort());
 export const sealed = (pick: OwnerPick, places: readonly OwnerPlace[]): OwnerPick => pick.homes === undefined ? pick : { ...pick, seal: sealOf(pick, places) };
 /** Would the button say the same now? Not when a home's owner has stopped, when a room is gone or called something else, or when 「全部物件」 are other ones. Then it is an old button. */
 export const stillHere = (pick: OwnerPick, places: readonly OwnerPlace[]) => pick.homes === undefined || pick.seal === sealOf(pick, places);
