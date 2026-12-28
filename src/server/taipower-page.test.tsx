@@ -48,7 +48,7 @@ test("MGT-198-AC3: the owner pays: nothing is deducted and no month is named", (
 });
 
 test("MGT-198-AC4: when the month's report is out, the panel names the month that takes the bill", () => {
-  assert.match(text(panel({ countsIn: "2027-01" })), /12 月的報表已產生，台電帳單會扣在 1 月的報表。/);
+  assert.match(text(panel({ countsIn: "2027-01" })), /\|台電帳單會扣在 1 月的報表。\|/);
   assert.doesNotMatch(text(panel({ countsIn: null })), /的報表。租客|會扣在/);
 });
 
@@ -58,7 +58,7 @@ test("MGT-198-AC4b: without a bill nothing is deducted; staff who may register c
   assert.match(html, /name="amount"[\s\S]*name="from"[\s\S]*name="to"/);
   assert.doesNotMatch(panel({ billMinor: null, countsIn: null }, false), /<form/);
   const done = panel({ billMinor: null, countsIn: null, recorded: { amountMinor: 900000, from: "2026-11-01", to: "2026-12-31", countsIn: "2027-01" } });
-  assert.match(text(done), /台電帳單 NT\$9,000（2026-11-01 至 2026-12-31）\|12 月的報表已產生，台電帳單會扣在 1 月的報表。/);
+  assert.match(text(done), /台電帳單 NT\$9,000（2026-11-01 至 2026-12-31）\|台電帳單會扣在 1 月的報表。/);
   assert.doesNotMatch(done, /<form|這次不會從屋主報表扣除/);
 });
 

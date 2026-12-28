@@ -17,7 +17,7 @@ export function TaipowerPanel({ locale, effect, money, canPost, unitId, runId, r
   const amount = (minor: number) => money(minor, effect.currency);
   const bill = effect.billMinor;
   const own = bill === null ? null : bill - effect.tenantsMinor;
-  const later = (own: string, counts: string) => counts > own ? fill(c.countsLater, { m: monthName(own, locale), m2: monthName(counts, locale) }) : fill(c.counts, { m: monthName(own, locale) });
+  const later = (own: string, counts: string) => counts > own ? fill(c.countsLater, { m2: monthName(counts, locale) }) : fill(c.counts, { m: monthName(own, locale) });
   const link = inRow && correct && !("text" in correct) ? <Link className="b4-lk" href={correct.href} aria-label={`${correct.label} ${c.bill}`} data-testid="taipower-correct">{correct.label}</Link> : null;
   const paid = <label>{c.amount}<input className="inp" name="amount" inputMode="decimal" required autoComplete="off" defaultValue={typed?.amount} /></label>;
   return <section className="v3-taipower-panel" data-testid="taipower-panel">
