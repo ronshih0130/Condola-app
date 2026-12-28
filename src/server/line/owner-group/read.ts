@@ -91,7 +91,7 @@ export async function readOwnerWish(input: Omit<OwnerReadInput, "readBy"> & { si
   try {
     const key = aiKey(deps.env);
     if (!key) return null;
-    const names = placeNames(input.places), cleaned = clean(input.text, names.map(one => one.pattern));
+    const names = placeNames(input.places), cleaned = clean(input.text, names.map(one => one.pattern), names.filter(one => one.home).length);
     // 「25年8月」 was hidden like a birthday. The reader would find no month, and the answer would be about another one.
     if (cleaned.status !== "ok" || cleaned.undated || !await input.mayRead()) return null;
     const named = (cleaned.named ?? []).map(index => names[index]), read = ownerChecked(await askModel(key, ownerRequest(cleaned.words, input.today), input.signal, deps), named.length);
