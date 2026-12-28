@@ -7,6 +7,7 @@ const env = {
   LINE_LOGIN_CHANNEL_ID: "1234567890",
   LINE_MESSAGING_CHANNEL_ID: "9876543210",
   LINE_OA_BASIC_ID: "@condola",
+  LINE_PROVIDER_ID: "2000000001", // Made up, public fixture.
   LINE_LOGIN_SECRET_REF: "line-login",
   LINE_MESSAGING_SECRET_REF: "line-messaging",
   LINE_MESSAGING_TOKEN_REF: "line-messaging-token",
@@ -81,4 +82,10 @@ test("PLT-34-AC4 requires the single public LIFF ID and configures before verifi
  assert.doesNotMatch(sql, /liff_id_(tenant|owner|vendor)|line_unified_entry/);
  assert.doesNotMatch(buildSeedSql(env, { orgs, enable: true }), /line_unified_entry/);
  assert.equal(sql, buildSeedSql(env, { orgs, enable: false }));
+});
+
+test("without a provider ID nothing is printed, so a made-up one never replaces the stored one", () => {
+  for (const LINE_PROVIDER_ID of [undefined, "", "  "])
+    assert.throws(() => buildSeedSql({ ...env, LINE_PROVIDER_ID }, { orgs, enable: false }), /missing required env LINE_PROVIDER_ID/);
+  assert.ok(buildSeedSql(env, { orgs, enable: false }).includes("'2000000001'"));
 });
