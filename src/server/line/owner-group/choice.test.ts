@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { alike, askedNames, askedOf, choiceMessage, confirm, lost, mayList, monthBy, nextStep, noRepair, pressedOf, sealed, start, stillHere, type OwnerOption, type OwnerPick, type OwnerStep } from "./choice";
+import { alike, askedNames, askedOf, choiceMessage, confirm, gone, lost, mayList, monthBy, nextStep, noRepair, pressedOf, sealed, start, stillHere, type OwnerOption, type OwnerPick, type OwnerStep } from "./choice";
 import type { OwnerPlace, OwnerSpace } from "./places";
 import type { OwnerFacts } from "./store";
 
@@ -50,7 +50,7 @@ test("PLT-84-AC4d the choice, step by step: what, which home, which room, which 
   const report = nextStep(press(first, "月報"), at()); assert.equal(card(report).text, "請選擇要查詢月報的物件。"); assert.deepEqual(labels(report), ["全部物件", "安和樓", "範例小屋", "獨棟"]); const all = nextStep(press(report, "全部物件"), at()); assert.equal(card(all).text, "全部物件，請選擇月份。"); assert.deepEqual(labels(all), ["11 月", "10 月", "9 月", "更早的月份"]);
   const repair = nextStep(press(first, "報修"), at()); assert.equal(card(repair).text, "請選擇要查詢報修的物件。"); assert.deepEqual(nextStep(press(nextStep(press(repair, "範例小屋"), at()), "305"), at()), { done: { question: "repair", homes: ["範例小屋"], spaces: [space("範例小屋", "305")], month: null } });
   assert.deepEqual(labels(nextStep(press(first, "繳款"), at({ places: [place("範例小屋", "302"), place("範例小屋", "305")] }))), ["全部房間", "302", "305"], "one home"); assert.deepEqual(labels(nextStep(press(first, "繳款"), at({ places: [place("獨棟", "1F")] }))), ["12 月", "11 月", "10 月", "更早的月份"], "one home let as a whole");
-  const twins = [place("範例小屋", "1F", null, "a"), place("範例小屋", "2F", null, "b")], same = nextStep({ question: "report" }, at({ places: twins })); assert.deepEqual(press(same, "範例小屋"), { question: "report", homes: ["a", "b"] }, "homes of one name are one button, and the answer is about both");
+  const twins = [place("範例小屋", "1F", null, "a"), place("範例小屋", "2F", null, "b")], same = nextStep({ question: "report" }, at({ places: [...twins, place("獨棟", "1F")] })); assert.deepEqual(press(same, "範例小屋"), { question: "report", homes: ["a", "b"] }, "homes of one name are one button, and the answer is about both");
 });
 test("PLT-84-AC4d many homes and rooms: ten homes, twelve short rooms or ten long ones on a card, the rest behind 「顯示更多」", () => {
   const homes = Array.from({ length: 23 }, (_, n) => place(`範例${n}`, "1F")), first = nextStep({ question: "report" }, at({ places: homes })); assert.equal(labels(first).length, 12); assert.equal(labels(first).at(-1), "顯示更多");
@@ -70,6 +70,7 @@ test("PLT-84-AC4d several owners: a report is one home's, so 「全部物件」 
   const long = at({ several: true, places: Array.from({ length: 13 }, (_, n) => place(`範例${n}`, "1F")) }), first = nextStep({ ...all, month: "2026-11" }, long), next = nextStep(press(first, "顯示更多"), long); assert.equal(labels(first).length, 12); assert.equal(card(next).text, "11 月月報，請選擇物件。"); assert.deepEqual(labels(next), ["範例10", "範例11", "範例12", "選其他"]);
   // Two homes of one name can't be told apart on a card: asked about together, and never asked back again.
   const twins = [place("範例小屋", "1F", null, "a"), place("範例小屋", "2F", null, "b")]; assert.deepEqual(nextStep({ ...all, month: "2026-11" }, at({ several: true, places: twins })), { done: { ...all, homes: ["a", "b"], month: "2026-11" } }); assert.deepEqual(nextStep(press(nextStep({ ...all, month: "2026-11" }, at({ several: true, places: [...twins, ...places.slice(0, 2)] })), "範例小屋"), at({ several: true, places: [...twins, ...places.slice(0, 2)] })), { done: { ...all, homes: ["a", "b"], month: "2026-11" } });
+  for (const question of ["report", "paid", "repair"] as const) for (const several of [true, false]) assert.doesNotMatch(card({ text: "", options: [], ...nextStep({ question }, at({ several, places: twins })) }).text, /的物件。/, "one name is no choice");
   for (const question of ["paid", "repair"] as const) assert.deepEqual(nextStep({ ...all, question, month: "2026-11" }, many), { done: { ...all, question, month: "2026-11" } }, "the others are about all homes at once");
 });
 test("PLT-84-AC4c with one home no sentence asks to choose a home", () => {
@@ -78,7 +79,7 @@ test("PLT-84-AC4c with one home no sentence asks to choose a home", () => {
 });
 test("PLT-84-AC4c a repair that fits nowhere in all homes: a home is chosen, and then all its repairs are asked about", () => {
   const none: OwnerFacts = { kind: "no_repair", where: ["安和樓", "範例小屋", "獨棟"] }, all: OwnerPick = { question: "repair", homes: null, spaces: null, month: null, broken: "hvac" }, got = noRepair(all, none, at()); assert.ok(got);
-  assert.equal(got.text, "找不到符合的報修，請選擇物件。"); assert.deepEqual(labels(got), ["安和樓", "範例小屋", "獨棟"]); const home = nextStep(press(got, "範例小屋"), at()); assert.equal(card(home).text, "範例小屋，請選擇房號。"); assert.deepEqual(nextStep(press(home, "302"), at()), { done: { question: "repair", homes: ["範例小屋"], spaces: [space("範例小屋", "302")], month: null } }, "without the kind, so it can't end here again");
+  assert.equal(got.text, "找不到符合的報修，請選擇物件。"); assert.deepEqual(labels(got), ["安和樓", "範例小屋", "獨棟"]); const home = nextStep(press(got, "範例小屋"), at()); assert.equal(card(home).text, "範例小屋，請選擇房號。"); assert.deepEqual(nextStep(press(home, "302"), at()), { done: { question: "repair", homes: ["範例小屋"], spaces: [space("範例小屋", "302")], month: null } }, "without the kind"); assert.equal(noRepair({ question: "repair", homes: ["範例小屋"], spaces: [space("範例小屋", "302")], month: null }, { ...none, room: true }, at()), null, "so it can't end here again");
   for (const [pick, facts, over] of [[{ ...all, homes: ["範例小屋"] }, none, {}], [all, { ...none, month: "2026-11" }, {}], [all, { ...none, loose: 1 }, {}], [all, { kind: "repairs", n: 0, repairs: [], where: [] }, {}], [all, { kind: "nowhere" }, {}], [all, none, { lists: false }]] as [OwnerPick, OwnerFacts, { lists?: boolean }][]) assert.equal(noRepair(pick, facts, at(over)), null, JSON.stringify([pick, facts]));
 });
 test("PLT-84-AC4d where homes may not be listed no home and no room is, the asker writes the name", () => {
@@ -100,6 +101,22 @@ test("PLT-84-AC4c every button stands for what it says: pressed until the end, t
     for (const one of step.options) { if (["顯示更多", "更早的月份"].includes(one.label) && depth > 4) continue; walk(nextStep(JSON.parse(JSON.stringify(one.pick)) as OwnerPick, at()), ["顯示更多", "更早的月份"].includes(one.label) ? said : [...said, one.label], depth + 1); }
   };
   walk(start(), [], 0); assert.ok(ends > 150, `${ends}`);
+});
+test("PLT-84-AC4d with several owners too every path of buttons ends, and no card has more buttons than the database keeps", () => {
+  const twins = [...places, place("範例小屋", "302", null, "b")], many = Array.from({ length: 27 }, (_, n) => place(`範例${n}`, `${n % 3}F`)), big = Array.from({ length: 30 }, (_, n) => place("範例公寓", `${201 + n}`));
+  for (const homes of [places, twins, many, [...big, ...places], places.slice(0, 1), twins.slice(2)]) for (const several of [true, false]) {
+    let ends = 0; const by = at({ places: homes, several }), names = new Set<string>(), walk = (step: OwnerStep, depth: number) => { assert.ok(depth < 14, "no loop"); if ("done" in step) { ends++; for (const one of homes) if (!step.done.homes || step.done.homes.includes(one.home)) names.add(one.name); assert.ok(!several || step.done.question !== "report" || step.done.homes); return; } assert.ok(step.options.length > 0 && step.options.length <= 16);
+      for (const one of step.options) if (one.label !== "選其他" && one.label !== "更早的月份") { const kept = JSON.parse(JSON.stringify(sealed(one.pick, homes))) as OwnerPick; assert.ok(stillHere(kept, homes)); walk(nextStep(kept, by), depth + 1); } };
+    for (const first of [start(), nextStep({ question: "report", homes: null, spaces: null, month: "2026-11" }, by), nextStep({ question: "report", homes: null, spaces: null, months: ["2026-11", "2026-12"] }, by)]) walk(first, 0); assert.ok(ends); assert.equal(names.size, new Set(homes.map(one => one.name)).size, "every home can be reached");
+  }
+});
+test("PLT-84-AC4c what was named and has left the group since is found nowhere; one that is left of several is meant", () => {
+  const { homes: _, spaces: __, ...open } = paid(), among = { ...open, among: at302 }, without = (name: string) => places.filter(one => one.name !== name);
+  for (const [pick, left, is] of [[paid(), places, false], [paid(), without("範例小屋"), true], [paid(), places.filter(one => one.unitLabel !== "302"), true], [paid({ homes: null, spaces: null }), [], false], [among, without("安和樓"), false], [among, [place("獨棟", "1F")], true], [{ question: "paid" }, places, false]] as [OwnerPick, OwnerPlace[], boolean][]) assert.equal(gone(pick, left), is, JSON.stringify([pick, left.length]));
+  for (const lists of [true, false]) assert.deepEqual(nextStep(among, at({ lists, places: without("安和樓") })), { done: paid() });
+});
+test("PLT-84-AC4c the next page belongs to its list: when the homes are other ones it is an old button", () => {
+  const homes = Array.from({ length: 14 }, (_, n) => place(`範例${String(n).padStart(2, "0")}`, "1F")), next = sealed(press(nextStep({ question: "paid" }, at({ places: homes })), "顯示更多"), homes); assert.equal(stillHere(next, homes), true); assert.equal(stillHere(next, homes.slice(2)), false); assert.doesNotMatch(JSON.stringify(next), /範例/);
 });
 test("PLT-60 the question to the database: the rooms of this moment, and for one kind of repair every room by itself", () => {
   const about = (pick: OwnerPick) => askedOf(pick, places).about; assert.deepEqual(about(paid()), { units: ["範例小屋/302"], rooms: [null] }); assert.deepEqual(about(paid({ spaces: null })), { units: ["範例小屋/302", "範例小屋/305"], rooms: [null, null] }); assert.deepEqual(about(paid({ homes: null, spaces: null })), { units: null, rooms: null });

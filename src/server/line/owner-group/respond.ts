@@ -8,7 +8,7 @@ import type { LineReplyAction, LineReplyMessage } from "../transport";
 import { buildLiffUrl, LIFF_ID } from "../liff-url";
 import { createGroupLook, type GroupLook } from "./look";
 import { createGroupMembers, type GroupMembers } from "./members";
-import { alike, askedNames, askedOf, choiceMessage, confirm, lost, mayList, nextStep, noRepair, pressedOf, start, sealed, stillHere, type OwnerChoosing, type OwnerOption, type OwnerPick } from "./choice";
+import { alike, askedNames, askedOf, choiceMessage, confirm, gone, lost, mayList, nextStep, noRepair, pressedOf, start, sealed, stillHere, type OwnerChoosing, type OwnerOption, type OwnerPick } from "./choice";
 import type { OwnerPlace } from "./places";
 import type { OwnerHeard, OwnerQuestion, OwnerReader } from "./read";
 import { ownerGroupStore, type OwnerAsked, type OwnerGroupStep, type OwnerGroupStore } from "./store";
@@ -89,16 +89,20 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     return { messages: [message], still: () => store.replyHolds(got.id, channelId, group, person, when, asked),
       accepted: async () => { await deps.keep(() => store.answered(got.id), "owner_group_answered_not_saved"); } };
   }
+  const old = (places: readonly OwnerPlace[], at: At, when: Date) => show({ text: copy.expired, options: [] }, places, at, when);
   /** What comes next: the answer, when everything is known and nobody has to confirm it, or the next card. */
-  async function go(heard: OwnerHeard, pressed: boolean, places: readonly OwnerPlace[], groupId: string, lineGroup: string, at: At, when: Date, today: string): Promise<HelperAnswer> {
+  async function go(heard: OwnerHeard, pressed: boolean, groupId: string, lineGroup: string, at: At, when: Date, today: string): Promise<HelperAnswer> {
     const question = "lost" in heard ? heard.question : heard.pick.question;
     // Whoever LINE hasn't been asked about today holds every home's name back, so it is asked now, while nothing in the database waits for it.
     await members({ channelId: at.channelId, group: at.group, groupId: lineGroup, pepper: at.pepper, readBy: at.readBy });
-    const here = await store.choosing(groupId);
-    if (!here) return SILENT;
+    // LINE may just have told us about an owner who is here, or has left: the homes are those of now, for the button, the card and the answer.
+    const here = await store.choosing(groupId), places = await store.places(groupId);
+    if (!here || !places) return SILENT;
+    if (pressed && "pick" in heard && !stillHere(heard.pick, places)) return old(places, at, when);
+    if (!places.length) return empty(groupId, at, when);
     const by = { places, today, lists: mayList(here.owners), several: here.owners > 1 };
     if (!here.open) return tell(question, null, by, pressed, at, when);
-    const step = "lost" in heard ? lost(heard.lost, question, by) : nextStep(heard.pick, by);
+    const step = "lost" in heard ? lost(heard.lost, question, by) : gone(heard.pick, places) ? lost("nowhere", question, by) : nextStep(heard.pick, by);
     if (!("done" in step)) return show(step, places, at, when);
     return pressed || ("sure" in heard && heard.sure) ? tell(question, step.done, by, pressed, at, when) : show(confirm(step.done, by), places, at, when);
   }
@@ -123,7 +127,7 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     const people = places && await store.people(groupId);
     if (!places || !people) return SILENT;
     const heard = await deps.read({ text, tagged, today, readBy: at.readBy, places, people, mayRead: async () => { const free = await store.mayRead(groupId); if (!free) deps.log("owner_group_not_read"); return free; } });
-    return heard ? go(heard, false, places, groupId, lineGroup, at, when, today) : show(start(copy.called), places, at, when);
+    return heard ? go(heard, false, groupId, lineGroup, at, when, today) : show(start(copy.called), places, at, when);
   }
   /** A press. It carries a number and nothing else, nothing goes to the AI, and everything is checked anew. */
   async function press(data: string, groupId: string, lineGroup: string, at: At, when: Date): Promise<HelperAnswer> {
@@ -132,9 +136,9 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     const pick = await store.pressed(groupId, button.card, button.button), places = await homes(groupId, lineGroup, at);
     if (!places) return SILENT;
     // Without any home it is an old button, too: it sends the person to the @, and only a call is told that there is none.
-    if (!pick || !places.length || !stillHere(pick, places)) return show({ text: copy.expired, options: [] }, places, at, when);
+    if (!pick || !places.length || !stillHere(pick, places)) return old(places, at, when);
     const { question } = pick;
-    return question ? go({ pick: { ...pick, question }, sure: true }, true, places, groupId, lineGroup, at, when, (deps.today ?? taipeiToday)()) : show(start(), places, at, when);
+    return question ? go({ pick: { ...pick, question }, sure: true }, true, groupId, lineGroup, at, when, (deps.today ?? taipeiToday)()) : show(start(), places, at, when);
   }
   /** For every message of every group: twice at once, without the long waits, so a failure here doesn't hold anybody up for long. */
   const quick = async <T>(run: () => Promise<T>, code: string): Promise<T | null> => {
