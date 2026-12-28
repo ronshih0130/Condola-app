@@ -30,7 +30,8 @@ export function buildSeedSql(env, opts) {
   const loginChannelId = required(env.LINE_LOGIN_CHANNEL_ID, "LINE_LOGIN_CHANNEL_ID");
   const messagingChannelId = required(env.LINE_MESSAGING_CHANNEL_ID, "LINE_MESSAGING_CHANNEL_ID");
   const oaBasicId = env.LINE_OA_BASIC_ID ? env.LINE_OA_BASIC_ID : null;
-  const providerId = env.LINE_PROVIDER_ID || "condola-line-provider";
+  // The upsert below writes this over the stored provider, and a message goes only to recipients stored under the same one. So it never has a default.
+  const providerId = required(env.LINE_PROVIDER_ID, "LINE_PROVIDER_ID");
   const loginSecretRef = env.LINE_LOGIN_SECRET_REF || "line-login";
   const messagingSecretRef = env.LINE_MESSAGING_SECRET_REF || "line-messaging";
   const messagingTokenRef = env.LINE_MESSAGING_TOKEN_REF || "line-messaging-token";
