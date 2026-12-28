@@ -14,11 +14,11 @@ export function mayOwnerGroups(session: Session): boolean {
 }
 
 /**
- * May a group be started? The page says that the helper leaves a group by itself, so besides the feature's own two switches the leaving one
- * must be on, and the company must use the shared LINE account: a company's own account never leaves (app.line_group_to_leave).
+ * May a group be started? The notice says that answers may name amounts, and the page that the helper leaves a group by itself, so besides the feature's own two switches
+ * those for amounts and the leaving one must be on, and the company must use the shared LINE account: a company's own account never leaves (app.line_group_to_leave).
  */
 export async function ownerGroupsOpen(client: Client, orgId: string): Promise<boolean> {
-  if ((await client.query<{ on: boolean }>(DAILY_OPS_FLAG_SQL, [orgId, "owner_group"])).rows[0].on !== true) return false;
+  for (const key of ["owner_group", "owner_group_amounts"]) if ((await client.query<{ on: boolean }>(DAILY_OPS_FLAG_SQL, [orgId, key])).rows[0].on !== true) return false;
   return (await client.query<{ on: boolean }>(`SELECT EXISTS (SELECT 1 FROM platform_settings f WHERE f.key='line_group_leave' AND f.value->'enabled'='true'::jsonb)
     AND NOT EXISTS (SELECT 1 FROM organizations o JOIN line_channels ch ON ch.id=o.line_channel_id WHERE o.id=$1 AND ch.is_active AND ch.mode<>'platform_default') AS on`, [orgId])).rows[0].on === true;
 }

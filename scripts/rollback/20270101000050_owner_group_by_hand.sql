@@ -83,7 +83,8 @@ BEGIN
      FROM app.owner_group_linked(g.id) l JOIN public.contacts c ON c.org_id=g.org_id AND c.id=l.contact_id)) ORDER BY g.started_at DESC,g.id)
   FROM app.owner_groups g WHERE g.org_id=p_org AND g.ended_at IS NULL),'[]'::jsonb);
 END $$;
-DROP FUNCTION app.owner_group_unclear_done(uuid,uuid,text),
+DROP FUNCTION app.owner_group_unclear_told(uuid,text),
+ app.owner_group_unclear_done(uuid,uuid,text),
  app.owner_group_unclear(uuid),
  app.owner_group_addable(uuid),
  app.owner_group_hand_keep(uuid,uuid,uuid,boolean,text),

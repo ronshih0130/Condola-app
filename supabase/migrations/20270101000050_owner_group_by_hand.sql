@@ -158,19 +158,26 @@ BEGIN
  FOR r IN SELECT o.id,i.user_id FROM app.b033_line_identities i CROSS JOIN LATERAL app.owner_group_owner_of(g.org_id,p_channel,i.id) AS o(id) WHERE i.line_channel_id=p_channel AND i.provider_user_hash=p_identity_hash LOOP
   PERFORM app.owner_group_stop(g.id,r.id,true,r.user_id,'line'); v_any:=true;
  END LOOP;
- IF v_any THEN RETURN 'stopped'; END IF;
+ -- After an answer that something has ended, the next one for whom nothing has ended is told so at once.
+ IF v_any THEN UPDATE app.owner_groups x SET unclear_told_at=NULL WHERE x.id=g.id AND x.unclear_told_at IS NOT NULL; RETURN 'stopped'; END IF;
  FOR r IN SELECT c.id,c.user_id FROM app.owner_group_hand_maybe(g.id,p_identity_hash) AS m(id) JOIN public.contacts c ON c.org_id=g.org_id AND c.id=m.id ORDER BY c.id LOOP
   v_any:=true;
   INSERT INTO app.owner_group_stops AS s (org_id,contact_id,user_id,line_channel_id,group_hash,asked) VALUES(g.org_id,r.id,r.user_id,g.line_channel_id,g.group_hash,true)
    ON CONFLICT (contact_id,line_channel_id,group_hash) DO UPDATE SET stopped_at=clock_timestamp(),user_id=coalesce(excluded.user_id,s.user_id) WHERE s.asked;
   IF FOUND THEN PERFORM app.owner_group_hand_log(g.id,r.id,'owner_group_stop_asked',NULL); END IF;
  END LOOP;
- IF v_any THEN RETURN 'paused'; END IF;
- v_any:=g.unclear_told_at IS NULL OR g.unclear_told_at<=clock_timestamp()-interval '10 minutes';
- UPDATE app.owner_groups x SET unclear_at=clock_timestamp(),unclear_told_at=CASE WHEN v_any THEN clock_timestamp() ELSE x.unclear_told_at END WHERE x.id=g.id;
- -- With the reply, so that nobody can fill the log.
- IF v_any THEN PERFORM app.owner_group_hand_log(g.id,NULL,'owner_group_stop_unclear',NULL); END IF;
- RETURN CASE WHEN v_any THEN 'unclear' ELSE 'noted' END;
+ IF v_any THEN UPDATE app.owner_groups x SET unclear_told_at=NULL WHERE x.id=g.id AND x.unclear_told_at IS NOT NULL; RETURN 'paused'; END IF;
+ UPDATE app.owner_groups x SET unclear_at=clock_timestamp() WHERE x.id=g.id;
+ RETURN CASE WHEN g.unclear_told_at>clock_timestamp()-interval '10 minutes' THEN 'noted' ELSE 'unclear' END;
+END $$;
+-- LINE has taken the reply that nothing has ended. Only now do the ten minutes begin, and only now is it logged, so that nobody can fill the log.
+CREATE FUNCTION app.owner_group_unclear_told(p_channel uuid,p_group_hash text) RETURNS void
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
+DECLARE g app.owner_groups:=app.owner_group_of(p_channel,p_group_hash);
+BEGIN
+ IF g.id IS NULL OR g.unclear_told_at>clock_timestamp()-interval '10 minutes' THEN RETURN; END IF;
+ UPDATE app.owner_groups x SET unclear_told_at=clock_timestamp() WHERE x.id=g.id;
+ PERFORM app.owner_group_hand_log(g.id,NULL,'owner_group_stop_unclear',NULL);
 END $$;
 
 -- Private. One line in the log: which owner, and with the adding that they had been told.
@@ -289,6 +296,7 @@ BEGIN
   FROM app.owner_groups g WHERE g.org_id=p_org AND g.ended_at IS NULL),'[]'::jsonb);
 END $$;
 
-REVOKE ALL ON FUNCTION app.owner_group_own_end(uuid,uuid), app.owner_group_hand_maybe(uuid,text), app.owner_group_hand_off(uuid,uuid), app.owner_group_hand_seen(uuid,uuid), app.owner_group_hand_log(uuid,uuid,text,uuid), app.owner_group_hand_add(uuid,uuid,uuid,boolean), app.owner_group_hand_keep(uuid,uuid,uuid,boolean,text), app.owner_group_addable(uuid), app.owner_group_unclear(uuid), app.owner_group_unclear_done(uuid,uuid,text) FROM PUBLIC,anon,authenticated,service_role;
+REVOKE ALL ON FUNCTION app.owner_group_own_end(uuid,uuid), app.owner_group_hand_maybe(uuid,text), app.owner_group_hand_off(uuid,uuid), app.owner_group_hand_seen(uuid,uuid), app.owner_group_hand_log(uuid,uuid,text,uuid), app.owner_group_hand_add(uuid,uuid,uuid,boolean), app.owner_group_hand_keep(uuid,uuid,uuid,boolean,text), app.owner_group_addable(uuid), app.owner_group_unclear(uuid), app.owner_group_unclear_done(uuid,uuid,text), app.owner_group_unclear_told(uuid,text) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.owner_group_hand_add(uuid,uuid,uuid,boolean), app.owner_group_hand_keep(uuid,uuid,uuid,boolean,text), app.owner_group_addable(uuid), app.owner_group_unclear_done(uuid,uuid,text) TO authenticated;
+GRANT EXECUTE ON FUNCTION app.owner_group_unclear_told(uuid,text) TO service_role;
 COMMIT;

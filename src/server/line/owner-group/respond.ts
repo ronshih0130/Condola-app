@@ -22,8 +22,8 @@ export const OWNER_STOP = copy.stopSentence;
 /**
  * PLT-60, a LINE group of owners. When the account joins it shows the button that starts the group: whoever is recognised starts it with the tap, everybody
  * else signs in on our page. Until then no text is looked at but this button's own sentence. Then the helper says the notice and answers three
- * questions about the homes of the owners it knows here, whoever asks: with the answer itself, or with a button where one sentence can't say it. Only a message that LINE itself marks as a call by @ is read; of an owner's other messages only one
- * sentence of ours is recognised, the one that ends the answers about their homes. A call without an answer gets one fixed sentence. Everything else is
+ * questions about the homes of the owners it knows here, whoever asks: with the answer itself, or with a button where one sentence can't say it. Only a message that LINE itself marks as a call by @ is read; of all other messages only one
+ * sentence of ours is recognised, the one that ends the answers about somebody's homes. A call without an answer gets one fixed sentence. Everything else is
  * silence, also when the AI is down, slow, over its limit or unsure. Nobody's words are stored or logged. `keep` tries again what LINE tells only once.
  */
 export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLook; members?: GroupMembers; log: (code: string) => void; read: OwnerReader; today?: () => string;
@@ -52,7 +52,9 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
   /** An owner's end. Somebody we can't name may be an owner whom the company added, so for them all of those pause (`paused`). It depends on no model, no limit of the day and no policy, and the answer says so when it couldn't be saved, or when it can't be any owner we know (`unclear`): then nothing has ended. */
   async function stopped({ channelId, group, person }: At, silent: boolean): Promise<HelperAnswer> {
     const done = await deps.keep(() => store.stop(channelId, group, person), "owner_group_stop_not_saved");
-    return silent || done === "noted" ? SILENT : { messages: [textMessage(done === "stopped" ? copy.stopped : done === "paused" ? copy.stopAsked : done === "unclear" ? copy.stopUnclear : copy.stopFailed)] };
+    if (silent || done === "noted") return SILENT;
+    if (done === "unclear") return { messages: [textMessage(copy.stopUnclear)], accepted: async () => { await deps.keep(() => store.stopTold(channelId, group), "owner_group_stop_told_not_saved"); } };
+    return { messages: [textMessage(done === "stopped" ? copy.stopped : done === "paused" ? copy.stopAsked : copy.stopFailed)] };
   }
   /** The button's sentence. Whoever isn't recognised gets the way to our page, in the same words for everybody. */
   async function tapped(at: At, when: Date, groupId: string): Promise<HelperAnswer> {

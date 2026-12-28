@@ -79,7 +79,8 @@ export function ownerAnswer(question: OwnerQuestion, month: string | null, rooms
     case "which_month": return say(copy.whichMonth);
     case "running": return say(fill(copy.reportRunning, { month: at(facts.month) }));
     case "nowhere": return say(copy.nowhere);
-    case "which": case "which_report": return say(copy.which);
+    case "which": return say(copy.which);
+    case "which_report": return say(copy.whichReport);
     case "report": return facts.state === "not_yet" ? say(fill(copy.reportNotYet, { month: at(facts.month) }))
       : say(fill(copy.reportReady, { month: at(facts.month), day: dayName(facts.day, facts.month) }) + (facts.sum && facts.currency ? fill(copy.reportSum, { sum: sumName(facts.sum, facts.currency) }) : ""));
     case "rooms": {
