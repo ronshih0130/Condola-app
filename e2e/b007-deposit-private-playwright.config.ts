@@ -10,11 +10,11 @@ process.env.B007_PRIVATE_HTTP_CONFIG = "1";
 export default defineConfig({
   testDir: ".", testMatch: "b007-deposit.spec.ts", fullyParallel: false, workers: 1, timeout: 180_000,
   expect: { timeout: 15_000 }, reporter: "line",
-  use: { baseURL: "http://127.0.0.1:43138", trace: "off", screenshot: "off", video: "off" },
+  use: { baseURL: "http://127.0.0.1:23138", trace: "off", screenshot: "off", video: "off" },
   webServer: {
     cwd: resolve(__dirname, ".."),
-    command: "node scripts/third-party-licenses.mjs --check && node scripts/third-party-licenses.mjs --vendor && node node_modules/next/dist/bin/next dev -p 43138 -H 127.0.0.1",
-    url: "http://127.0.0.1:43138", reuseExistingServer: false, timeout: 180_000, stdout: "ignore", stderr: "ignore",
+    command: "node scripts/third-party-licenses.mjs --check && node scripts/third-party-licenses.mjs --vendor && node node_modules/next/dist/bin/next dev -p 23138 -H 127.0.0.1",
+    url: "http://127.0.0.1:23138", reuseExistingServer: false, timeout: 180_000, stdout: "ignore", stderr: "ignore",
     env: { ...process.env, SUPABASE_URL: "", SUPABASE_ANON_KEY: "", SUPABASE_SERVICE_ROLE_KEY: "" },
   },
   projects: [390, 1280].map(width => ({ name: `chromium-${width}`, use: { ...devices["Desktop Chrome"], viewport: { width, height: 900 } } })),
