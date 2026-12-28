@@ -4,7 +4,7 @@ import { ACCOUNTS, signIn } from "./session";
 import { FIRM_NAME, ORG_ID, USERS } from "../src/server/ids";
 import { disposableDbUrl } from "../src/server/test-disposable-db";
 
-const origin = "http://127.0.0.1:43136";
+const origin = "http://127.0.0.1:23136";
 const databaseUrl = disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE).href;
 const liveMarker = "B005-LIVE-REPORT";
 const sandboxMarker = "B005-SANDBOX-REPORT";
