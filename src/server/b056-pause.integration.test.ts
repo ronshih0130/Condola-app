@@ -288,6 +288,10 @@ const CLASSIFIED: Record<string, Entry> = {
   // role. staff_line_orgs only lists the companies of one person for which staff_line_may says yes; it admits nobody by itself.
   "app.staff_line_may(p_org uuid, p_user uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "0ba17016574e3f54a4b3f0af4a77fdbf" },
   "app.staff_line_orgs(p_user uuid)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "c0df8a9f7b6c141c8abb6f400e6a3b3e" },
+  // PLT-60 (20270101000030), the owners' group in LINE. Both only say whether somebody in the group belongs to the company, so that they aren't taken for a tenant; they admit nobody.
+  // Somebody who is paused still belongs to it. helper_is_staff is older and is reached from the owner's page since then.
+  "app.helper_is_staff(p_org uuid, p_identity_hash text)": { cls: "not_a_caller_grant", active: 3, guarded: 0, fp: "c60413477695716e70c25740bc88571d" },
+  "app.owner_group_is_staff(p_org uuid, p_identity_hash text)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "e87cd2b3a827303f5f6c7ab149bc9f98" },
   // B001-S3-bell 20261124100000: same body plus an e-sign recipient branch (two more staff 'active' literals, on the
   // RECIPIENT's member row; no pause test, as for every other center kind).
   // B001-S3-bell-2 / Round 22 Q4: tenant/owner document-checked kind retained with B-120 recipient validation.
