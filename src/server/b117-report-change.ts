@@ -42,6 +42,21 @@ export async function tenantReportEditEnabledForOrg(orgId: string | null | undef
     return false;
   }
 }
+/** What 繳款 asks about the company, in one statement: may the tenant change a report, and does the owner confirm payments
+ * themselves (app.b062_ready). A failed read is no to both: no 修改／撤回, and the page names the company. */
+export type TenantPaySwitches = { edit: boolean; ownerConfirms: boolean };
+export async function tenantPaySwitches(orgId: string | null | undefined): Promise<TenantPaySwitches> {
+  const off = { edit: false, ownerConfirms: false };
+  if (!orgId || !isUuid(orgId)) return off;
+  try {
+    if (await brandV3EnabledForOrg(orgId) !== true) return off;
+    const row = await svc(null, async client => (await client.query<{ on: boolean; owner_confirms: boolean }>(
+      `${TENANT_REPORT_EDIT_ON_SQL}, app.b062_ready($1::uuid) AS owner_confirms`, [orgId])).rows[0]);
+    return { edit: row?.on === true, ownerConfirms: row?.owner_confirms === true };
+  } catch {
+    return off;
+  }
+}
 export type ReportChangeKind = "edit" | "withdraw";
 export type ReportChangeInput = {
   paymentId: string; kind: ReportChangeKind; requestId: string;

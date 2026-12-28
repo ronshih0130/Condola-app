@@ -19,10 +19,10 @@ test("TEN-64-AC2: a row says what is left to pay and what is reported", () => {
   assert.equal(list({}, "en"), "|Bills from ended leases|示範大樓 2F A|NT$6,000 due|");
 });
 
-test("TEN-64-AC2: the owner is named while the payment account is the owner's", () => {
-  assert.equal(list({ pendingMinor: 200_000, payee: "owner" }), "|已結束租約的帳單|示範大樓 2F A|已回報 NT$2,000・等待屋主確認；還差 NT$4,000|");
-  assert.equal(list({ pendingMinor: 600_000, payee: "owner" }), "|已結束租約的帳單|示範大樓 2F A|已回報 NT$6,000・等待屋主確認|");
-  assert.equal(list({ pendingMinor: 600_000, payee: "owner" }, "en").includes("owner"), true);
+test("TEN-64-AC2: the owner is named only where the owner confirms", () => {
+  assert.equal(list({ pendingMinor: 200_000, confirmer: "owner" }), "|已結束租約的帳單|示範大樓 2F A|已回報 NT$2,000・等待屋主確認；還差 NT$4,000|");
+  assert.equal(list({ pendingMinor: 600_000, confirmer: "owner" }), "|已結束租約的帳單|示範大樓 2F A|已回報 NT$6,000・等待屋主確認|");
+  assert.equal(list({ pendingMinor: 600_000, confirmer: "owner" }, "en").includes("owner"), true);
 });
 
 test("TEN-64-AC2: the whole row is the link to the lease's own page", () => {
