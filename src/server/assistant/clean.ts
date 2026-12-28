@@ -83,11 +83,21 @@ function maybeWhen(whole: string, digits: string | null, value: number | null, b
   if (digits?.length === 4 && /[匯轉]了?\s*$/.test(before) && !NEXT_YEARLY.test(after) && !NEXT_MONTHLY.test(after) && !/^\s*(?:的|年|房租|租金|月)/.test(after)) return false;
   return !digits || ANY_YEAR.test(digits) || /^(?:(?:(?:19|20)[0-9]{2}|1[0-3][0-9])(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])?|2[0-9](?:0[1-9]|1[0-2]))$/.test(digits);
 }
-/** A month or a year in words. When one of them went away with a name, a number or a sentence that was held back, 「連八月都」, 「1148月」, the rest of the question would be about another month. */
+/**
+ * What tells a month, a season or a year, counted as signs and not as spellings, because no list of spellings is complete: the signs themselves, a number standing
+ * before one, and the Latin words. When fewer are left than the person wrote, 「連八月都」, 「1148月」, one went away with a name, a number or a sentence that was held
+ * back, and the rest of the question would be about another month. 月 behind a family name is a name, 「林月英」.
+ */
+const COUNT = "[0-9零〇一二兩三四五六七八九十百半幾]", TIMES = [
+  new RegExp(`[年季期節假]|(?<!${SURNAME})月|月(?!\\p{Script=Han})|月[底初中份報]`, "gu"),
+  new RegExp(`${COUNT}(?=個?[月年季])|(?<!${COUNT})${ONE_MONTH}(?=\\s+個?月)`, "g"),
+  /(?<![A-Za-z])(?:[Jj]an(?:uary)?|[Ff]eb(?:ruary)?|[Mm]ar(?:ch)?|[Aa]pr(?:il)?|May|[Jj]une?|[Jj]uly?|[Aa]ug(?:ust)?|[Ss]ept?(?:ember)?|[Oo]ct(?:ober)?|[Nn]ov(?:ember)?|[Dd]ec(?:ember)?|[Mm]onths?|[Yy]ears?|[Qq]uarter)(?![a-z])|[Qq][1-4]|[1-4][Qq]/g,
+], times = (text: string) => TIMES.map(one => text.match(one)?.length ?? 0), fewer = (left: number[], had: number[]) => left.some((one, n) => one < had[n]);
+/** An account or a link may begin a month too: 「@小明2025/8」. */
+const GLUED = /(?:@|https?:\/\/|www\.)\S*[0-9]/;
 const MONTH_WORDS = `[0-9一二三四五六七八九十]月|(?<![0-9一二三四五六七八九十百千萬])${ONE_MONTH}\\s+月|元月|[去今前明]年|[上下這本當前後]+一?個?月|[0-9一二兩三四五六七八九十半幾]+\\s*個\\s*月|[上下前後]半年|第?[一二三四1-4]\\s*季`;
-const WHEN = new RegExp(MONTH_WORDS, "g"), times = (text: string) => text.match(WHEN)?.length ?? 0;
-/** 「這個月陳小姐」, 「8月大樓管理費」: the rules for people take up to four signs before a title or a building, and the month with them. A space between the two keeps it. Not behind a family name: 「王八月英小姐」 is one name. */
-const TIME_BEFORE = new RegExp(`(?<!${SURNAME})(?:${MONTH_WORDS}|[0-9]\\s*[年日號])(?:的)?(?=\\p{Script=Han}{1,3}(?:先生|小姐|太太|女士)|\\p{Script=Han}{0,3}(?:社區|公寓|大廈|華廈|大樓)|\\p{Script=Han}{0,8}(?:有限公司|物業公司|物業管理公司))`, "gu");
+/** 「這個月陳小姐」, 「8月大樓管理費」: the rules for people take up to four signs before a title or a building, and the month with them. A space between the two keeps it. Before a title every sign of a time counts, before a building only a plain month: 「藍天大樓」 is a name. Not behind a family name: 「王八月英小姐」 is one name. */
+const TIME_BEFORE = new RegExp(`(?<!${SURNAME})[年月季期天日號節假週底初](?:的)?(?=\\p{Script=Han}{1,3}(?:先生|小姐|太太|女士))|(?<!${SURNAME})(?:${MONTH_WORDS}|[0-9]\\s*[年日號])(?:的)?(?=\\p{Script=Han}{0,3}(?:社區|公寓|大廈|華廈|大樓)|\\p{Script=Han}{0,8}(?:有限公司|物業公司|物業管理公司))`, "gu");
 function apart(text: string, names: readonly RegExp[]): string {
   const taken = names.flatMap(name => [...text.matchAll(name)].map(one => [one.index, one.index + one[0].length]));
   return text.replace(TIME_BEFORE, (whole: string, ...rest) => { const end = (rest.find(one => typeof one === "number") as number) + whole.length; return taken.some(([from, to]) => from < end && end < to) ? whole : `${whole} `; });
@@ -162,7 +172,7 @@ const IDS = /U[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/gi;
  * Puts our marks in the place of the names, and hides what the rules for people hide in the same message without a mark: a name or an account doesn't
  * come out because a part of it, or its neighbour, is also a room. A number that is only a piece of a longer code, account or amount isn't a room.
  */
-function withMarks(text: string, names: readonly RegExp[], homes: number): { text: string; named: number[]; elsewhere: boolean; /** roomYear */ yearly: boolean; /** Months and years beside the places. */ times: number } {
+function withMarks(text: string, names: readonly RegExp[], homes: number): { text: string; named: number[]; elsewhere: boolean; /** roomYear */ yearly: boolean; /** Signs of a time beside the places. */ times: number[] } {
   const blank = (whole: string) => GONE.repeat(whole.length);
   let people = text, view = text;
   // The house number while its road can still be seen: 「和平路 12 號」.
@@ -211,7 +221,7 @@ export function clean(text: string, names?: readonly RegExp[], homes = 0): Clean
   if ([...all].length > 2 * AI_TEXT_MAX || FOREIGN.test(all)) return { status: "refused" };
   // Another writing of the dash, 「24–8」.
   const { text: open, held } = withoutEntry(names ? apart(all.replace(/[\u2010-\u2015\u2212]/g, "-"), names) : all);
-  const { text: marked, named, elsewhere, yearly, times: asked } = names ? withMarks(open, names, homes) : { text: open, named: [], elsewhere: false, yearly: false, times: 0 };
+  const { text: marked, named, elsewhere, yearly, times: asked } = names ? withMarks(open, names, homes) : { text: open, named: [], elsewhere: false, yearly: false, times: [0, 0, 0] };
   let words = marked;
   words = words.replace(IDS, GONE)
     .replace(/(?:(?![給到把向跟由匯付轉帳繳款租碼已])[\p{Script=Han}A-Za-z]){2,10}(?=有限公司|物業公司|物業管理公司)/gu, GONE)
@@ -243,7 +253,7 @@ export function clean(text: string, names?: readonly RegExp[], homes = 0): Clean
     tells.push(kind.amount ? "amount" : digits ? `${digits.length} digits` : "code");
     return `${OPEN}${"x".repeat(numbers.length)}${CLOSE}`;
   });
-  unsure ||= times(words) < asked || times(all) > times(open);
+  unsure ||= fewer(times(words), asked) || fewer(times(open), times(all)) || GLUED.test(open);
   // Dates and times are known by now; whatever else still looks like a long number isn't ours to send.
   if (LEFT.test(words.replace(NUMBER, "|"))) return { status: "refused" };
   words = words.replace(/[^\S\n]+/g, " ").trim();
