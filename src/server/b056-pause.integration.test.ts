@@ -284,6 +284,10 @@ const CLASSIFIED: Record<string, Entry> = {
   // B-041 S-a2.4: the principal's current grants; its staff grant is an active, unpaused live membership. Reached
   // through the read-only context accessor app.b041_session_context() (authenticated EXECUTE; shadow mode).
   "app.b041_account_grants(p_user uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "6d39ec740441fe10564937e726294375" },
+  // PLT-82-AC18 (20270101000020), staff link their own LINE. staff_line_may is the one check behind it: an active, unpaused admin or manager as their own
+  // role. staff_line_orgs only lists the companies of one person for which staff_line_may says yes; it admits nobody by itself.
+  "app.staff_line_may(p_org uuid, p_user uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "0ba17016574e3f54a4b3f0af4a77fdbf" },
+  "app.staff_line_orgs(p_user uuid)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "c0df8a9f7b6c141c8abb6f400e6a3b3e" },
   // B001-S3-bell 20261124100000: same body plus an e-sign recipient branch (two more staff 'active' literals, on the
   // RECIPIENT's member row; no pause test, as for every other center kind).
   // B001-S3-bell-2 / Round 22 Q4: tenant/owner document-checked kind retained with B-120 recipient validation.

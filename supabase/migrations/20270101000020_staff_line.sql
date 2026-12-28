@@ -3,7 +3,7 @@
 -- And a change asked for with the first version: a message in a group that nobody has set up isn't looked at any more, unless a tenants' code is waiting.
 -- Off until platform_settings.staff_line is on, besides the switches of the owners' groups; no row is seeded.
 -- LINE's user number, name and picture are never stored: only the keyed hash that LINE's own events are compared by, too.
--- Two new tables (RLS on, no policy, no direct grants), one new column, new functions, one new trigger, and a new body for app.owner_group_heard.
+-- Two new tables (RLS on, no policy, no direct grants), two new columns, new functions, one new trigger, and a new body for app.owner_group_heard.
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
@@ -39,8 +39,9 @@ ALTER TABLE app.staff_line_accounts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app.staff_line_flows ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON app.staff_line_accounts, app.staff_line_flows FROM PUBLIC,anon,authenticated,service_role;
 
--- When somebody we didn't recognise was last shown the way to our page.
-ALTER TABLE app.owner_group_invites ADD COLUMN shown_at timestamptz;
+-- tappable = the card in this group carried the button that posts our sentence, and the words that say it is looked for. Never for an older card.
+-- shown_at = when somebody we didn't recognise was last shown the way to our page.
+ALTER TABLE app.owner_group_invites ADD COLUMN tappable boolean NOT NULL DEFAULT false, ADD COLUMN shown_at timestamptz;
 
 -- The one switch of this file. Anything missing or odd is off.
 CREATE FUNCTION app.staff_line_on() RETURNS boolean
@@ -48,19 +49,27 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  SELECT EXISTS (SELECT 1 FROM public.platform_settings f WHERE f.key='staff_line' AND f.value->'enabled'='true'::jsonb)
 $$;
 
--- Private. The LINE account this company's people connect to: our shared one, and only where they can start owners' groups. NULL = not available.
+-- Private. The LINE account this company's people connect to: our shared one, and only where they can start owners' groups, which has a page only in 4.0.
+-- NULL = not available, and a connection made before does nothing.
 CREATE FUNCTION app.staff_line_channel(p_org uuid) RETURNS uuid
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- SELECT c.id FROM public.line_channels c WHERE c.mode='platform_default' AND app.staff_line_on() AND app.owner_group_on(p_org)
+ SELECT c.id FROM public.line_channels c WHERE c.mode='platform_default' AND c.login_channel_id IS NOT NULL AND app.staff_line_on() AND app.owner_group_on(p_org)
   AND app.owner_group_startable(c.id) AND app.b137_channel_active(p_org,c.id)
+  AND EXISTS (SELECT 1 FROM public.organizations o WHERE o.id=p_org AND o.feature_flags @> '{"brand_v2":true,"brand_v3":true,"brand_v4":true}')
 $$;
 
 -- Private. Admin or manager of this company now, as their own role, and not paused. Asked again every time.
 CREATE FUNCTION app.staff_line_may(p_org uuid,p_user uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- SELECT EXISTS (SELECT 1 FROM public.org_members m WHERE m.org_id=p_org AND m.user_id=p_user AND m.status::text='active' AND m.role::text IN ('admin','manager')
-   AND app.b056_member_paused(m.org_id,m.user_id) IS NOT TRUE)
+ SELECT EXISTS (SELECT 1 FROM public.org_members m WHERE m.org_id=p_org AND m.user_id=p_user AND m.role IN ('admin','manager')
+   AND m.status='active' AND NOT app.b056_member_paused(m.org_id,m.user_id))
   AND NOT EXISTS (SELECT 1 FROM app.b017_assignments a WHERE a.org_id=p_org AND a.user_id=p_user AND a.role_id IS NOT NULL)
+$$;
+
+-- Private. Every company in which this person may start an owners' group now, connected there or not.
+CREATE FUNCTION app.staff_line_orgs(p_user uuid) RETURNS uuid[]
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT coalesce(array_agg(m.org_id ORDER BY m.org_id),'{}') FROM public.org_members m WHERE m.user_id=p_user AND app.staff_line_may(m.org_id,p_user) AND app.staff_line_channel(m.org_id) IS NOT NULL
 $$;
 
 -- Private. The signed-in person, who works in this company now. Raises otherwise.
@@ -72,13 +81,14 @@ BEGIN
  RETURN auth.uid();
 END $$;
 
--- For the row on 我的帳號. open = this person may connect here; connected = they have, also when their role has changed since: they can always end it.
+-- For the row on 我的帳號. may = the role allows it; open = this person may connect here now; connected = since when, also when the role has changed: they can
+-- always end it; several = more than one company, so a tap alone doesn't say which.
 CREATE FUNCTION app.staff_line_status(p_org uuid) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE uid uuid:=app.staff_line_me(p_org);
 BEGIN
- RETURN jsonb_build_object('open',app.staff_line_may(p_org,uid) AND app.staff_line_channel(p_org) IS NOT NULL,
-  'connected',EXISTS (SELECT 1 FROM app.staff_line_accounts s WHERE s.org_id=p_org AND s.user_id=uid));
+ RETURN jsonb_build_object('may',app.staff_line_may(p_org,uid),'open',p_org=ANY(app.staff_line_orgs(uid)),'several',cardinality(app.staff_line_orgs(uid))>1,
+  'connected',(SELECT s.connected_at FROM app.staff_line_accounts s WHERE s.org_id=p_org AND s.user_id=uid));
 END $$;
 
 -- 「綁定 LINE」. The number of LINE's sign-in page, or NULL = not available. An older attempt of this person ends.
@@ -160,18 +170,26 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lo
  DELETE FROM app.staff_line_accounts s WHERE NOT EXISTS (SELECT 1 FROM public.org_members m WHERE m.org_id=s.org_id AND m.user_id=s.user_id AND m.status::text='active')
 $$;
 
--- Somebody tapped the button in a group that waits: our own sentence stands there in their name. NULL = nothing waits here.
--- tell = started, the notice is due; card = not recognised, or not clearly one company: the way to our page, the same for everybody, at most once a minute;
+-- Which button does the card get that goes to this group now? Written down before the card is sent, and each time the account is added.
+CREATE FUNCTION app.owner_group_tappable(p_token_hash text) RETURNS boolean
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
+ UPDATE app.owner_group_invites i SET tappable=app.staff_line_on(),shown_at=NULL WHERE i.token_hash=p_token_hash RETURNING i.tappable
+$$;
+
+-- Somebody tapped the button in a group that waits: our own sentence stands there in their name. NULL = nothing waits here for a tap.
+-- tell = started, the notice is due; card = not recognised, or not clearly one company: the way to our page, the same for everybody, at most once in ten minutes;
 -- silent = shown just now. joined = when the account came, in LINE's milliseconds: the button is made from it again.
 CREATE FUNCTION app.owner_group_tap(p_channel uuid,p_group_hash text,p_identity_hash text,p_at timestamptz) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
-DECLARE i app.owner_group_invites; v_orgs uuid[]; v_users uuid[]; v_id uuid;
+DECLARE i app.owner_group_invites; v_orgs uuid[]:='{}'; v_users uuid[]; v_id uuid;
 BEGIN
  PERFORM app.owner_group_lock(p_group_hash);
  SELECT x.* INTO i FROM app.owner_group_invites x WHERE x.line_channel_id=p_channel AND x.group_hash=p_group_hash AND x.expires_at>clock_timestamp() AND x.joined_at<=p_at FOR UPDATE;
- IF i.token_hash IS NULL OR app.staff_line_on() IS NOT TRUE OR app.owner_group_startable(p_channel) IS NOT TRUE THEN RETURN NULL; END IF;
- SELECT array_agg(s.org_id),array_agg(s.user_id) INTO v_orgs,v_users FROM app.staff_line_accounts s
+ IF i.token_hash IS NULL OR i.tappable IS NOT TRUE OR app.staff_line_on() IS NOT TRUE OR app.owner_group_startable(p_channel) IS NOT TRUE THEN RETURN NULL; END IF;
+ SELECT array_agg(DISTINCT s.user_id) INTO v_users FROM app.staff_line_accounts s
   WHERE s.identity_hash=p_identity_hash AND app.staff_line_may(s.org_id,s.user_id) AND app.staff_line_channel(s.org_id)=p_channel;
+ -- All companies of the person count, also one where they haven't connected: the group may be meant for that one.
+ IF cardinality(v_users)=1 THEN v_orgs:=app.staff_line_orgs(v_users[1]); END IF;
  IF cardinality(v_orgs)=1 AND i.shown_name IS NOT NULL THEN
   DELETE FROM app.owner_group_invites x WHERE x.token_hash=i.token_hash;
   INSERT INTO app.owner_groups(org_id,line_channel_id,group_hash,token_hash,joined_at,shown_name) VALUES(v_orgs[1],i.line_channel_id,i.group_hash,i.token_hash,i.joined_at,i.shown_name) RETURNING id INTO v_id;
@@ -179,26 +197,25 @@ BEGIN
    VALUES(v_orgs[1],v_users[1],'app','owner_groups',v_id::text,'insert','owner_group_started','{"by":"line"}');
   RETURN '{"do":"tell","round":0}';
  END IF;
- IF i.shown_at>clock_timestamp()-interval '1 minute' THEN RETURN '{"do":"silent"}'; END IF;
+ IF i.shown_at>clock_timestamp()-interval '10 minutes' THEN RETURN '{"do":"silent"}'; END IF;
  UPDATE app.owner_group_invites x SET shown_at=clock_timestamp() WHERE x.token_hash=i.token_hash;
  RETURN jsonb_build_object('do','card','joined',round(extract(epoch FROM i.joined_at)*1000));
 END $$;
 
 -- As before for a group in use. For any other group the answer now also says whether its words may be looked at at all. NULL = go on as if there were no
--- owners' groups: it is, or was, a tenants' group, or a code for one waits and may be posted here. silent = nobody has set this group up: no text is looked at.
--- look = a button waits here: name = LINE's name for the group is missing, tap = our own sentence starts it, text = as NULL.
+-- owners' groups: it is a tenants' group, or a code for one waits and may be posted here. silent = nobody has set this group up: no text is looked at.
+-- look = a button waits here: name = LINE's name for the group is missing, tap = our own sentence starts it, text = a tenants' code waits.
 CREATE OR REPLACE FUNCTION app.owner_group_heard(p_channel uuid,p_group_hash text,p_identity_hash text,p_at timestamptz,p_version text,p_policies text[]) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
-DECLARE g app.owner_groups; i app.owner_group_invites; v_text boolean;
+DECLARE g app.owner_groups; i app.owner_group_invites; v_code boolean;
 BEGIN
  g:=app.owner_group_of(p_channel,p_group_hash);
  IF g.id IS NULL THEN
-  v_text:=EXISTS (SELECT 1 FROM app.helper_group_setups s WHERE s.line_channel_id=p_channel
-   AND (s.group_hash=p_group_hash OR (s.used_at IS NULL AND s.ended_at IS NULL AND s.expires_at>clock_timestamp())));
+  v_code:=EXISTS (SELECT 1 FROM app.helper_group_setups s WHERE s.line_channel_id=p_channel AND s.used_at IS NULL AND s.ended_at IS NULL AND s.expires_at>clock_timestamp());
   SELECT x.* INTO i FROM app.owner_group_invites x WHERE x.line_channel_id=p_channel AND x.group_hash=p_group_hash AND x.expires_at>clock_timestamp();
   IF i.token_hash IS NOT NULL AND app.owner_group_startable(p_channel) THEN
-   RETURN jsonb_build_object('do','look','name',i.shown_name IS NULL,'tap',app.staff_line_on(),'text',v_text); END IF;
-  RETURN CASE WHEN v_text THEN NULL ELSE '{"do":"silent"}'::jsonb END;
+   RETURN jsonb_build_object('do','look','name',i.shown_name IS NULL,'tap',i.tappable AND app.staff_line_on(),'text',v_code); END IF;
+  RETURN CASE WHEN v_code OR EXISTS (SELECT 1 FROM app.helper_group_setups s WHERE s.line_channel_id=p_channel AND s.group_hash=p_group_hash AND s.ended_at IS NULL) THEN NULL ELSE '{"do":"silent"}'::jsonb END;
  END IF;
  IF app.owner_group_silent(g.id) IS NOT NULL THEN RETURN '{"do":"silent"}'; END IF;
  -- The message that brings the notice isn't read either.
@@ -212,11 +229,11 @@ END $$;
 DO $rights$
 DECLARE f regprocedure;
 BEGIN
- FOR f IN SELECT p.oid::regprocedure FROM pg_catalog.pg_proc p WHERE p.pronamespace='app'::regnamespace AND (p.proname ~ '^staff_line_' OR p.proname='owner_group_tap') LOOP
+ FOR f IN SELECT p.oid::regprocedure FROM pg_catalog.pg_proc p WHERE p.pronamespace='app'::regnamespace AND (p.proname ~ '^staff_line_' OR p.proname IN ('owner_group_tap','owner_group_tappable')) LOOP
   EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC,anon,authenticated,service_role',f);
  END LOOP;
 END $rights$;
 GRANT EXECUTE ON FUNCTION app.staff_line_on(), app.staff_line_claim(uuid,uuid,uuid,text,text), app.staff_line_save(uuid,text), app.staff_line_purge(),
- app.owner_group_tap(uuid,text,text,timestamptz) TO service_role;
+ app.owner_group_tap(uuid,text,text,timestamptz), app.owner_group_tappable(text) TO service_role;
 GRANT EXECUTE ON FUNCTION app.staff_line_status(uuid), app.staff_line_begin(uuid,uuid,text,text,text), app.staff_line_end(uuid) TO authenticated;
 COMMIT;

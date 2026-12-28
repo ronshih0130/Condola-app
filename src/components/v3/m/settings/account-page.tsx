@@ -54,7 +54,7 @@ async function staffLineV4(v4: V4, session: Session, params: AccountParams) {
   const line = await (await import("../../../../server/line/staff-connect")).staffLine(session);
   if (!line) return null;
   const { actionConnectStaffLine: connect, actionDisconnectStaffLine: disconnect } = await import("../../../../server/line/staff-connect-actions");
-  return { row: <v4.StaffLineRowV4 locale={session.locale} line={line} />,
+  return { section: <v4.StaffLineSectionV4 locale={session.locale} line={line} />,
     panel: <v4.StaffLinePanelV4 locale={session.locale} line={line} panel={params.panel} said={params.line} connect={connect} disconnect={disconnect} /> };
 }
 

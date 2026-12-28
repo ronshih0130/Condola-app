@@ -7,9 +7,11 @@ import test from "node:test";
 import React, { type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
-import type { StaffLineProps } from "../components/v4/staff-line";
+import { entryText } from "../components/v3/m/settings/audit";
 import { ownerGroupCopy } from "../i18n/lanes/line-owner-group";
 import { staffLineCopy } from "../i18n/lanes/staff-line";
+import { presentAuditV3 } from "./b073-audit";
+import type { StaffLine } from "./line/staff-connect";
 
 function load<T>(file: string, mocks: Record<string, unknown>): T {
   const fromFile = createRequire(resolve(file)), exports = {};
@@ -52,22 +54,30 @@ test("PLT-60 the two buttons: to LINE with a cookie only this path gets, and the
   ends = [new Error("lost")]; assert.equal(await sentTo(end), page("ended"), "asked again"); ends = [new Error("lost"), new Error("lost")]; assert.equal(await sentTo(end), page("failed", "line-end"));
   sql.length = 0; for (const other of [{ ...session, kind: "owner" }, { ...session, environment: "sandbox" }]) { session = other; assert.equal(await sentTo(end), page("failed", "line-end")); } assert.deepEqual(sql, []);
 });
-test("PLT-60 the panel: the state comes from the database, whatever the address says", () => {
-  const { StaffLineRowV4: Row, StaffLinePanelV4: Panel } = load<typeof import("../components/v4/staff-line")>("src/components/v4/staff-line.tsx", {
+test("PLT-82-AC18 the panel: the state comes from the database, whatever the address says", () => {
+  const { StaffLineSectionV4: Section, StaffLinePanelV4: Panel } = load<typeof import("../components/v4/staff-line")>("src/components/v4/staff-line.tsx", {
     "@/components/link": { __esModule: true, default: ({ href, children }: { href: string; children: ReactNode }) => <a href={href}>{children}</a> },
     "./sheet": { SheetV4: ({ title, children }: { title: string; children: ReactNode }) => <dialog aria-label={title}>{children}</dialog> } });
-  const c = staffLineCopy["zh-TW"], none = { open: true, connected: false, company: "範例管理公司" }, on = { ...none, connected: true };
-  const draw = (line: StaffLineProps["line"], panel?: string, said?: string) => renderToStaticMarkup(<Panel locale="zh-TW" line={line} panel={panel} said={said} connect={async () => {}} disconnect={async () => {}} />);
-  assert.ok(renderToStaticMarkup(<Row locale="zh-TW" line={none} />).includes(c.none)); assert.ok(renderToStaticMarkup(<Row locale="zh-TW" line={on} />).includes(c.on));
+  const c = staffLineCopy["zh-TW"], none: StaffLine = { may: true, open: true, connected: null, several: false }, on: StaffLine = { ...none, connected: "2026-12-27T17:00:00+00:00" };
+  const draw = (line: StaffLine, panel?: string, said?: string) => renderToStaticMarkup(<Panel locale="zh-TW" line={line} panel={panel} said={said} connect={async () => {}} disconnect={async () => {}} />);
+  const has = (html: string, yes: string[], no: string[], why = "") => { for (const words of yes) assert.ok(html.includes(words), `${why} ${words}`); for (const words of no) assert.ok(!html.includes(words), `${why} not ${words}`); };
+  const row = (line: StaffLine) => renderToStaticMarkup(<Section locale="zh-TW" line={line} />); has(row(none), [c.section, c.row, c.none], [c.on]); has(row(on), [c.row, c.on], [c.none]);
   for (const panel of [undefined, "name", "x"]) assert.equal(draw(on, panel), "");
-  const first = draw(none, "line"); for (const words of [c.about, c.limits, c.connect]) assert.ok(first.includes(words)); assert.doesNotMatch(first, /role="(alert|status)"/);
-  for (const [said, words] of [["failed", c.failed], ["off", c.off], ["taken", "這個 LINE 帳號已由範例管理公司的另一位同事綁定。"]] as const) { const html = draw(none, "line", said); assert.ok(html.includes('role="alert"') && html.includes(words), said); assert.ok(html.includes("staff-line-connect")); }
-  assert.ok(draw(none, "line", "ended").includes(c.ended)); assert.ok(!draw(none, "line", "ok").includes(c.connected), "an address alone claims nothing");
-  const connected = draw(on, "line", "ok"); assert.ok(connected.includes(c.connected) && connected.includes(c.end)); assert.ok(!connected.includes("staff-line-connect")); for (const said of ["failed", "off", "ended", "x"]) assert.ok(!draw(on, "line", said).includes("role="), said);
-  const ask = draw(on, "line-end"); assert.ok(ask.includes(c.askWhy) && ask.includes("staff-line-end-yes")); assert.ok(draw(on, "line-end", "failed").includes(c.endFailed)); assert.ok(!draw(none, "line-end").includes("staff-line-end-yes"), "nothing to end");
-  const closed = draw({ ...none, open: false }, "line"); assert.ok(closed.includes(c.off)); assert.ok(!closed.includes("staff-line-connect"));
+  has(draw(none, "line"), [c.title, c.direct, c.limits, c.kept, "staff-line-connect", c.cancel], [c.several, 'role="alert"', 'role="status"']); has(draw({ ...none, several: true }, "line"), [c.several, c.limits], [c.direct]);
+  for (const [said, words] of [["failed", c.failed], ["off", c.off], ["taken", c.taken]] as const) has(draw(none, "line", said), ['role="alert"', words, "staff-line-connect"], [], said);
+  has(draw(none, "line", "ended"), [c.unlinked], []); has(draw(none, "line", "ok"), [], [c.linked], "an address alone claims nothing");
+  has(draw(on, "line", "ok"), [c.linked, "已連結，2026/12/28", c.again, c.end], ["staff-line-connect", c.role, c.several]); for (const said of ["failed", "off", "ended", "x", undefined]) has(draw(on, "line", said), [], ["role="], said);
+  has(draw({ ...on, several: true }, "line"), [c.several], [c.again]); has(draw({ ...on, may: false, open: false }, "line"), [c.role, c.end], [c.again]); has(draw({ ...on, open: false }, "line"), [c.end], [c.again, c.role, c.several], "a switch is off");
+  has(draw(on, "line-end"), [c.ask, c.askWhy, c.keep, "staff-line-end-yes"], ['role="alert"']); has(draw(on, "line-end", "failed"), [c.endFailed], []); has(draw(none, "line-end"), [], ["staff-line-end-yes"], "nothing to end");
+  has(draw({ ...none, open: false }, "line"), [c.off], ["staff-line-connect"]);
 });
-test("PLT-60 the sentences: both languages complete, and the button's name is the one in the group", () => {
-  const { "zh-TW": zh, en } = staffLineCopy; assert.deepEqual(Object.keys(zh), Object.keys(en)); assert.doesNotMatch(JSON.stringify(staffLineCopy), /119|您|輪到|還沒/);
-  for (const words of [zh.about, en.about]) assert.ok(words.includes(`「${ownerGroupCopy.startButton}」`)); for (const words of [zh.taken, en.taken]) assert.equal(words.split("{company}").length, 2);
+test("PLT-82-AC18 the sentences: both languages complete, and the button's name is the one in the group", () => {
+  const { "zh-TW": zh, en } = staffLineCopy; assert.deepEqual(Object.keys(zh), Object.keys(en)); assert.doesNotMatch(JSON.stringify(staffLineCopy), /119|您|輪到|還沒|綁定/);
+  for (const words of [zh.direct, zh.again, en.direct, en.again]) assert.ok(words.includes(`「${ownerGroupCopy.startButton}」`)); for (const words of [zh.since, en.since]) assert.equal(words.split("{date}").length, 2);
+});
+test("PLT-82-AC18 the log says who linked or unlinked LINE, with the time alone beside it", () => {
+  const session = { locale: "zh-TW", calendar: "gregorian" } as const, now = Date.parse("2026-12-28T00:00:00Z"), row = (event_type: string, table_name = "staff_line_accounts") => ({ id: "1", occurred_us: "1", occurred_taipei: "2026-12-27 15:02", action: "insert", event_type, table_name, row_id: "00000000-0000-4000-8000-000000000001", changed_cols: null, actor_name: "範例經理" }) as unknown as Parameters<typeof presentAuditV3>[0];
+  const said = (event: string) => { const entry = presentAuditV3(row(event), null, session, now); return [entryText("zh-TW", entry), entryText("en", entry), entry.legacy]; };
+  assert.deepEqual(said("staff_line_connected"), ["範例經理連結了 LINE", "範例經理 linked LINE", null]); assert.deepEqual(said("staff_line_disconnected"), ["範例經理取消了 LINE 連結", "範例經理 unlinked LINE", null]);
+  assert.equal(presentAuditV3(row("staff_line_connected", "contacts"), null, session, now).event ?? null, null, "only this table's row");
 });

@@ -18,8 +18,9 @@ import { providerUserHash, type SecretResolver } from "./webhook";
  * own two tables; the LINE sign-in and its links aren't touched. LINE's number is kept only as the hash its messages are compared by; name and picture aren't read.
  */
 export const STAFF_LINE_CALLBACK = "/api/staff-line/callback";
-/** On 我的帳號. `open` = may connect here; `connected` = has connected, also when the role or a switch has changed since: ending it is always possible. */
-export type StaffLine = { open: boolean; connected: boolean; company: string };
+/** On 我的帳號. `may` = the role allows it; `open` = may connect here now; `connected` = since when, also when the role or a switch has changed since: ending it is
+ * always possible. `several` = starts groups for more than one company, so a tap alone doesn't say for which. */
+export type StaffLine = { may: boolean; open: boolean; connected: string | null; several: boolean };
 /** taken = this LINE account belongs to a colleague; off = not available at the moment; failed = anything else, nothing was changed. */
 export type StaffLineResult = "ok" | "taken" | "off" | "failed";
 type Deps = { env?: LineEnv; exchange?: LineCodeExchange; resolve?: SecretResolver };
@@ -28,13 +29,13 @@ const PROOF = /^[\w-]{43}$/;
 const random = () => randomBytes(32).toString("base64url");
 const callbackOf = (env: LineEnv) => { const origin = siteOrigin(env); return origin && readLineConfig(env).platformEnabled ? origin + STAFF_LINE_CALLBACK : null; };
 
-/** Null = there is no row: another kind of person, the 3.0 page, or neither connected nor possible. A failed read leaves it out, too. */
-export async function staffLine(input: Session, env: LineEnv = process.env): Promise<StaffLine | null> {
-  const session = await guardEffectiveSession(input, null);
+/** Null = there is no row: another kind of person, the 3.0 page, or neither connected nor possible. A failed read leaves it out, too.
+ * Nobody is refused here, also not with a custom role: it stands on everybody's own page, and the database says what this person may do now. */
+export async function staffLine(session: Session, env: LineEnv = process.env): Promise<StaffLine | null> {
   if (session.kind !== "staff" || session.environment !== "live" || !await pageBrandV4(session.orgId)) return null;
-  const said = await tx(session.userId, async client => (await client.query<{ said: Omit<StaffLine, "company">; company: string }>("SELECT app.staff_line_status($1) AS said, (SELECT name FROM organizations WHERE id=$1) AS company", [session.orgId])).rows[0], session, { readOnly: true }).catch(() => null);
+  const said = await tx(session.userId, async client => (await client.query<{ said: StaffLine }>("SELECT app.staff_line_status($1) AS said", [session.orgId])).rows[0].said, session, { readOnly: true }).catch(() => null);
   if (!said) return null;
-  const line = { company: said.company, connected: said.said.connected, open: said.said.open && mayOwnerGroups(session) && callbackOf(env) !== null };
+  const line = { ...said, open: said.open && mayOwnerGroups(session) && callbackOf(env) !== null };
   return line.open || line.connected ? line : null;
 }
 

@@ -22,6 +22,7 @@ BEGIN
 END $$;
 DROP TRIGGER staff_line_member_left ON public.org_members;
 DROP FUNCTION app.owner_group_tap(uuid,text,text,timestamptz),
+ app.owner_group_tappable(text),
  app.staff_line_status(uuid),
  app.staff_line_begin(uuid,uuid,text,text,text),
  app.staff_line_claim(uuid,uuid,uuid,text,text),
@@ -30,9 +31,10 @@ DROP FUNCTION app.owner_group_tap(uuid,text,text,timestamptz),
  app.staff_line_member_left(),
  app.staff_line_purge(),
  app.staff_line_me(uuid),
+ app.staff_line_orgs(uuid),
  app.staff_line_may(uuid,uuid),
  app.staff_line_channel(uuid),
  app.staff_line_on();
-ALTER TABLE app.owner_group_invites DROP COLUMN shown_at;
+ALTER TABLE app.owner_group_invites DROP COLUMN shown_at, DROP COLUMN tappable;
 DROP TABLE app.staff_line_flows, app.staff_line_accounts;
 COMMIT;

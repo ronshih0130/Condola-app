@@ -13,7 +13,7 @@ import { SheetV4 } from "./sheet";
 export { AccountFieldV4 } from "./account-field";
 export { BackupCodesV4 } from "./backup-codes";
 export { PasswordFieldsV4 } from "./password";
-export { StaffLinePanelV4, StaffLineRowV4 } from "./staff-line";
+export { StaffLinePanelV4, StaffLineSectionV4 } from "./staff-line";
 export { TwoStepKeyV4 } from "./two-step";
 
 export type AccountPanel = "name" | "password" | "mfa" | "devices" | "codes";
@@ -57,7 +57,7 @@ export function AccountLayoutV4(props: AccountLayoutProps & {
   panel: AccountPanel | null; mfaTitle: string; codesTitle: string; codes: ReactNode;
   notice: ReactNode;
   /** null = this person has no LINE account to connect here. */
-  staffLine?: { row: ReactNode; panel: ReactNode } | null;
+  staffLine?: { section: ReactNode; panel: ReactNode } | null;
 }) {
   const { locale, t, panel } = props;
   const copy = brandV3AcctCopy(locale), moved = brandV3NotifyCopy(locale);
@@ -82,8 +82,7 @@ export function AccountLayoutV4(props: AccountLayoutProps & {
         <h2 className="b4-h2" id="account-security-v4">{copy.security}</h2>
         <ul className="b4-list">
           <li data-testid="account-password"><b>{copy.password}</b><Link className="b4-lk" href={panelHref("password")} scroll={false}>{copy.edit}</Link></li>
-          {props.line !== null && !props.staffLine ? <li data-testid="account-line"><b>{copy.line}</b><span>{props.line ? copy.linked : copy.notLinked}</span></li> : null}
-          {props.staffLine?.row}
+          {props.line !== null ? <li data-testid="account-line"><b>{copy.line}</b><span>{props.line ? copy.linked : copy.notLinked}</span></li> : null}
           <li data-testid="account-mfa"><Link className="b4-lk" href={panelHref("mfa")} scroll={false}><b>{copy.mfa}</b><span>{mfaStatus}</span></Link></li>
           <li data-testid="account-devices"><Link className="b4-lk" href={panelHref("devices")} scroll={false}><b>{copy.devices}</b><span>{copy.deviceCount(props.deviceCount)}</span></Link></li>
           <li data-testid="account-language"><b>{copy.language}</b><span className="b4-row">
@@ -92,6 +91,7 @@ export function AccountLayoutV4(props: AccountLayoutProps & {
           </span></li>
         </ul>
       </section>
+      {props.staffLine?.section}
       {props.footer ? <p className="b4-m" data-testid="notify-moved">{moved.movedBefore}<Link className="b4-lk" href={NOTIFY_PAGE_HREF}>{moved.movedLink}</Link>{moved.movedAfter}</p> : null}
     </div>
     {active && active[1] ? <SheetV4 key={panel} title={active[0]} close={t("i_close")} back={ACCOUNT_PAGE_HREF}>{active[1]}</SheetV4> : null}

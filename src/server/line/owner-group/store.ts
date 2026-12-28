@@ -13,10 +13,12 @@ export type OwnerGroupStep = { do: "silent" } | { do: "unread" } | { do: "look";
 export interface OwnerGroupStore {
   /** The account was added. True = show the button with this token. `at` = LINE's time. */
   invite(channelId: string, group: string, token: string, at: Date): Promise<boolean>;
-  /** May the button be tapped instead of opened? False = as before, it only opens our page. */
-  tappable(): Promise<boolean>;
+  /** Does this card get the button that is tapped, and not only one that opens our page? Written down first: only such a group's messages are compared with the button's sentence. */
+  tappable(token: string): Promise<boolean | null>;
   /** Our own sentence came from this person. tell = started, card = the way to our page (`joined` = when the account came), null = nothing waits here. */
-  tap(channelId: string, group: string, person: string, at: Date): Promise<OwnerGroupTap | null>;
+  /** `person` null = LINE didn't say who it was. */
+  /** person null = LINE didn't say who it was: the card, as for everybody who isn't recognised. */
+  tap(channelId: string, group: string, person: string | null, at: Date): Promise<OwnerGroupTap | null>;
   named(channelId: string, group: string, name: string): Promise<void>;
   heard(channelId: string, group: string, person: string | null, at: Date): Promise<OwnerGroupStep | null>;
   /** People joined who haven't seen the notice. */
@@ -45,7 +47,7 @@ const value = <T>(sql: string, params: unknown[]): Promise<T> => svc(null, async
 /** The database gateways (20261231235985, 20261231235990, 20270101000020). Each one checks both switches, the company, the channel and the group itself. */
 export const ownerGroupStore: OwnerGroupStore = {
   invite: (channel, group, token, at) => value("SELECT app.owner_group_invite($1,$2,$3,$4) AS value", [channel, group, token, at]),
-  tappable: () => value("SELECT app.staff_line_on() AS value", []),
+  tappable: token => value("SELECT app.owner_group_tappable($1) AS value", [token]),
   tap: (channel, group, person, at) => value("SELECT app.owner_group_tap($1,$2,$3,$4) AS value", [channel, group, person, at]),
   named: async (channel, group, name) => { await value("SELECT app.owner_group_named($1,$2,$3) AS value", [channel, group, name]); },
   heard: (channel, group, person, at) => value("SELECT app.owner_group_heard($1,$2,$3,$4,$5,$6) AS value", [channel, group, person, at, OWNER_GROUP_NOTICE_VERSION, OWNER_GROUP_POLICIES]),

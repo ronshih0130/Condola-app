@@ -45,15 +45,17 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     if (!uri) { deps.log("owner_group_no_link"); return null; }
     if (await deps.keep(() => store.invite(channelId, group, startTokenHash(token), when), "owner_group_invite_not_saved") !== true) return null;
     await name(channelId, group, groupId);
-    const action: LineReplyAction = await quick(store.tappable, "owner_group_tap_unknown") ? { type: "message", label: copy.startButton, text: copy.startButton } : { type: "uri", label: copy.startButton, uri };
-    return { messages: [cardMessage([copy.start], [action])] };
+    // null = we couldn't tell. Then the sentence that holds in both cases, and the button that always works.
+    const tap = await quick(() => store.tappable(startTokenHash(token)), "owner_group_tap_unknown");
+    const action: LineReplyAction = tap ? { type: "message", label: copy.startButton, text: copy.startButton } : { type: "uri", label: copy.startButton, uri };
+    return { messages: [cardMessage([tap === false ? copy.start : copy.startTap], [action])] };
   }
-  const notice = (round: number, { channelId, group }: At): HelperAnswer =>
-    ({ messages: [textMessage(copy.notice)], accepted: async () => { await deps.keep(() => store.told(channelId, group, round), "owner_group_told_not_saved"); } });
+  const notice = (round: number, { channelId, group }: At, ...first: LineReplyMessage[]): HelperAnswer =>
+    ({ messages: [...first, textMessage(copy.notice)], accepted: async () => { await deps.keep(() => store.told(channelId, group, round), "owner_group_told_not_saved"); } });
   /** The button's sentence. Whoever isn't recognised gets the way to our page, in the same words for everybody. */
-  async function tapped(at: At, person: string, when: Date): Promise<HelperAnswer> {
-    const said = await quick(() => store.tap(at.channelId, at.group, person, when), "owner_group_tap_not_saved");
-    if (said?.do === "tell") return notice(said.round, at);
+  async function tapped(at: At, when: Date): Promise<HelperAnswer> {
+    const said = await quick(() => store.tap(at.channelId, at.group, at.person, when), "owner_group_tap_not_saved");
+    if (said?.do === "tell") return notice(said.round, at, textMessage(copy.started));
     const uri = said?.do === "card" ? button(at, new Date(said.joined)).uri : null;
     return uri ? { messages: [cardMessage([copy.signIn], [{ type: "uri", label: copy.signInButton, uri }])] } : SILENT;
   }
@@ -76,7 +78,7 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     return id ? { messages: [textMessage(copy.called)], still: () => store.holds(id, channelId, group, person, when),
       accepted: async () => { await deps.keep(() => store.answered(id), "owner_group_answered_not_saved"); } } : SILENT;
   }
-  /** For every message of every group: twice at once, without the long waits, so a failure here doesn't hold up the tenants' helper behind it. */
+  /** For every message of every group: twice at once, without the long waits, so a failure here doesn't hold anybody up for long. */
   const quick = async <T>(run: () => Promise<T>, code: string): Promise<T | null> => {
     for (let n = 0; n < 2; n++) try { return await run(); } catch { /* Tried again. */ }
     deps.log(code);
@@ -92,14 +94,19 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     if (!fresh || event.kind === "unsend" || event.kind === "parted") return null;
     if (event.kind === "join") return invite(event.groupId, at, event.at);
     if (event.kind === "joined") return act(await deps.keep(() => store.joined(channelId, group), "owner_group_joined_not_saved"));
-    const step = await quick(() => store.heard(channelId, group, at.person, event.at), "owner_group_heard_not_saved");
+    let known = false;
+    const step = await quick(async () => { const said = await store.heard(channelId, group, at.person, event.at); known = true; return said; }, "owner_group_heard_not_saved");
+    // We couldn't ask whose group this is, so nobody looks at the words, the tenants' helper neither.
+    if (!known) return event.kind === "message" || event.kind === "edit" ? SILENT : null;
     if (step?.do === "look") {
       if (step.name !== false) await name(channelId, group, event.groupId);
       // Nothing but this one sentence of our own is compared, and the whole message has to be it.
-      if (step.tap && at.person && event.kind === "message" && event.raw === copy.startButton) return tapped(at, at.person, event.at);
+      if (step.tap && event.kind === "message" && event.raw === copy.startButton) return tapped(at, event.at);
       return step.text === false ? SILENT : null;
     }
     if (event.kind !== "message") return act(step);
+    // Tapped once more after the start: no answer, and not for the AI.
+    if (step?.do === "read" && event.raw === copy.startButton) return SILENT;
     const answer = step?.do === "read" ? await reply(event.text, step.groupId, at, event.at) : act(step);
     return event.called && (step?.do === "unread" || (step?.do === "read" && !answer?.messages.length)) ? called(at, event.at) : answer;
   };

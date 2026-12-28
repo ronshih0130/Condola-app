@@ -5,8 +5,11 @@
 export const ownerGroupCopy = {
   // PLT-82, S1.
   start: "我是租多啦小幫手。如果這是屋主群組，請由管理公司的管理員或經理啟用。啟用前，我不會讀取此群組的訊息。", startButton: "啟用屋主群組",
-  // A draft until Design's words come. The same for whoever tapped and isn't recognised.
-  signIn: "請管理公司的管理員或經理登入後啟用。", signInButton: "登入並啟用",
+  // S1 of a card whose button posts its own sentence, so messages are compared with that one sentence. Never the one without the other.
+  // The CoS's proposal of 2026-12-27 until Design's words come.
+  startTap: "我是租多啦小幫手。如果這是屋主群組，請由管理公司的管理員或經理啟用。啟用前，我只會確認是否有人按下啟用按鈕，不會處理或保存其他訊息。",
+  // S3: before R1 in the same answer, only when a tap started it. S4: the same for whoever tapped and isn't recognised.
+  started: "屋主群組已啟用。", signIn: "請由管理公司的管理員或經理登入後啟用。", signInButton: "前往啟用",
   // R1: a draft until Ron has read it.
   notice: "我是租多啦小幫手。屋主可以在這裡詢問月報、繳款狀況和報修進度，我會提供登入查看的按鈕。\n\n我只會把已連結 LINE 的屋主在此群組傳的訊息，交給外部 AI 服務判斷，資料可能傳到美國。租多啦不會保存訊息內容。\n\n尚未連結 LINE 的屋主，請向管理公司索取邀請連結。",
   // S2: the one reply to a call by @ that has no other answer.

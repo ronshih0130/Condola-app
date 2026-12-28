@@ -173,6 +173,7 @@ test("PLT-60 mentions: the helper by LINE's own mark or typed name; other people
   assert.deepEqual(read(say("@室友 好", { mention: { mentionees: [{ index: 0, length: 3, userId: person }] } })), [false, true, "好"]);
   assert.deepEqual(read(say("好", { mention: { mentionees: [null, { index: -1, length: 900 }] } })), [false, true, "好"]);
   assert.notEqual(groupHash("p", groupId, "k"), groupHash("p", groupId, "other"));
+  const asked = readHelperEvent(say("@租多啦小幫手 好"), channel.destination)!; for (const key of ["text", "mentioned"]) assert.ok(Object.getOwnPropertyDescriptor(asked, key)?.get, `${key} is only made when somebody asks for it`);
 });
 
 test("PLT-60 the helper can only reply: one endpoint, one method, gated at the moment of sending", async () => {

@@ -152,6 +152,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/settlement-r3mo/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/signup-verification/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/signup/unit-qr/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/staff-line/callback/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/team-security/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/tenant-directory/edit/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/tenant-intent/route.ts:1 | Enumerated only; outside representative selection |
