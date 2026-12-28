@@ -6,6 +6,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Client } from "pg";
 import { decisionSession, syntheticOwner } from "./b062-owner-payments.test.fixture";
+import { ownerUnit } from "./b092-owner-unit";
+import { ownerUnits } from "./b092-owner-units";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { ownerGroupCopy as copy } from "@/i18n/lanes/line-owner-group";
@@ -314,6 +316,19 @@ test("PLT-60 repairs: one entered for the whole home or flat is counted and neve
 test("PLT-60 repairs: a month before the home was theirs has none, also when one from then is still open", async () => {
   const a = await owner(), of = await unit(a.home, "302"), g = await groupOf(a), ask = (n: number) => facts(g, { question: "repair", units: [of], month: month(n) }); await q("UPDATE property_owners SET effective_from=$2::date WHERE owner_contact_id=$1", [a.contact, month(-2)]);
   await repair(a.home, of, null, { category: "hvac", reported: `${month(-4)} 12:00+08` }); assert.equal((await ask(-4))!.kind, "no_repair"); assert.equal((await ask(-1))!.n, 1, "it was open in a month of theirs"); assert.equal((await facts(g, { question: "repair", units: [of] }))!.n, 1, "and their page shows it too");
+});
+test("PLT-60 the owner's page: the day of each month and the finished repairs, only with its switch, only of their own home and their own time", async () => {
+  const made = await syntheticOwner(db), stranger = await syntheticOwner(db), at = await home(), of = await unit(at, "302"), rents = await lease(at, of), v3 = async () => true; await owns(made.contact, at); await owns(stranger.contact, await home());
+  await paid(rents, await bill(rents), 1200000, today); await bill(rents, month(-1), { due: 5 }); await repair(at, of, null, { title: "Open tap" });
+  const done = await repair(at, of, null, { title: "Finished tap", status: "resolved", done: `${month(-1)} 12:00+08` }); await repair(at, of, null, { title: "Before they owned it", status: "closed", reported: "2001-01-01 12:00+08", done: "2001-02-01 12:00+08" });
+  const page = async () => { const got = await ownerUnit(made.session, of, null, { v3 }); assert.ok(got.state === "ready", JSON.stringify(got)); return got.unit; }, list = async () => { const got = await ownerUnits(made.session, { v3 }); assert.ok(got.state === "ready", JSON.stringify(got)); return got.rows.find(row => row.unitId === of); };
+  const without = await page(); assert.ok(!without.finished && without.months.every(one => !one.payment)); assert.ok(!(await list())!.payment);
+  await q("INSERT INTO platform_settings(key,value) VALUES('owner_home_days',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]); await q("UPDATE organizations SET feature_flags=feature_flags||'{\"owner_home_days\":true}'::jsonb WHERE id=$1", [ORG_ID]);
+  try {
+    const got = await page(); assert.deepEqual(got.finished, [{ id: done, title: "Finished tap", status: "resolved", day: month(-1) }]);
+    assert.deepEqual(got.months.filter(one => one.payment).map(one => [one.month, one.payment!.state]).sort(), [[month(-1).slice(0, 7), "open"], [month(0).slice(0, 7), "paid"]]); assert.deepEqual((await list())!.payment, { state: "paid", day: today, today: true });
+    assert.equal((await ownerUnit(stranger.session, of, null, { v3 })).state, "forbidden"); const others = await ownerUnits(stranger.session, { v3 }); assert.ok(others.state !== "ready" || !others.rows.some(row => row.unitId === of));
+  } finally { await q("UPDATE organizations SET feature_flags=feature_flags-'owner_home_days' WHERE id=$1", [ORG_ID]); }
 });
 test("PLT-60 with a tenant in the group, a home that isn't here gets the button, and without a month nobody is sure of", async () => {
   const a = await owner(), g = await groupOf(a); await lease(a.home, await unit(a.home, "302")); await tenantOf(a.home); const gone = { units: [], rooms: [] };
