@@ -40,7 +40,7 @@ async function pages({ paid = 0, pending = 0, late = false, rentOnly = false, hi
   });
   const read = async () => ({ state: "ready" as const, bill, facts, redo: false,
     pay: { today, lastLast5: null, months: [], olderMonths: false, ownPending: [], billMonths: [] } });
-  const deps = { read, history, repairs: async () => [], editEnabled: async () => false };
+  const deps = { read, history, repairs: async () => [], switches: async () => ({ edit: false, ownerConfirms: false }) };
   const home = await tenantHomeView(session, "lease", deps);
   const pay = await tenantPayView(session, "lease", deps);
   assert.equal(home.state, "ready");

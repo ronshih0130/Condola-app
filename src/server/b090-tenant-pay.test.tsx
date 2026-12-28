@@ -460,6 +460,10 @@ test("TEN-52 / TEN-53: the view composes the v3 reader and the existing readers 
   assert.deepEqual(waiting.state === "ready" && [waiting.pay.restMinor, waiting.pay.waiting], [350_000, { pendingMinor: 1_500_000, restMinor: 350_000 }]);
   const company = await tenantPayView(session, "l", deps({ p: { ...ownerAccount, account: { ...ownerAccount.account, owner_contact_id: null } } }));
   assert.equal(company.state === "ready" && company.account?.kind === "account" && company.account.payee, "company");
+  // Who confirms: the owner only with the owner's account AND the company's switches; asked in the same read as 修改／撤回.
+  const confirms = async (over: Parameters<typeof deps>[0], ownerConfirms: boolean) => { const w = await tenantPayView(session, "l", { ...deps(over), switches: async () => ({ edit: true, ownerConfirms }) }); return w.state === "ready" ? [w.editEnabled, w.ownerConfirms] : []; };
+  assert.deepEqual(await confirms({}, true), [true, true]); assert.deepEqual(await confirms({}, false), [true, undefined]);
+  assert.deepEqual(await confirms({ p: { ...ownerAccount, account: { ...ownerAccount.account, owner_contact_id: null } } }, true), [true, undefined]);
   const none = await tenantPayView(session, "l", deps({ p: { enabled: true, last5: null, account: null } }));
   assert.deepEqual(none.state === "ready" && none.account, { kind: "none" });
   const hidden = await tenantPayView(session, "l", deps({ h: { ...readyHistory, lease: { ...(readyHistory as Extract<H, { state: "ready" }>).lease, legacyPayeeVisible: false } } as H }));
