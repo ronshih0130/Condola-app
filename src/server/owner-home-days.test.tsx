@@ -41,7 +41,7 @@ test("PLT-60 one home: what was repaired lately, with its day, in both designs",
   assert.match(text(<Unit4 unit={unit(done)} locale="zh-TW" calendar="gregorian" />), /最近完成的報修\s+範例冷氣不冷\s+2026\/12\/20 已解決/); assert.match(text(<Unit3 unit={unit(done)} locale="zh-TW" calendar="gregorian" />), /最近完成的報修\s+範例冷氣不冷\s+2026.+已解決/); assert.match(text(<Unit4 unit={unit(done)} locale="en" calendar="gregorian" />), /Recently finished maintenance/);
   for (const View of [Unit3, Unit4]) for (const none of [undefined, []]) assert.doesNotMatch(text(<View unit={unit(none)} locale="zh-TW" calendar="gregorian" />), /最近完成/);
   const asked: unknown[][] = [], client = { query: async (sql: string, values: unknown[]) => { if (sql.includes("owner_space_repairs")) asked.push(values); return { rows: done }; } } as never;
-  assert.deepEqual(await finishedRepairs(client, owner, U, null), done); assert.deepEqual(asked, [[O, "owner_home_days", U, null]]); assert.deepEqual(await finishedRepairs({ query: async () => assert.fail("not asked") } as never, { ...owner, kind: "staff" } as Session, U, null), []);
+  assert.deepEqual(await finishedRepairs(client, owner, U, null), done); assert.deepEqual(asked, [[O, "owner_home_days", U, null, P]]); assert.deepEqual(await finishedRepairs({ query: async () => assert.fail("not asked") } as never, { ...owner, kind: "staff" } as Session, U, null), []);
 });
 test("PLT-60 the readers ask for the days only for homes the gateway admitted, and a state without a day changes nothing", async () => {
   const asked: unknown[][] = [], answer = (rows: object[]) => (async (_user: string, work: (c: unknown) => Promise<unknown>) => work({ query: async (sql: string, values: unknown[]) => {

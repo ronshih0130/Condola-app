@@ -45,5 +45,5 @@ export const runAbilityCheck = (request: Request, deps: CheckDeps = {}) =>
   });
 /** The list for groups of owners: `?list=owners`. */
 export const runOwnerCheck = (request: Request, deps: CheckDeps = {}) =>
-  runCheck(request, deps, OWNER_CHECK_LIST, one => ({ wish: one.wish, month: one.month, about: one.about }), async (one, reader, signal): Promise<OwnerJudged> =>
+  runCheck(request, deps, OWNER_CHECK_LIST, one => ({ wish: one.wish, month: one.month, until: one.until, open: one.open, about: one.about }), async (one, reader, signal): Promise<OwnerJudged> =>
     judgeOwner(one, await readOwnerWish({ text: one.text, today: OWNER_CHECK_TODAY, places: OWNER_CHECK_PLACES, mayRead: async () => true, signal }, reader)));

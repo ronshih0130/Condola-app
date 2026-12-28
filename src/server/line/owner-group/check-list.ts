@@ -8,7 +8,7 @@ const flat = (name: string, unit: string, room: string | null = null): OwnerPlac
 export const OWNER_CHECK_PLACES: readonly OwnerPlace[] = [flat("範例小屋", "201"), flat("範例小屋", "302"), flat("範例小屋", "305"), flat("範例小屋", "A2"), flat("安和樓", "3F", "A"), flat("安和樓", "3F", "B"), flat("安和樓", "302")];
 /** What a question is about, as the rooms' names in OWNER_CHECK_PLACES. "all" = nothing was named, "elsewhere" = a place that isn't here. */
 type About = "all" | "elsewhere" | readonly string[];
-export type OwnerCase = { id: number; wish: OwnerWish; month: string | null; text: string; /** Undefined = nobody asks for it yet. */ about?: About; /** What is broken, for a repair. */ broken: OwnerBroken | null };
+export type OwnerCase = { id: number; wish: OwnerWish; month: string | null; /** The last one of several in a row. */ until?: string; /** The year after fits as well. */ open?: true; text: string; /** Undefined = nobody asks for it yet. */ about?: About; /** What is broken, for a repair. */ broken: OwnerBroken | null };
 /** Made-up messages, no real person, place or account: what the reader has to say, the month it has to read, the message. */
 const LIST: [OwnerWish, string | null, string, About?, OwnerBroken?][] = [
   ["report", "2026-11", "請問11月的報表好了嗎？"],
@@ -25,16 +25,16 @@ const LIST: [OwnerWish, string | null, string, About?, OwnerBroken?][] = [
   ["report", "2026-09", "9月那份報表可以再看一次嗎"],
   ["report", null, "Is the monthly report ready?"],
   ["report", "2026-11", "Where can I find the November report"],
-  ["rents", "2027-01", "1月每間要繳多少可以給我看嗎"],
+  ["rents", "2026-01?", "1月每間要繳多少可以給我看嗎"],
   ["rents", "2027-01", "下個月各房的應繳明細好了嗎"],
   ["rents", null, "各房這個月要繳多少的那張表呢"],
   ["rents", "2026-12", "12月每間房租加電費的明細有了嗎？"],
   ["rents", null, "應繳明細出來了嗎"],
-  ["rents", "2027-01", "請問一月份各房金額算好了嗎"],
+  ["rents", "2026-01?", "請問一月份各房金額算好了嗎"],
   ["rents", null, "電費分好了嗎？每間要付多少"],
-  ["rents", "2027-01", "一月的帳單都開了嗎"],
+  ["rents", "2026-01?", "一月的帳單都開了嗎"],
   ["rents", null, "這個月的租金清單麻煩一下"],
-  ["rents", "2027-01", "Is the list of what each room pays in January ready?"],
+  ["rents", "2026-01?", "Is the list of what each room pays in January ready?"],
   ["costs", null, "代墊的費用明細在哪裡看"],
   ["costs", "2026-11", "11月幫我們付的那些費用有收據嗎"],
   ["costs", null, "請問這次代墊多少，明細好了嗎"],
@@ -61,7 +61,7 @@ const LIST: [OwnerWish, string | null, string, About?, OwnerBroken?][] = [
   ["repair", null, "洗衣機那件是等我決定嗎", "all", "quote"],
   ["repair", null, "Is the leak on the third floor fixed yet?", "elsewhere", "plumbing"],
   ["repair", null, "陽台門那件業主核准了嗎", "all", "quote"],
-  ["rents", "2027-01", "一月各房應繳明細上去了嗎"],
+  ["rents", "2026-01?", "一月各房應繳明細上去了嗎"],
   ["report", "2026-11", "11月月報發了嗎"],
   ["none", null, "請問一下"],
   ["report", "2026-11", "11月的報表"],
@@ -208,10 +208,35 @@ const LIST: [OwnerWish, string | null, string, About?, OwnerBroken?][] = [
   ["none", null, "302漏水請再幫我看一下"],
   ["none", null, "201的燈壞了"],
   ["none", null, "A2要不要順便換新冷氣？"],
+  // Any month, and several in a row.
+  ["paid", "2026-03", "302三月繳了嗎", ["範例小屋 302", "安和樓 302"]],
+  ["paid", "2026-03", "範例小屋302的3月房租有進來嗎", ["範例小屋 302"]],
+  ["paid", "2025-03", "去年3月305有繳嗎", ["範例小屋 305"]],
+  ["paid", "2025-11", "114年11月201繳了嗎", ["範例小屋 201"]],
+  ["paid", "2025-08", "2025年8月大家都繳了嗎", "all"],
+  ["paid", "2025-08", "2025/8 305繳了沒", ["範例小屋 305"]],
+  ["paid", "2026-01?", "305一月繳了嗎", ["範例小屋 305"]],
+  ["paid", "2027-01", "305下個月的租金先繳了嗎", ["範例小屋 305"]],
+  ["paid", "2026-01..2026-12", "305今年都有繳嗎", ["範例小屋 305"]],
+  ["paid", "2025-01..2025-12", "201去年每個月都有繳嗎", ["範例小屋 201"]],
+  ["paid", "2025-01..2025-12", "2025年305都有繳嗎", ["範例小屋 305"]],
+  ["paid", "2026-01..2026-03", "1月到3月305都繳了嗎", ["範例小屋 305"]],
+  ["paid", "2026-10..2026-12", "最近三個月大家都有繳嗎", "all"],
+  ["paid", "2026-01..2026-06", "上半年的房租都收齊了嗎", "all"],
+  ["paid", "2025-11..2026-02", "2025年11月到2026年2月A2都繳了嗎", ["範例小屋 A2"]],
+  ["paid", "2026-03", "Did 305 pay in March 2026?", ["範例小屋 305"]],
+  ["report", "2025-12", "去年12月的月報還看得到嗎"],
+  ["report", "2026-05", "五月的月報有了嗎"],
+  ["report", "2025-01..2025-12", "去年整年的月報在哪裡看"],
+  ["repair", "2026-08", "8月305的冷氣修好了嗎", ["範例小屋 305"], "hvac"],
+  ["repair", "2026-01..2026-12", "範例小屋今年有哪些報修", ["範例小屋 201", "範例小屋 302", "範例小屋 305", "範例小屋 A2"]],
+  ["none", null, "305平常都準時繳嗎"],
+  ["none", null, "3月跟8月305有繳嗎"],
+  ["none", null, "3月的事情我再跟大家說"],
 ];
-export const OWNER_CHECK_LIST: readonly OwnerCase[] = LIST.map(([wish, month, text, about, broken = null], index) => ({ id: index + 1, wish, month, text, about: about ?? (wish === "report" ? "all" : undefined), broken }));
+export const OWNER_CHECK_LIST: readonly OwnerCase[] = LIST.map(([wish, said, text, about, broken = null], index) => ({ id: index + 1, wish, month: said && said.slice(0, 7), ...said?.includes("..") && { until: said.slice(9) }, ...said?.endsWith("?") && { open: true as const }, text, about: about ?? (wish === "report" ? "all" : undefined), broken }));
 /** The answer of a reader that makes no mistake. */
-export const ownerExpected = (one: OwnerCase): OwnerRead => ({ wish: one.wish, month: one.month, places: [], elsewhere: false, broken: one.broken, about: { one: false, whole: false,
+export const ownerExpected = (one: OwnerCase): OwnerRead => ({ wish: one.wish, month: one.month, ...one.until && { until: one.until }, ...one.open && { open: one.open }, places: [], elsewhere: false, broken: one.broken, about: { one: false, whole: false,
   units: one.about === "elsewhere" ? [] : typeof one.about === "object" ? one.about.map(name => name.split("/")[0]) : null, rooms: one.about === "elsewhere" ? [] : typeof one.about === "object" ? one.about.map(name => name.split("/")[1] ?? null) : null } });
 const names = ({ units, rooms }: OwnerAbout) => units && units.map((unit, index) => `${unit}/${rooms?.[index] ?? ""}`).sort().join();
 type OwnerRead = OwnerReading & { about: OwnerAbout };
@@ -220,7 +245,7 @@ export type OwnerJudged = { right: boolean; /** The group would hear something i
 /** Null = nothing came back, which is silence. A month nobody named is wrong too. Another kind of repair isn't right, but the answer names the kind, so nobody is told something wrong by it. */
 export function judgeOwner(one: OwnerCase, got: OwnerRead | null): OwnerJudged {
   const wish = got?.wish ?? "none", month = got?.month ?? null, same = wish === one.wish, answered = wish !== "none";
-  const otherMonth = same && answered && month !== one.month;
+  const otherMonth = same && answered && (month !== one.month || got!.until !== one.until || got!.open !== one.open);
   const otherPlace = same && answered && one.about !== undefined && names(got!.about) !== names(ownerExpected(one).about);
   return { right: same && !otherMonth && !otherPlace && (!answered || (got?.broken ?? null) === one.broken), spoke: answered && !same, month: otherMonth, place: otherPlace };
 }

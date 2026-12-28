@@ -62,7 +62,7 @@ export function placeNames(places: readonly OwnerPlace[]): PlaceName[] {
     if (flat && last) add({ key: `${flat.key}-${last.key}`, source: `${flat.source}${ROOM}?${SEP}的?${SEP}${last.source}${ROOM}?` }, place);
   }
   return [...names].sort(([a, one], [b, two]) => Number(two.home) - Number(one.home) || b.length - a.length || a.localeCompare(b)).map(([, one]) => ({
-    pattern: new RegExp(`${/^(?:\(\?:)?[0-9A-Za-z]/.test(one.source) ? BEFORE : ""}${one.home ? "" : FOREIGN}${one.source}${one.home ? "" : AFTER}`, "giu"), home: one.home, places: [...one.places] }));
+    pattern: new RegExp(`${/^(?:\(\?:)?[0-9A-Za-z]/.test(one.source) ? BEFORE : new RegExp(`^${NUM}`).test(one.source) ? `(?<!${NUM})` : ""}${one.home ? "" : FOREIGN}${one.source}${one.home ? "" : AFTER}`, "giu"), home: one.home, places: [...one.places] }));
 }
 
 /** The rooms that the names in one question stand for. `around` = every name in the message: a home beside a room says which one is meant. `elsewhere` = it also names a place that isn't one of ours. */

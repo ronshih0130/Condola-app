@@ -5,11 +5,11 @@ import type { OwnerAbout, OwnerPlace } from "./places";
 import type { OwnerBroken, OwnerQuestion } from "./read";
 
 /** The notice for a group of owners. New meaning = new version, and every group is told again before anything is read. */
-export const OWNER_GROUP_NOTICE_VERSION = "owner-group-notice-4";
+export const OWNER_GROUP_NOTICE_VERSION = "owner-group-notice-5";
 /** The privacy policies that say: whoever calls the helper by @ in a group of owners, connected or not, is read by the AI, and what the group is told. None does yet, so nobody's message is read. */
 export const OWNER_GROUP_POLICIES: readonly string[] = [];
 /** Does this notice say that sums can be read in the group? Without it the database is asked for none, whatever its own switch says. */
-export const OWNER_GROUP_NOTICE_SUMS: boolean = false;
+export const OWNER_GROUP_NOTICE_SUMS: boolean = true;
 /** The one in force, if it says so. An older one that did doesn't count. */
 const inForce = OWNER_GROUP_POLICIES.filter(version => version === PRIVACY_VERSION);
 
@@ -58,19 +58,21 @@ export interface OwnerGroupStore {
   entry(channelId: string, orgId: string): Promise<{ mode: LiffMode; liffId: string } | null>;
 }
 export type OwnerGroupTap = { do: "silent" } | { do: "tell"; round: number } | { do: "card"; joined: number };
-/** One question. `month` = YYYY-MM as the message names it. */
-export type OwnerAsked = { question: OwnerQuestion; month: string | null; about: OwnerAbout; /** What is broken, for a repair. */ broken: OwnerBroken | null };
+/** One question. `month` and `until` = YYYY-MM, the months the message names; `open` = the year after `month` fits as well. */
+export type OwnerAsked = { question: OwnerQuestion; month: string | null; until?: string; open?: true; about: OwnerAbout; /** What is broken, for a repair. */ broken: OwnerBroken | null };
 /** How one room stands. `day` = when it was paid, reported or is due, `today` = that is today, `billed` = the month has a bill, `rest` in the smallest unit. */
-export type OwnerRoom = { name: string; state: "paid" | "reported" | "partial" | "open" | "no_bill" | "vacant" | "unclear"; day?: string; today?: true; billed?: true; rest?: string; currency?: string };
+export type OwnerRoom = { name: string; /** Only in an answer about several months. */ month?: string; state: "paid" | "reported" | "partial" | "open" | "no_bill" | "vacant" | "unclear" | "none"; day?: string; today?: true; billed?: true; rest?: string; currency?: string };
 /** One repair. `what` = its kind as it was entered, `day` = when it was solved or closed, and for an open one when it was reported. */
 export type OwnerRepair = { name: string; what: string; state: string; day: string };
 /** What app.owner_group_facts says. Months are YYYY-MM, days YYYY-MM-DD. */
-export type OwnerFacts = { kind: "button"; month?: string } | { kind: "months"; from: string; to: string } | { kind: "running"; month: string } | { kind: "nowhere" } | { kind: "which" } | { kind: "which_report"; month: string }
+export type OwnerFacts = { kind: "button"; month?: string } | { kind: "none"; month: string; until?: string } | { kind: "which_year"; month: string; or: string } | { kind: "which_month" } | { kind: "running"; month: string } | { kind: "nowhere" } | { kind: "which" } | { kind: "which_report"; month: string }
   | { kind: "report"; month: string; state: "ready"; day: string; sum?: string; currency?: string } | { kind: "report"; month: string; state: "not_yet" } | { kind: "rooms"; month: string; rooms: OwnerRoom[] }
-  // n = all of them, of which five are here; loose = how many more were entered without a room and could be meant; room = one was named.
-  | { kind: "repairs"; n: number; repairs: OwnerRepair[]; loose?: number } | { kind: "no_repair"; room?: true; loose?: number };
+  // Several months: paid = how many are, over `spaces` rooms (name = the first one's); n = how many aren't, of which five are here; blank = how many months have nothing.
+  | { kind: "span"; month: string; until: string; paid: number; blank?: number; spaces: number; name?: string; n: number; rooms: OwnerRoom[] }
+  // n = all of them, of which five are here; loose = how many more were entered without a room and could be meant; room = one was named; month and until = the months that were.
+  | { kind: "repairs"; n: number; repairs: OwnerRepair[]; loose?: number } | { kind: "no_repair"; room?: true; loose?: number; month?: string; until?: string };
 
-const askedAs = ({ question, month, about, broken }: OwnerAsked) => [question, month && `${month}-01`, about.units, about.rooms, about.one, broken, OWNER_GROUP_NOTICE_SUMS];
+const askedAs = ({ question, month, until, open, about, broken }: OwnerAsked) => [question, month && `${month}-01`, until ? `${until}-01` : null, open === true, about.units, about.rooms, about.one, broken, OWNER_GROUP_NOTICE_SUMS];
 const value = <T>(sql: string, params: unknown[]): Promise<T> => svc(null, async c => (await c.query<{ value: T }>(sql, params)).rows[0].value);
 /** The database gateways (20261231235985, 20261231235990, 20270101000020, 20270101000030, 20270101000040). Each one checks both switches, the company, the channel and the group itself. */
 export const ownerGroupStore: OwnerGroupStore = {
@@ -88,9 +90,9 @@ export const ownerGroupStore: OwnerGroupStore = {
   removed: async (channel, group, at) => { await value("SELECT app.owner_group_removed($1,$2,$3) AS value", [channel, group, at]); },
   mayRead: groupId => value("SELECT app.owner_group_read($1) AS value", [groupId]),
   places: groupId => value("SELECT app.owner_group_places($1) AS value", [groupId]),
-  reply: (channel, group, person, at, asked) => value("SELECT app.owner_group_reply($1,$2,$3,$4,$5,$6,$7,$8,$9::uuid[],$10::uuid[],$11,$12,$13) AS value",
+  reply: (channel, group, person, at, asked) => value("SELECT app.owner_group_reply($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::uuid[],$12::uuid[],$13,$14,$15) AS value",
     [channel, group, person, at, OWNER_GROUP_NOTICE_VERSION, inForce, ...askedAs(asked)]),
-  replyHolds: (answerId, channel, group, person, at, asked) => value("SELECT app.owner_group_reply_holds($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::uuid[],$11::uuid[],$12,$13,$14) AS value",
+  replyHolds: (answerId, channel, group, person, at, asked) => value("SELECT app.owner_group_reply_holds($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::uuid[],$13::uuid[],$14,$15,$16) AS value",
     [answerId, channel, group, person, at, OWNER_GROUP_NOTICE_VERSION, inForce, ...askedAs(asked)]),
   called: (channel, group, person, at) => value("SELECT app.owner_group_called($1,$2,$3,$4,$5,$6) AS value", [channel, group, person, at, OWNER_GROUP_NOTICE_VERSION, inForce]),
   holds: (answerId, channel, group, person, at) => value("SELECT app.owner_group_answer_holds($1,$2,$3,$4,$5,$6,$7) AS value",

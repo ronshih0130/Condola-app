@@ -10,9 +10,9 @@ export type OwnerQuestion = "report" | "paid" | "repair";
 /** What is broken, in the kinds a repair is entered with. quote = the price or the decision, which stand on the signed-in page only; other = something these kinds don't have. */
 export const OWNER_BROKEN = ["plumbing", "electrical", "hvac", "heater", "appliance", "locks_keys", "internet", "pest", "cleaning", "structural", "other", "quote"] as const;
 export type OwnerBroken = (typeof OWNER_BROKEN)[number];
-/** `month` = YYYY-MM as the message names it. The database decides whether it can be meant. `places` = the numbers of our marks the question is about,
+/** `month` = YYYY-MM as the message names it. The database decides whether it can be meant. `until` = the last one, when several in a row are asked about, `open` = it was named without a year and the year after fits as well. `places` = the numbers of our marks the question is about,
  * `elsewhere` = it is about a home or room that has no mark. */
-export type OwnerReading = { wish: OwnerWish; month: string | null; places: number[]; elsewhere: boolean; /** Only for a repair; null = nothing was named. */ broken: OwnerBroken | null };
+export type OwnerReading = { wish: OwnerWish; month: string | null; until?: string; open?: true; places: number[]; elsewhere: boolean; /** Only for a repair; null = nothing was named. */ broken: OwnerBroken | null };
 const QUESTIONS: readonly OwnerWish[] = ["report", "paid", "repair"];
 
 const RULES = `You read one chat message from a LINE group in Taiwan. In the group are people who own rented homes and the staff of the company that manages those homes. Decide whether the message ASKS one of five things. You never answer: a program reads your result and shows a page.
@@ -30,11 +30,15 @@ none is right for:
 - promises, thanks, greetings, small talk;
 - decisions and approvals (好，做吧; 可以; OK);
 - questions for a person: prices, advice, whether to repair or replace, why an amount is what it is, whether a report is wrong, how a fee is worked out, when the owner gets money and how much, deposits, contracts, taxes, new tenants, asking somebody to print, send or call;
+- how somebody usually pays, or months that don't follow each other (他平常都準時嗎, 之前有欠過嗎, 3月和8月繳了嗎);
 - somebody's own matters: their own home's repair, a car, school fees, insurance, medicine, another company's report;
 - a message too short to tell what it is about when read alone (好了嗎, 有嗎, 那1月呢, 所以呢).
 A wrong answer in a group is worse than none: when you are not sure, choose none.
 
-month: only when the message itself says which month, as YYYY-MM; otherwise null. 上個月 is the month before the current one, 這個月 the current one, 下個月 the next one. A month without a year is the nearest one: at most eleven months back, or the next month. Never fill in a month because it seems likely.
+month: only when the message itself says which month; otherwise null. Never fill in a month because it seems likely.
+- As YYYY-MM when the message says the year, or words that fix it: 上個月 is the month before the current one, 這個月 the current one, 下個月 the next one, 去年3月 is March of last year. A year such as 114年 is counted from 1911: 114年11月 is 2025-11.
+- As two digits, such as 03, when a month is named without any year (3月, 三月, in March). Our program finds the year. Never work it out yourself.
+until: the last month, in the same form, when the message asks about several months in a row, and month is then the first one: 1月到3月 is 01 and 03; 今年 is January to December of the current year, 去年 those of last year, 2025年 without a month those of 2025, 上半年 January to June of the current year, 最近三個月 the current month and the two before it. Otherwise null.
 
 places: our program has replaced the homes and rooms it knows by marks such as [P1]. List the marks the question is about, as "P1"; an empty list when it is about none of them, or about all homes (還有誰沒繳, 都收齊了嗎).
 elsewhere: true only when the question is about one certain home or room that has no such mark, for example [#1 3 digits]繳了嗎, 樓下那間繳了嗎. Otherwise false.
@@ -50,25 +54,37 @@ The message may also contain marks such as [#1 5 digits] or 〇 where numbers an
 export const ownerRequest = (words: string, today: string): AiRequest => ({
   model: HELPER_AI_MODEL, max_tokens: 512, system: RULES,
   messages: [{ role: "user", content: `Today is ${today}.\n\n<message>\n${words}\n</message>` }],
-  output_config: { effort: "low", format: { type: "json_schema", schema: { type: "object", additionalProperties: false, required: ["wish", "month", "places", "elsewhere", "broken"],
-    properties: { wish: { type: "string", enum: [...OWNER_WISHES] }, month: { anyOf: [{ type: "string" }, { type: "null" }] }, places: { type: "array", items: { type: "string" } }, elsewhere: { type: "boolean" }, broken: { anyOf: [{ type: "string", enum: [...OWNER_BROKEN] }, { type: "null" }] } } } } },
+  output_config: { effort: "low", format: { type: "json_schema", schema: { type: "object", additionalProperties: false, required: ["wish", "month", "until", "places", "elsewhere", "broken"],
+    properties: { wish: { type: "string", enum: [...OWNER_WISHES] }, month: { anyOf: [{ type: "string" }, { type: "null" }] }, until: { anyOf: [{ type: "string" }, { type: "null" }] }, places: { type: "array", items: { type: "string" } }, elsewhere: { type: "boolean" }, broken: { anyOf: [{ type: "string", enum: [...OWNER_BROKEN] }, { type: "null" }] } } } } },
 });
+const SAID = /^(?:20\d{2}-)?(?:0[1-9]|1[0-2])$/;
+/** The months that are meant. One without a year is the nearest that isn't to come; the name of the next month fits this year's and the next one equally, so it stays open. Null = they make no sense. */
+export function monthsMeant(month: string | null, until: string | null, today: string): { month: string | null; until?: string; open?: true } | null {
+  if (!month) return until ? null : { month: null };
+  const year = Number(today.slice(0, 4)), now = Number(today.slice(5, 7)), last = until ?? month, dated = month.length > 2;
+  // 「2025年11月到1月」: the first one says the year, and the last one comes after it.
+  const end = last.length > 2 ? last : dated ? `${Number(month.slice(0, 4)) + Number(last < month.slice(5))}-${last}` : `${year - Number(Number(last) > now)}-${last}`;
+  const open = !dated && last.length === 2 && Number(last) === now % 12 + 1;
+  const start = !until ? end : dated ? month : `${Number(end.slice(0, 4)) - Number(month > end.slice(5))}-${month}`;
+  if (open) return { month: end, open };
+  return start > end ? null : { month: start, ...start < end && { until: end } };
+}
 /** Only the form is checked here. A month in another form isn't "no month": the answer would be about another one than was asked. The same with a mark we didn't set. */
 export function ownerChecked(answer: unknown, marks = 0): OwnerReading | null {
   if (!answer || typeof answer !== "object" || Array.isArray(answer)) return null;
-  const { wish, month, places, elsewhere, broken, ...more } = answer as Record<string, unknown>;
+  const { wish, month, until = null, places, elsewhere, broken, ...more } = answer as Record<string, unknown>;
   if (Object.keys(more).length || !OWNER_WISHES.includes(wish as OwnerWish)) return null;
-  if (month !== null && (typeof month !== "string" || !/^20\d{2}-(?:0[1-9]|1[0-2])$/.test(month))) return null;
+  for (const said of [month, until]) if (said !== null && (typeof said !== "string" || !SAID.test(said))) return null;
   if (typeof elsewhere !== "boolean" || !Array.isArray(places) || (broken !== null && !OWNER_BROKEN.includes(broken as OwnerBroken))) return null;
   const numbers = [...new Set(places.map(one => typeof one === "string" && /^\[?P[1-9][0-9]?\]?$/.test(one) ? Number(one.replace(/\D/g, "")) : 0))];
   if (numbers.some(one => one < 1 || one > marks)) return null;
-  return { wish: wish as OwnerWish, month: month as string | null, places: numbers, elsewhere, broken: wish === "repair" ? broken as OwnerBroken | null : null };
+  return { wish: wish as OwnerWish, month: month as string | null, ...until !== null && { until: until as string }, places: numbers, elsewhere, broken: wish === "repair" ? broken as OwnerBroken | null : null };
 }
 
 const READ_MS = 8_000, MIN_READ_MS = 250;
 export type OwnerReadInput = { text: string; today: string; readBy?: number; /** The homes and rooms this group is about. */ places: readonly OwnerPlace[]; /** Takes one of the day's places. */ mayRead: () => Promise<boolean> };
 /** Null = silence, whatever the reason. */
-export type OwnerReader = (input: OwnerReadInput) => Promise<{ question: OwnerQuestion; month: string | null; about: OwnerAbout; broken: OwnerBroken | null } | null>;
+export type OwnerReader = (input: OwnerReadInput) => Promise<{ question: OwnerQuestion; month: string | null; until?: string; open?: true; about: OwnerAbout; broken: OwnerBroken | null } | null>;
 
 /** Reads one message with one call. It never throws. */
 export async function readOwnerWish(input: Omit<OwnerReadInput, "readBy"> & { signal: AbortSignal }, deps: AiDeps): Promise<(OwnerReading & { about: OwnerAbout }) | null> {
@@ -76,10 +92,12 @@ export async function readOwnerWish(input: Omit<OwnerReadInput, "readBy"> & { si
     const key = aiKey(deps.env);
     if (!key) return null;
     const names = placeNames(input.places), cleaned = clean(input.text, names.map(one => one.pattern));
-    if (cleaned.status !== "ok" || !await input.mayRead()) return null;
+    // 「25年8月」 was hidden like a birthday. The reader would find no month, and the answer would be about another one.
+    if (cleaned.status !== "ok" || cleaned.undated || !await input.mayRead()) return null;
     const named = (cleaned.named ?? []).map(index => names[index]), read = ownerChecked(await askModel(key, ownerRequest(cleaned.words, input.today), input.signal, deps), named.length);
     // A place that isn't ours was named: known here, before the words are hidden, whatever the reader says.
-    const got = read && { ...read, elsewhere: read.elsewhere || cleaned.elsewhere === true };
+    const { until = null, ...rest } = read ?? {}, when = read && monthsMeant(read.month, until, input.today);
+    const got = read && when && { ...rest as OwnerReading, ...when, elsewhere: read.elsewhere || cleaned.elsewhere === true };
     // A room was named and the reader doesn't say which one is meant, or it means one of ours and one that isn't: no answer about all of them, and none about half the question.
     const meant = got?.places.map(one => named[one - 1]) ?? [], rooms = meant.filter(one => !one.home).length;
     if (got && (got.elsewhere ? rooms > 0 : named.length > 0 && (!meant.length || (!rooms && named.some(one => !one.home))))) return null;
@@ -95,7 +113,7 @@ export function createOwnerReader(deps: Omit<AiDeps, "purpose"> = {}): OwnerRead
     try {
       const late = new Promise<null>(resolve => { timer = setTimeout(() => { resolve(null); stop.abort(); }, left); });
       const got = await Promise.race([readOwnerWish({ ...input, signal: stop.signal }, { ...deps, purpose: "owner_group" }), late]);
-      return got && QUESTIONS.includes(got.wish) ? { question: got.wish as OwnerQuestion, month: got.month, about: got.about, broken: got.broken } : null;
+      return got && QUESTIONS.includes(got.wish) ? { question: got.wish as OwnerQuestion, month: got.month, ...got.until && { until: got.until }, ...got.open && { open: got.open }, about: got.about, broken: got.broken } : null;
     } finally { clearTimeout(timer); }
   };
 }

@@ -8,7 +8,7 @@ export type Kept = {
   value: number | null;
 };
 export type Cleaned =
-  | { status: "ok"; words: string; numbers: readonly Kept[]; held: boolean; /** Only with `names`: which of them stands behind [P1], [P2] and so on. */ named?: readonly number[]; /** Only with `names`: a floor, a house number or a room is named that none of them stands for. */ elsewhere?: boolean }
+  | { status: "ok"; words: string; numbers: readonly Kept[]; held: boolean; /** Only with `names`: which of them stands behind [P1], [P2] and so on. */ named?: readonly number[]; /** Only with `names`: a floor, a house number or a room is named that none of them stands for. */ elsewhere?: boolean; /** Only with `names`: a date was hidden, so the words no longer say when. */ undated?: boolean }
   /** Nothing to read: only signs or hidden parts. */
   | { status: "empty" }
   /** A sentence about being let in was all there was. It isn't sent. */
@@ -33,6 +33,8 @@ const NUMBER = new RegExp([
   `(?<date>(?<![0-9/.-])(?:${YEAR}(?:[/-]|\\s?年\\s?)${MONTH}(?:[/-]|\\s?月\\s?)${DAY}|${MONTH}/${DAY}/20[23][0-9]|(?<!年\\s?)${MONTH}(?:[/-]|\\s?月\\s?)${DAY})(?![0-9/-]|\\.[0-9])`,
   `|(?<![0-9/.,-])(?:${YEAR}\\.)?${MONTH}\\.${DAY}(?![0-9/.-]|,[0-9]|\\s*[萬千百元塊]))`,
   `|(?<yearMonth>(?<![0-9/.-])${YEAR}(?:\\s?年\\s?${MONTH}(?=\\s?月)|[/-]${MONTH}(?![0-9/-])))`,
+  // A year alone: 「2025年都有繳嗎」, "March 2026". It leaves only where the caller has names of places; elsewhere it is a number like any other.
+  `|(?<year>(?<![0-9/.-])${YEAR}(?=\\s?[整全]?年(?!\\s?[0-9]))|(?<=(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\\.? )20[23][0-9](?![0-9/.-]))`,
   // Any other year with a month: 80年1月2日, 1991/1/2.
   `|(?<born>(?<![0-9/.-])[0-9]{2,4}(?:\\s?年\\s?${MONTH}\\s?月(?:\\s?${DAY})?|[/.-]${MONTH}[/.-]${DAY}(?![0-9])))`,
   // 「10、11、12月」, and hours: 19:30, 15:32:08, 10-12點.
@@ -52,7 +54,7 @@ const NUMBER = new RegExp([
   `|(?<spread>${HAN_DIGIT}(?:[\\s、,.·-]+${HAN_DIGIT}){3,})`,
 ].join(""), "gu");
 const STAYS = ["date", "yearMonth", "months", "clock", "week"] as const;
-type Kind = typeof STAYS[number] | "born" | "amount" | "account" | "code" | "groups" | "han" | "spread";
+type Kind = typeof STAYS[number] | "year" | "born" | "amount" | "account" | "code" | "groups" | "han" | "spread";
 /** What may never be left: five digits near each other, in any writing. */
 const LEFT = new RegExp(`(?:${ANY_DIGIT}[\\s\\p{P}\\p{S}]*){5,}`, "u");
 /** Digits of other scripts, and numbers drawn as one sign. */
@@ -114,7 +116,7 @@ function withMarks(text: string, names: readonly RegExp[]): { text: string; name
   let people = text, view = text;
   // The house number while its road can still be seen: 「和平路 12 號」.
   for (const pattern of [IDS, ON_ROAD, LATIN_NAME, ...PEOPLE_AND_PLACES.map(([one]) => one)]) people = people.replace(pattern, blank);
-  let found: { from: number; to: number; index: number }[] = [];
+  let found: { from: number; to: number; index: number }[] = [], cut = false;
   names.forEach((name, index) => { view = view.replace(name, (whole: string, ...rest) => {
     const from = rest.find(one => typeof one === "number") as number;
     found.push({ from, to: from + whole.length, index });
@@ -123,7 +125,11 @@ function withMarks(text: string, names: readonly RegExp[]): { text: string; name
   for (const match of text.matchAll(NUMBER)) {
     if (!match.groups?.account && !match.groups?.code && !match.groups?.spread && !match.groups?.amount) continue;
     const from = match.index, to = from + match[0].length, inside = found.filter(one => one.from < to && one.to > from);
-    if ([...match[0]].some((sign, n) => /[0-9a-z]/i.test(sign) && !inside.some(one => one.from <= from + n && from + n < one.to))) found = found.filter(one => !inside.includes(one));
+    if ([...match[0]].some((sign, n) => /[0-9a-z]/i.test(sign) && !inside.some(one => one.from <= from + n && from + n < one.to))) {
+      found = found.filter(one => !inside.includes(one));
+      // 「302,808」 reads like an amount, and may be our 302 and a room that isn't ours.
+      cut ||= !!match.groups.amount && match[0].includes(",") && inside.some(one => one.from === from);
+    }
   }
   // With our marks in their places, so that a name is known by the room behind it, whatever the room is called.
   const over = (whole: string) => { let out = whole; for (const { from, to } of found) out = out.slice(0, from) + PLACE.repeat(to - from) + out.slice(to); return out; }, seen = over(text);
@@ -139,7 +145,7 @@ function withMarks(text: string, names: readonly RegExp[]): { text: string; name
     at = one.to;
   }
   rest(text.length);
-  return { text: out, named, elsewhere: UNKNOWN_PLACE.test(seen) || seen.search(ON_ROAD) >= 0 };
+  return { text: out, named, elsewhere: cut || UNKNOWN_PLACE.test(seen) || seen.search(ON_ROAD) >= 0 };
 }
 
 /**
@@ -164,15 +170,17 @@ export function clean(text: string, names?: readonly RegExp[]): Cleaned {
     return dash || of || day < 1 || day > 31 ? GONE : whole;
   });
   const numbers: Kept[] = [], tells: string[] = [];
+  let undated = false;
   words = words.replace(NUMBER, (whole, ...rest) => {
     const kind = rest.at(-1) as Partial<Record<Kind, string>>;
     if (STAYS.some(one => kind[one])) return whole;
-    if (kind.born) return GONE;
-    const plainly = kind.code ? /^[0-9]+$/.test(whole) : kind.han || kind.spread ? true
+    if (kind.year && names) return whole;
+    if (kind.born) { undated = true; return GONE; }
+    const plainly = kind.year ? true : kind.code ? /^[0-9]+$/.test(whole) : kind.han || kind.spread ? true
       // 「1 2 3 4 5」 is five digits typed apart. Longer groups are an account.
       : (kind.groups || kind.account) && whole.split(/[^0-9]+/).every(group => group.length === 1);
     const digits = plainly ? [...whole].map(sign => sign in DIGIT ? String(DIGIT[sign]) : /[0-9]/.test(sign) ? sign : "").join("") : null;
-    numbers.push({ digits, value: kind.amount ? amountOf(whole) : kind.code && digits ? Number(digits) : null });
+    numbers.push({ digits, value: kind.amount ? amountOf(whole) : (kind.code || kind.year) && digits ? Number(digits) : null });
     tells.push(kind.amount ? "amount" : digits ? `${digits.length} digits` : "code");
     return `${OPEN}${"x".repeat(numbers.length)}${CLOSE}`;
   });
@@ -182,7 +190,7 @@ export function clean(text: string, names?: readonly RegExp[]): Cleaned {
   if (!/[\p{L}0-9\ue001\ue003]/u.test(words.replaceAll(HIDDEN, ""))) return { status: held ? "held" : "empty" };
   words = words.replace(/\ue003(\ue000+)\ue004/g, (_, count: string) => `[P${count.length}]`);
   words = words.replace(/\ue001(x+)\ue002/g, (_, count: string) => `[#${count.length} ${tells[count.length - 1]}]`).replaceAll(GONE, HIDDEN);
-  return [...words].length > AI_TEXT_MAX ? { status: "refused" } : { status: "ok", words, numbers, held, ...names && { named, elsewhere } };
+  return [...words].length > AI_TEXT_MAX ? { status: "refused" } : { status: "ok", words, numbers, held, ...names && { named, elsewhere, undated } };
 }
 /** Our marks in cleaned words. */
 export const MARK = /\[#\d+ (?:amount|code|\d+ digits)\]/g;

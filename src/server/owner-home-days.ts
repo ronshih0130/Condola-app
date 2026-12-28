@@ -24,12 +24,12 @@ export async function paymentDays(client: Client, session: Session, homes: { pro
 }
 /** A repair that is finished. Its title stands on this page, as the open ones' do; `day` = when it was solved or closed. */
 export type FinishedRepair = { id: string; title: string; status: "resolved" | "closed"; day: string };
-/** The repairs of one home finished since the first of last month, for a home the gateway has just admitted. The newest five, as many as it shows of the open ones. */
+/** The repairs of one home that were finished while this owner had it, for a home the gateway has just admitted. The newest five, as many as it shows of the open ones. */
 export async function finishedRepairs(client: Client, session: Session, unitId: string, roomId: string | null): Promise<FinishedRepair[]> {
   if (session.kind !== "owner") return [];
   await assertCustomAuthorityOn(client, session, null);
   return (await client.query<FinishedRepair>(`SELECT r.id::text AS id, t.title, r.status, r.done::text AS day FROM (${DAILY_OPS_FLAG_SQL}) f
-    CROSS JOIN LATERAL app.owner_space_repairs($1, ARRAY(SELECT u.property_id FROM units u WHERE u.org_id=$1 AND u.id=$3::uuid)) r JOIN maintenance_tickets t ON t.org_id=$1 AND t.id=r.id
-    WHERE f."on" AND r.done IS NOT NULL AND r.unit_id=$3::uuid AND ($4::uuid IS NULL OR r.room_id=$4::uuid) ORDER BY r.done DESC, r.id LIMIT 5`, [session.orgId, "owner_home_days", unitId, roomId])).rows;
+    CROSS JOIN LATERAL app.owner_space_repairs($1, ARRAY(SELECT u.property_id FROM units u WHERE u.org_id=$1 AND u.id=$3::uuid), ARRAY(SELECT c.id FROM contacts c WHERE c.org_id=$1 AND c.user_id=$5::uuid AND c.is_owner AND c.archived_at IS NULL)) r JOIN maintenance_tickets t ON t.org_id=$1 AND t.id=r.id
+    WHERE f."on" AND r.done IS NOT NULL AND r.unit_id=$3::uuid AND ($4::uuid IS NULL OR r.room_id=$4::uuid) ORDER BY r.done DESC, r.id LIMIT 5`, [session.orgId, "owner_home_days", unitId, roomId, session.userId])).rows;
 }
 export const paymentKey = (unitId: string, roomId: string | null, month: string | null) => `${spaceKey(unitId.toLowerCase(), roomId?.toLowerCase() ?? null)}:${month ?? ""}`;
