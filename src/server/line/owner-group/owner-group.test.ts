@@ -473,6 +473,11 @@ test("PLT-60 owners: after the test window it is still noted that somebody joine
   for (const raw of [event("memberJoined", { joined: { members: [{ userId: person }] } }), event("memberLeft", { left: { members: [{ userId: person }] } }), event("join"), say("大家好")]) assert.deepEqual(await s.answer(raw), { messages: [] });
   assert.deepEqual(s.calls.map(call => [call[0], call[4]]), [["moved", false], ["moved", true]]); const other = setup({}, undefined, undefined, closed); await other.answer(event("memberJoined", { joined: { members: [{ userId: person }] } })); assert.deepEqual(other.tenants, [], "a tenants' group as before");
 });
+test("PLT-84 owners: the notice ends as Ron approved it, and only a stop that is done begins with 「已停止」", () => {
+  assert.deepEqual(ownerGroupCopy.notice.split("\n\n").slice(2), ["群組中請勿加入租客或廠商。", "屋主如不希望我回覆自己的物件，可以隨時傳送「停止回覆我的物件」。收到「已停止」才算完成，沒有收到時請聯絡管理公司。"]);
+  const texts = (one: unknown): string[] => typeof one === "string" ? [one] : Object.values(one as object).flatMap(texts), all = texts(ownerGroupCopy);
+  assert.ok(all.length > 50); assert.deepEqual(all.filter(text => /^\s*「?已停止/.test(text)), [ownerGroupCopy.stopped]);
+});
 test("PLT-60 owners in production: nothing at all without its two settings, a group of owners with them, and once closed only who joined or left", async () => {
   const live = { CONDOLA_ENV: "production", CONDOLA_SITE_URL: "https://app.condola.app", LINE_PLATFORM_ENABLED: "true", LINE_GROUP_CLEAN_UP: "true", OWNER_GROUP_LIVE: "true" }, over = { invite: async () => true, moved: step({ do: "tell", round: 1 }), heard: step({ do: "tell", round: 1 }) };
   const came = event("memberJoined", { joined: { members: [{ userId: person }] } }), left = event("memberLeft", { left: { members: [{ userId: person }] } }), all = [event("join"), say("大家好"), came, left];
