@@ -1,4 +1,5 @@
 import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
+import { DAILY_OPS_FLAG_SQL } from "./b057-daily-ops-flags";
 import { tx } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { confirmPlanOn, type ConfirmPlan } from "./mgt195-confirm-plan";
@@ -87,11 +88,14 @@ export async function brandPayConfirm(session: Session, paymentId: string, deps:
           "SELECT to_regprocedure('app.b010_f1_panel_owner(uuid,text,uuid)') IS NOT NULL AS present")).rows[0]?.present;
         const owner = available ? (await client.query<{ owner_name: string; owner_contact_id: string }>(
           "SELECT owner_name,owner_contact_id::text FROM app.b010_f1_panel_owner($1,$2,$3)", [admitted.orgId, admitted.environment, paymentId])).rows[0] : undefined;
-        // The confirmation asks app.m176_payment_collector; this function reads the same one, whatever the owner panel's
-        // switch says. Only a waiting report: an older closed one may have no recorded answer.
+        // The confirmation asks app.m176_payment_collector, but only with payment_results_v2: without it nothing would refuse
+        // a payee changed since this page was read, so nothing is said. This function reads the same collector. Only a
+        // waiting report: an older closed one may have no recorded answer.
         const companyPayee = !owner && row.status === "submitted" && await asService(client, async () => {
-          if (!(await client.query<{ present: boolean }>("SELECT to_regprocedure('app.b010_owner_collected_payments(uuid,uuid[])') IS NOT NULL AS present")).rows[0]?.present) return false;
-          return (await client.query("SELECT id FROM app.b010_owner_collected_payments($1,ARRAY[$2::uuid]) AS id", [admitted.orgId, paymentId])).rows.length === 0;
+          const known = (await client.query<{ on: boolean; present: boolean }>(`SELECT f."on", to_regprocedure('app.b010_owner_collected_payments(uuid,uuid[])') IS NOT NULL AS present
+            FROM (${DAILY_OPS_FLAG_SQL}) f`, [admitted.orgId, "payment_results_v2"])).rows[0];
+          return known?.on === true && known.present
+            && (await client.query("SELECT id FROM app.b010_owner_collected_payments($1,ARRAY[$2::uuid]) AS id", [admitted.orgId, paymentId])).rows.length === 0;
         });
         const facts = owner && row.status === "submitted" ? await reportDepositOn(client, admitted.orgId, paymentId) : undefined;
         const proxyDeposit = facts && ownerDepositPart(facts, Number(row.amountMinor));

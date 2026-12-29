@@ -306,7 +306,10 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
       assert.deepEqual(await payee(company), [undefined, owner.display_name], "the owner's account");
       await flag(false);
       assert.deepEqual(await payee(company), [undefined, undefined], "the owner's account with the owner panel off: not the company");
-      await flag(true); await clearCollector();
+      await clearCollector();
+      assert.deepEqual(await payee(company), [undefined, undefined], "the company's account, but nothing would refuse a change");
+      await flag(true);
+      assert.deepEqual(await payee(company), [true, undefined]);
       await confirmPayment(manager, company, { confirmPanel: true, source: "staff_ui" });
       assert.equal((await confirmations(company))[0].confirmed_via, "management", "what the row said is what was recorded");
       assert.deepEqual(await payee(company), [undefined, undefined], "a payment that isn't waiting any more");

@@ -741,6 +741,8 @@ test("MGT-176 AC5 immediate: actual confirmation/rejection, no period binding, p
  const earlierAllocation=await allocations(earlier);
  assert.deepEqual(earlierRow.confirmation.confirmed_via,"management");
  const preChange=await report(p,other,1000),preReject=await report(p,rejectLease,1000);
+ const waiting=await brandPayConfirm(admin,preChange);
+ assert.ok(waiting.state==="ready"&&waiting.companyPayee&&waiting.proxyOwner===undefined,"the company's account: the panel says so");
  assert.equal((await tenantView(l)).data.account.id,accountA);
  await t.test("AC5 immediate: unpaid January and February both use B; new report confirms with Round 45 owner proxy",async()=>{
    await q("BEGIN");
@@ -753,7 +755,7 @@ test("MGT-176 AC5 immediate: actual confirmation/rejection, no period binding, p
    const after=await report(p,l,200000);
    const panel=await brandPayConfirm(admin,after);
    assert.equal(panel.state,"ready");
-   if(panel.state==="ready")assert.equal(panel.proxyOwnerContactId,ownerA);
+   if(panel.state==="ready"){assert.equal(panel.proxyOwnerContactId,ownerA);assert.equal(panel.companyPayee,undefined);}
    const historical=await brandPayConfirm(admin,earlier);
    assert.equal(historical.state,"ready");
    if(historical.state==="ready")assert.equal(historical.proxyOwnerContactId,undefined,"confirmed company payment is not relabelled as owner proxy");
