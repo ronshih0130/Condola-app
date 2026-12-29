@@ -116,6 +116,7 @@ console.log(JSON.stringify({
   argv: process.argv.slice(2), node: process.execPath, script: fs.realpathSync(process.argv[1]), cwd: process.cwd(),
   env: process.env.CLOUDFLARE_ENV, names: Object.keys(process.env).sort(),
   token_sha: token ? crypto.createHash("sha256").update(token).digest("hex") : null,
+  input_closed: fs.fstatSync(0).isCharacterDevice() && fs.fstatSync(0).rdev === fs.statSync("/dev/null").rdev,
 }));
 `;
 
@@ -521,7 +522,7 @@ const v1 = "0f6a1c2e-3b4d-4e5f-8a9b-0c1d2e3f4a5b";
 const v2 = "9e8d7c6b-5a49-4382-9170-6f5e4d3c2b1a";
 const wranglerSuffix = () => ["--config", path.join(copies.root, "wrangler.jsonc"), "--env-file", "/dev/null", "--env", "production"];
 // Every wr-prod refusal is one of these fixed texts, so caller input cannot be echoed.
-const fixedRefusal = /^wr-prod: (Refusing argument \d+: (not on the allowlist|mentions staging) \(contents withheld\)\.|Refusing subcommand not on the allowlist \(contents withheld\)\.|Missing value for --(message|tag) \(argument \d+\)\.|Refusing empty or dash-leading value for --(message|tag) \(argument \d+; contents withheld\)\.|versions view needs exactly one version UUID\.|versions deploy needs <version-uuid>@<0-100>% specs\.|Wrangler subcommand required\.)\n$/;
+const fixedRefusal = /^wr-prod: (Refusing argument \d+: (not on the allowlist|mentions staging) \(contents withheld\)\.|Refusing subcommand not on the allowlist \(contents withheld\)\.|Missing value for --(message|tag) \(argument \d+\)\.|Refusing empty or dash-leading value for --(message|tag) \(argument \d+; contents withheld\)\.|versions view needs exactly one version UUID\.|rollback takes exactly one version UUID and then --yes\.|versions deploy needs <version-uuid>@<0-100>% specs\.|Wrangler subcommand required\.)\n$/;
 
 test("wr-prod refuses anything but the loader's clean, privileged environment", { skip }, () => {
   resetMarkers();
@@ -613,6 +614,44 @@ test("wr-prod forwards allowlisted shapes with the repo config, no .env files an
   // --flag=value is forwarded as two arguments after the same checks.
   const out = JSON.parse(runWrapper(["versions", "upload", "--message=one=two", "--tag=abc"]).stdout);
   assert.deepEqual(out.argv, ["versions", "upload", "--message", "one=two", "--tag", "abc", ...wranglerSuffix()]);
+});
+
+test("wr-prod rollback takes one full version ID and --yes, nothing else, and Wrangler can ask nothing", { skip }, () => {
+  resetMarkers();
+  const shape = /^wr-prod: rollback takes exactly one version UUID and then --yes\.\n$/;
+  for (const args of [
+    // No version (Wrangler would choose the previous one), or no yes.
+    ["rollback"], ["rollback", "--yes"], ["rollback", v1], ["rollback", "", "--yes"],
+    // Not one full ID.
+    ["rollback", v1, v2, "--yes"], ["rollback", v1, v2], ["rollback", v1.slice(0, 8), "--yes"], ["rollback", v1.toUpperCase(), "--yes"], ["rollback", `${v1}@100%`, "--yes"],
+    ["rollback", ` ${v1}`, "--yes"], ["rollback", `${v1}\n${v2}`, "--yes"], ["rollback", `${v1}\n`, "--yes"], ["rollback", "latest", "--yes"], ["rollback", `--version-id=${v1}`, "--yes"],
+    // Letters outside a-f that some languages sort between them.
+    ...["á", "é", "Ａ", "ａ", "B", "F"].map(letter => ["rollback", letter + v1.slice(1), "--yes"]),
+    // Two words in the first argument.
+    ["rollback extra", v1, "--yes"], ["rollback ", v1, "--yes"], ["rollback --name=x", v1, "--yes"], [`rollback ${v2}`, v1, "--yes"],
+    // Another order or another spelling of yes.
+    ["rollback", "--yes", v1], ["rollback", v1, "-y"], ["rollback", v1, "--yes=true"], ["rollback", v1, "--yes=false"], ["rollback", v1, "--no-yes"], ["rollback", v1, "yes"],
+    // Any other option, a message among them.
+    ["rollback", v1, "--yes", "--yes"], ["rollback", v1, "--yes", "--message", "text"], ["rollback", v1, "--yes", "--message=text"], ["rollback", v1, "--yes", "-m", "text"],
+    ["rollback", v1, "--yes", "--name", "condola"], ["rollback", v1, "--yes", "--env", "production"], ["rollback", v1, "--yes", "--config", "x"], ["rollback", v1, "--yes", "--cwd", "/tmp"],
+    ["rollback", v1, "--yes", "--profile", "x"], ["rollback", v1, "--yes", "--durable-objects-code-update-mode", "immediate"], ["rollback", v1, "--yes", "--dry-run"], ["rollback", v1, "--yes", "--"], ["rollback", v1, "--yes", ""],
+  ]) refused(runWrapper(args), shape);
+  refused(runWrapper(["rollback", "condola-staging", "--yes"]), /mentions staging/);
+  refused(runWrapper(["versions", "rollback", v1, "--yes"]), /subcommand not on the allowlist/);
+  // Bound like the other commands: only in the loader's environment, for production, with a token.
+  for (const env of [{ CLOUDFLARE_ENV: "" }, { CLOUDFLARE_ENV: "staging" }, { CLOUDFLARE_API_TOKEN: "" }]) refused(runWrapper(["rollback", v1, "--yes"], env), /secrets-run-prod\.sh/);
+  refused(runWrapper(["rollback", v1, "--yes"], { WRANGLER_CI_OVERRIDE_NAME: "x" }), /Unexpected inherited variable/);
+  assert.equal(existsSync(stubLog), false, "wrangler stub must not run");
+
+  const result = runWrapper(["rollback", v1, "--yes"]);
+  assert.equal(result.status, 0, result.stderr);
+  const out = JSON.parse(result.stdout);
+  assert.deepEqual(out.argv, ["rollback", v1, "--yes", ...wranglerSuffix()]);
+  assert.equal(out.env, "production");
+  assert.equal(out.script, copies.entry);
+  assert.equal(out.input_closed, true);
+  // The other commands keep their input.
+  assert.equal(JSON.parse(runWrapper(["versions", "deploy", `${v1}@100%`, "--yes"]).stdout).input_closed, false);
 });
 
 test("wr-prod hands wrangler an allowlisted environment without database URLs", { skip }, () => {

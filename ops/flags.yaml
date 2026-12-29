@@ -169,7 +169,7 @@ flags:
     ring: internal
     global_kill: "IMPORT_ERROR_DETAILS_ENABLED unset or not exactly true"
     org_override: "organizations.feature_flags.import_error_details must be boolean true"
-    activation: "Worker var on for staging only, absent elsewhere; per-org import_error_details stays default OFF"
+    activation: "Worker var on for staging and production; per-org import_error_details stays default OFF"
 
   payee_details:
     owner: Ron
