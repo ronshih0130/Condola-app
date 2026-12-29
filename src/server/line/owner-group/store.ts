@@ -6,7 +6,7 @@ import type { OwnerAbout, OwnerPlace } from "./places";
 import type { OwnerBroken, OwnerQuestion } from "./read";
 
 /** The notice for a group of owners. New meaning = new version, and every group is told again before anything is read. */
-export const OWNER_GROUP_NOTICE_VERSION = "owner-group-notice-6";
+export const OWNER_GROUP_NOTICE_VERSION = "owner-group-notice-7";
 /** The privacy policies that say: whoever calls the helper by @ in a group of owners, connected or not, is read by the AI, and what the group is told. None does yet, so nobody's message is read. */
 export const OWNER_GROUP_POLICIES: readonly string[] = [];
 /** Does this notice say that sums can be read in the group? Without it the database is asked for none, whatever its own switch says.

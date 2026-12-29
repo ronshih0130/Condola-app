@@ -11,8 +11,8 @@ export const ownerGroupCopy = {
   startTap: "我是租多啦小幫手。如果這是屋主群組，請由管理公司的管理員或經理啟用。啟用前，我只會辨認啟用按鈕送出的訊息，不會使用或保存其他訊息。",
   // S3: before R1 in the same answer, only when a tap started it. S4: the same for whoever tapped and isn't recognised.
   started: "屋主群組已啟用。", signIn: "請由管理公司的管理員或經理登入後啟用。", signInButton: "前往啟用",
-  // R1: a draft until Design and Ron have read it.
-  notice: "我是租多啦小幫手。群組成員都可以 @我，詢問已加入的屋主的月報、各房繳款和報修進度，也可以詢問過去的月份。回覆可能包含金額，全群組都看得到，之後加入的人也可以詢問。\n\n我只會把 @我 的訊息交給外部 AI 服務判斷，資料可能傳到美國。租多啦不會保存訊息內容。\n\n群組中請勿加入租客或廠商。屋主如不希望我回覆自己的物件，可以隨時傳送「停止回覆我的物件」。",
+  // R1, with the last paragraph as Ron approved it on 2026-12-28.
+  notice: "我是租多啦小幫手。群組成員都可以 @我，詢問已加入的屋主的月報、各房繳款和報修進度，也可以詢問過去的月份。回覆可能包含金額，全群組都看得到，之後加入的人也可以詢問。\n\n我只會把 @我 的訊息交給外部 AI 服務判斷，資料可能傳到美國。租多啦不會保存訊息內容。\n\n群組中請勿加入租客或廠商。屋主如不希望我回覆自己的物件，可以隨時傳送「停止回覆我的物件」。收到「已停止」才算完成，沒有收到時請聯絡管理公司。",
   // The whole message has to be this sentence. Drafts, like the two answers to it.
   stopSentence: "停止回覆我的物件",
   stopped: "已停止。我不會再於此群組回覆你的物件，包括你與其他屋主共有的物件。如要恢復，請登入租多啦，到「通知」按「恢復回覆」。",
