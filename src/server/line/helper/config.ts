@@ -18,3 +18,6 @@ export function helperWindow(env: LineEnv, now: Date): Date | null {
   if (!Number.isFinite(until) || until <= now.getTime() || until > now.getTime() + HELPER_WINDOW_MAX_MS) return null;
   return new Date(until);
 }
+
+/** Does the clean-up of what groups leave behind run here? Always on staging. In production only with the Worker setting LINE_GROUP_CLEAN_UP=true, which goes on before the first group there and stays on after the last. */
+export const groupCleanUp = (env: LineEnv): boolean => env.CONDOLA_ENV === "staging" || (env.CONDOLA_ENV === "production" && env.LINE_GROUP_CLEAN_UP === "true");

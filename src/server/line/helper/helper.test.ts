@@ -235,10 +235,12 @@ test("PLT-60 no path from the helper to push, multicast, a direct message, Email
   assert.doesNotMatch(route, /selectLineTransport|createLiveLineTransport/);
 });
 
-test("PLT-60 the purge runs on staging only, twice a day, words first, each step tried twice, and never breaks the cron request", async () => {
+test("PLT-60 the purge runs on staging, in production only with its setting, twice a day, words first, each step tried twice, and never breaks the cron request", async () => {
   const ran: string[] = [], step = (name: string, fail = false) => async () => { ran.push(name); if (fail) throw new Error("down"); };
   await purgeHelper({ CONDOLA_ENV: "production" }, [step("words"), step("rows")]);
   assert.deepEqual(ran, []);
+  await purgeHelper({ CONDOLA_ENV: "production", LINE_GROUP_CLEAN_UP: "true" }, [step("words"), step("rows")]);
+  assert.deepEqual(ran.splice(0), ["words", "rows"]);
   await purgeHelper({ CONDOLA_ENV: "staging" }, [step("words"), step("rows")]);
   assert.deepEqual(ran.splice(0), ["words", "rows"]);
   const { error } = console; console.error = () => {};
