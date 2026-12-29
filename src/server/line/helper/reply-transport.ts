@@ -1,7 +1,7 @@
 import { readLineConfig, type LineEnv } from "../config";
 import { resolveLineAccessToken, type LineAccessTokenResolver } from "../secrets";
 import type { LineTransport } from "../transport";
-import { helperWindow } from "./config";
+import { helperWindow, ownerGroupsLive } from "./config";
 
 const HEADER_SAFE = /^[\x21-\x7e]+$/;
 const TIMEOUT_MS = 8000;
@@ -23,7 +23,7 @@ function replyTransport(deps: ReplyDeps, direct: (() => Promise<boolean>) | null
   const tag = direct === null ? "helper_group" : "assistant_direct";
   const open = () => {
     const env = deps.env ?? process.env;
-    return readLineConfig(env).platformEnabled && (direct === null ? helperWindow(env, deps.now?.() ?? new Date()) !== null : env.CONDOLA_ENV === "staging");
+    return readLineConfig(env).platformEnabled && (direct === null ? helperWindow(env, deps.now?.() ?? new Date()) !== null || ownerGroupsLive(env) : env.CONDOLA_ENV === "staging");
   };
   return {
     async reply(replyToken, messages, channelId) {

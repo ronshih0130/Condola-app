@@ -5,7 +5,7 @@ import type { LineReplyMessage } from "../transport";
 import { createOwnerReader } from "../owner-group/read";
 import { createOwnerGroup, type OwnerGroupResponder } from "../owner-group/respond";
 import type { WebhookEvent } from "../webhook";
-import { helperWindow } from "./config";
+import { groupsEnding, helperWindow, ownerGroupsLive } from "./config";
 import { createAiExtract } from "./ai-extract";
 import type { ExtractRepair } from "./extract";
 import { readHelperEvent, type HelperEvent } from "./events";
@@ -66,11 +66,15 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
     const person = event.userId ? providerUserHash(channel.providerId, event.userId, channel.identityPepper) : null;
     const at: Where = { channelId: channel.channelId, pepper: channel.identityPepper, group, person, readBy, onAccepted };
     const people = event.kind === "joined" || event.kind === "parted" ? event.people.map(one => providerUserHash(channel.providerId, one, channel.identityPepper)) : [];
+    const tenants = (deps.env ?? process.env).CONDOLA_ENV === "staging";
+    const given = (said: HelperAnswer) => { if (said.accepted) onAccepted(said.accepted); if (said.still) onStill(said.still); onAfter(said.after); return said.messages; };
     const owned = await owners(event, { channelId: channel.channelId, group, person, people, pepper: channel.identityPepper, readBy }, fresh);
+    // Groups of tenants are on staging only: elsewhere nothing below this line runs, not even a note. Whether a group is one of owners only the database knows, so that is asked before.
+    if (!tenants) return owned ? given(owned) : [];
     // LINE tells it once: the draft from the old words goes, and an outsider pauses the group. Neither needs the words.
     if (owned?.unread && event.kind === "edit") await forget(event.messageId, true, at);
     if (owned?.unread && event.kind === "message" && person) await seen(channel, group, person, event.at);
-    if (owned) { if (owned.accepted) onAccepted(owned.accepted); if (owned.still) onStill(owned.still); onAfter(owned.after); return owned.messages; }
+    if (owned) return given(owned);
     if (!open && (event.kind === "joined" || event.kind === "parted")) return [];
     if (event.kind === "leave") { await store.left(channel.channelId, group, event.at); return []; }
     // LINE gives no reply to an unsend. Our copy goes even when LINE repeats the event.
@@ -97,9 +101,9 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
   }
 
   const read = (raw: WebhookEvent, channel: HelperChannel) => {
-    const env = deps.env ?? process.env, open = helperWindow(env, deps.now?.() ?? new Date()) !== null;
-    // After the test these are still handled on staging: deleting, and that somebody joined or left a group of owners, which LINE tells only once. No reply.
-    if (!open && !(env.CONDOLA_ENV === "staging" && ["unsend", "leave", "memberJoined", "memberLeft"].includes(raw.type))) return null;
+    const env = deps.env ?? process.env, open = helperWindow(env, deps.now?.() ?? new Date()) !== null || ownerGroupsLive(env);
+    // After the test, or once production is closed, these are still handled: deleting, and that somebody joined or left a group of owners, which LINE tells only once. No reply.
+    if (!open && !(groupsEnding(env) && ["unsend", "leave", "memberJoined", "memberLeft"].includes(raw.type))) return null;
     const event = readHelperEvent(raw, channel.destination);
     return event && { event, open };
   };

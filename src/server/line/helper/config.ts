@@ -21,3 +21,8 @@ export function helperWindow(env: LineEnv, now: Date): Date | null {
 
 /** Does the clean-up of what groups leave behind run here? Always on staging. In production only with the Worker setting LINE_GROUP_CLEAN_UP=true, which goes on before the first group there and stays on after the last. */
 export const groupCleanUp = (env: LineEnv): boolean => env.CONDOLA_ENV === "staging" || (env.CONDOLA_ENV === "production" && env.LINE_GROUP_CLEAN_UP === "true");
+/** Both settings were on and only one still is: LINE tells once who joined and who left, so that is still written down. */
+export const groupsEnding = (env: LineEnv): boolean => groupCleanUp(env) || (env.CONDOLA_ENV === "production" && env.OWNER_GROUP_LIVE === "true");
+/** Groups of owners in production: the Worker setting OWNER_GROUP_LIVE=true, and never without the clean-up, or the periods the policy names wouldn't be true. Off by default. Which company may start one is
+ * decided in the database for each event (app.owner_group_on), and that is the quick way to turn it off. Groups of tenants stay on staging. */
+export const ownerGroupsLive = (env: LineEnv): boolean => env.CONDOLA_ENV === "production" && env.OWNER_GROUP_LIVE === "true" && groupCleanUp(env);

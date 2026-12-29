@@ -4,7 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import type { WebhookEvent } from "../webhook";
-import { HELPER_WINDOW_MAX_MS, helperWindow } from "./config";
+import { groupCleanUp, HELPER_WINDOW_MAX_MS, helperWindow, ownerGroupsLive } from "./config";
 import { readHelperEvent } from "./events";
 import { groupHash, normalizePhrase } from "./hashes";
 import { purgeHelper } from "./purge";
@@ -72,6 +72,19 @@ test("PLT-60 the helper runs only on staging, before its end time, at most 31 da
     assert.deepEqual(s.calls.map(c => c[0]), { ...env, ...change }.CONDOLA_ENV === "staging" ? ["left", "gone"] : []);
   }
   assert.ok(helperWindow({ ...env, HELPER_GROUP_TEST_UNTIL: at(HELPER_WINDOW_MAX_MS) }, now));
+});
+
+/** Production with both of its settings. */
+const live = { CONDOLA_ENV: "production", LINE_PLATFORM_ENABLED: "true", LINE_GROUP_CLEAN_UP: "true", OWNER_GROUP_LIVE: "true" };
+test("PLT-60 production is closed to groups by default, never opens without the clean-up, and never opens to tenants' groups", async () => {
+  assert.equal(ownerGroupsLive(live), true); assert.equal(helperWindow({ ...live, HELPER_GROUP_TEST_UNTIL: env.HELPER_GROUP_TEST_UNTIL }, now), null, "the tenants' helper stays closed");
+  for (const over of [{ CONDOLA_ENV: "staging" }, { CONDOLA_ENV: "Production" }, { CONDOLA_ENV: undefined }, { LINE_GROUP_CLEAN_UP: undefined }, { LINE_GROUP_CLEAN_UP: "TRUE" }, { OWNER_GROUP_LIVE: undefined }, { OWNER_GROUP_LIVE: "1" }]) assert.equal(ownerGroupsLive({ ...live, ...over }), false, JSON.stringify(over));
+  assert.deepEqual([{ CONDOLA_ENV: "staging" }, { CONDOLA_ENV: "production" }, { CONDOLA_ENV: "production", LINE_GROUP_CLEAN_UP: "true" }, { CONDOLA_ENV: "local", LINE_GROUP_CLEAN_UP: "true" }].map(groupCleanUp), [true, false, true, false]);
+  // Nobody's group of owners: whatever comes, the tenants' helper isn't even asked.
+  const s = setup({}, { env: live }), other = setup({}, { env: live, owners: async () => ({ messages: [], unread: true }) });
+  for (const raw of [event("join"), say("瓦斯味"), say(phrase), event("leave"), event("unsend", { unsend: { messageId: "m" } }), event("memberJoined", { joined: { members: [{ userId: "Uperson" }] } })]) { assert.deepEqual(await s.run(raw), []); assert.deepEqual(await other.run(raw), []); }
+  // The two cases in which the tenants' helper acts on what the owners' part left unread.
+  assert.deepEqual(await other.run(event("messageEdited", { message: { id: "m", type: "text", text: "瓦斯味" } })), []); assert.deepEqual([s.calls, other.calls], [[], []]);
 });
 
 test("PLT-60-AC5 join: the approved sentences and the AI notice, no button, only while a phrase is waiting", async () => {
@@ -187,6 +200,8 @@ test("PLT-60 the helper can only reply: one endpoint, one method, gated at the m
   assert.deepEqual(JSON.parse(sent[0].body), { replyToken: "t", messages: message });
   for (const over of [{ CONDOLA_ENV: "production" }, { HELPER_GROUP_TEST_UNTIL: undefined }, { LINE_PLATFORM_ENABLED: "false" }])
     assert.deepEqual(await make(over).reply("t", message, "channel"), { status: "failed" });
+  for (const over of [{ OWNER_GROUP_LIVE: undefined }, { LINE_GROUP_CLEAN_UP: undefined }, { LINE_PLATFORM_ENABLED: "false" }]) assert.deepEqual(await make({ ...live, ...over }).reply("t", message, "channel"), { status: "failed" });
+  assert.equal(sent.length, 1); assert.deepEqual(await make(live).reply("t", message, "channel"), { status: "accepted" }, "groups of owners in production"); sent.length = 1;
   assert.deepEqual(await make().reply("t", message), { status: "failed" }, "no guessed channel");
   assert.deepEqual(await make().reply("t", Array(6).fill(message[0]), "channel"), { status: "failed" });
   assert.equal(sent.length, 1);

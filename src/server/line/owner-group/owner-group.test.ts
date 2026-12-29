@@ -473,6 +473,17 @@ test("PLT-60 owners: after the test window it is still noted that somebody joine
   for (const raw of [event("memberJoined", { joined: { members: [{ userId: person }] } }), event("memberLeft", { left: { members: [{ userId: person }] } }), event("join"), say("大家好")]) assert.deepEqual(await s.answer(raw), { messages: [] });
   assert.deepEqual(s.calls.map(call => [call[0], call[4]]), [["moved", false], ["moved", true]]); const other = setup({}, undefined, undefined, closed); await other.answer(event("memberJoined", { joined: { members: [{ userId: person }] } })); assert.deepEqual(other.tenants, [], "a tenants' group as before");
 });
+test("PLT-60 owners in production: nothing at all without its two settings, a group of owners with them, and once closed only who joined or left", async () => {
+  const live = { CONDOLA_ENV: "production", CONDOLA_SITE_URL: "https://app.condola.app", LINE_PLATFORM_ENABLED: "true", LINE_GROUP_CLEAN_UP: "true", OWNER_GROUP_LIVE: "true" }, over = { invite: async () => true, moved: step({ do: "tell", round: 1 }), heard: step({ do: "tell", round: 1 }) };
+  const came = event("memberJoined", { joined: { members: [{ userId: person }] } }), left = event("memberLeft", { left: { members: [{ userId: person }] } }), all = [event("join"), say("大家好"), came, left];
+  const off = setup(over, undefined, undefined, { ...live, LINE_GROUP_CLEAN_UP: "false", OWNER_GROUP_LIVE: "false" }); for (const raw of [...all, event("leave")]) assert.deepEqual(await off.answer(raw), { messages: [] }); assert.deepEqual([off.calls, off.tenants], [[], []]);
+  const on = setup(over, undefined, undefined, live), said = await on.answer(event("join")); assert.ok(JSON.stringify(said.messages).includes("https://app.condola.app/")); assert.ok(JSON.stringify((await on.answer(say("大家好"))).messages).includes(ownerGroupCopy.notice.split("\n")[0])); assert.deepEqual(on.tenants, []);
+  for (const one of [{ OWNER_GROUP_LIVE: "false" }, { LINE_GROUP_CLEAN_UP: "false" }]) {
+    const closed = setup(over, undefined, undefined, { ...live, ...one }); for (const raw of [...all, event("leave")]) assert.deepEqual(await closed.answer(raw), { messages: [] });
+    assert.deepEqual([closed.calls.map(call => [call[0], call[4]]), closed.tenants], [[["moved", false], ["moved", true], ["removed", undefined]], []], JSON.stringify(one));
+  }
+  const none = setup({}, undefined, undefined, live); for (const raw of [...all, say(code)]) assert.deepEqual(await none.answer(raw), { messages: [] }); assert.deepEqual(none.tenants, [], "tenants' groups are on staging only");
+});
 test("PLT-60 the owners' list runs only with the cron secret, three times each, within the limit for checks", async () => {
   const m = model({ wish: "none", month: null, places: [], others: [], broken: null }), post = (part: string, secret = "local-cron") => new Request(`https://local.invalid/api/cron/helper-ai-check?list=owners&part=${part}`, { method: "POST", headers: { "x-cron-secret": secret } });
   const deps = { ...m.deps, env: { ...m.deps.env, CRON_SECRET: "local-cron" }, now };
