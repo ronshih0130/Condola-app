@@ -4,12 +4,17 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import type { WebhookEvent } from "../webhook";
+import { runCheck } from "../../assistant/check";
+import { helperTenantAudience } from "../../helper-report";
+import type { Session } from "../../types";
+import { runAiCheck } from "./ai-check";
 import { groupCleanUp, HELPER_WINDOW_MAX_MS, helperWindow, ownerGroupsLive } from "./config";
 import { readHelperEvent } from "./events";
 import { groupHash, normalizePhrase } from "./hashes";
 import { purgeHelper } from "./purge";
 import { createHelperReplyTransport } from "./reply-transport";
 import { createHelperResponder, type HelperDeps } from "./respond";
+import { helperSheetLiffId, sheetDonePage } from "./sheet-done";
 import type { HelperStore } from "./store";
 import { answerEvents } from "../webhook";
 
@@ -80,6 +85,11 @@ test("PLT-60 production is closed to groups by default, never opens without the 
   assert.equal(ownerGroupsLive(live), true); assert.equal(helperWindow({ ...live, HELPER_GROUP_TEST_UNTIL: env.HELPER_GROUP_TEST_UNTIL }, now), null, "the tenants' helper stays closed");
   for (const over of [{ CONDOLA_ENV: "staging" }, { CONDOLA_ENV: "Production" }, { CONDOLA_ENV: undefined }, { LINE_GROUP_CLEAN_UP: undefined }, { LINE_GROUP_CLEAN_UP: "TRUE" }, { OWNER_GROUP_LIVE: undefined }, { OWNER_GROUP_LIVE: "1" }]) assert.equal(ownerGroupsLive({ ...live, ...over }), false, JSON.stringify(over));
   assert.deepEqual([{ CONDOLA_ENV: "staging" }, { CONDOLA_ENV: "production" }, { CONDOLA_ENV: "production", LINE_GROUP_CLEAN_UP: "true" }, { CONDOLA_ENV: "local", LINE_GROUP_CLEAN_UP: "true" }].map(groupCleanUp), [true, false, true, false]);
+  // The tenant's form, the sheet in LINE and the two made-up lists, each with what would open it on staging.
+  const open = { ...live, HELPER_GROUP_TEST_UNTIL: env.HELPER_GROUP_TEST_UNTIL, HELPER_SHEET_LIFF_ID: "1234567890-abcdefgh", CRON_SECRET: "local-cron" }, there = { ...open, CONDOLA_ENV: "staging" }, tenant = { kind: "tenant" } as Session;
+  assert.deepEqual([there, open].map(one => [helperTenantAudience(tenant, one, now), helperSheetLiffId(one, now)]), [[true, "1234567890-abcdefgh"], [false, null]]); assert.equal(sheetDonePage(open, now).status, 404);
+  const list = () => new Request("https://local.invalid/api/cron/helper-ai-check?part=99", { method: "POST", headers: { "x-cron-secret": "local-cron" } }), noOne = async () => { throw new Error("nobody is asked"); };
+  for (const [one, status] of [[there, 400], [open, 404]] as const) { assert.equal((await runAiCheck(list(), { env: one, now })).status, status); assert.equal((await runCheck(list(), { env: one, now }, [{ id: 1, text: "範例" }], () => ({}), noOne)).status, status); }
   // Nobody's group of owners: whatever comes, the tenants' helper isn't even asked.
   const s = setup({}, { env: live }), other = setup({}, { env: live, owners: async () => ({ messages: [], unread: true }) });
   for (const raw of [event("join"), say("瓦斯味"), say(phrase), event("leave"), event("unsend", { unsend: { messageId: "m" } }), event("memberJoined", { joined: { members: [{ userId: "Uperson" }] } })]) { assert.deepEqual(await s.run(raw), []); assert.deepEqual(await other.run(raw), []); }

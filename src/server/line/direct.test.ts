@@ -137,7 +137,7 @@ test("ASSISTANT only fresh personal text in staging reaches the gateway", async 
   await h.run(event(), false); await h.run(event({ deliveryContext: { isRedelivery: true } }));
   await h.run(event({ replyToken: undefined })); await h.run(event({ source: { type: "user" } }));
   assert.deepEqual([h.calls, h.purposes, h.requests, h.sent], [[], [], [], []]);
-  for (const env of [{ CONDOLA_ENV: "production" }, { CONDOLA_ENV: "staging " }, { LINE_PLATFORM_ENABLED: "false" }]) {
+  for (const env of [{ CONDOLA_ENV: "production" }, { CONDOLA_ENV: "production", OWNER_GROUP_LIVE: "true", LINE_GROUP_CLEAN_UP: "true" }, { CONDOLA_ENV: "staging " }, { LINE_PLATFORM_ENABLED: "false" }]) {
     const off = harness([rent], { env }); await off.run(); assert.deepEqual([off.calls, off.requests, off.sent], [[], [], []]);
   }
 });
@@ -153,7 +153,7 @@ test("ASSISTANT no binding, identity or company approval, current consent or LIF
 
 test("ASSISTANT the reply endpoint checks staging and both switches at send time", async () => {
   let reads = 0, sends = 0;
-  for (const settings of [{ ...env, CONDOLA_ENV: "production" }, { ...env, LINE_PLATFORM_ENABLED: "false" }, { ...env }]) {
+  for (const settings of [{ ...env, CONDOLA_ENV: "production" }, { ...env, CONDOLA_ENV: "production", OWNER_GROUP_LIVE: "true", LINE_GROUP_CLEAN_UP: "true" }, { ...env, LINE_PLATFORM_ENABLED: "false" }, { ...env }]) {
     const transport = createDirectReplyTransport({ env: settings, enabled: async () => false,
       resolveAccessToken: async () => { reads++; return "local"; }, fetchImpl: async () => { sends++; return new Response(); } });
     assert.deepEqual(Object.keys(transport), ["reply"]);
