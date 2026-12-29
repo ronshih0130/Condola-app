@@ -11,7 +11,7 @@ import { runAiCheck } from "./ai-check";
 import { groupCleanUp, HELPER_WINDOW_MAX_MS, helperWindow, ownerGroupsLive } from "./config";
 import { readHelperEvent } from "./events";
 import { groupHash, normalizePhrase } from "./hashes";
-import { purgeHelper } from "./purge";
+import { aiMonth, purgeHelper } from "./purge";
 import { createHelperReplyTransport } from "./reply-transport";
 import { createHelperResponder, type HelperDeps } from "./respond";
 import { helperSheetLiffId, sheetDonePage } from "./sheet-done";
@@ -272,6 +272,9 @@ test("PLT-60 the purge runs on staging, in production only with its setting, twi
   try { await purgeHelper({ CONDOLA_ENV: "staging" }, [step("words", true), step("rows")]); } finally { console.error = error; }
   assert.deepEqual(ran, ["words", "words", "rows"], "the rest still runs");
   assert.match(readFileSync("src/server/line/helper/purge.ts", "utf8"), /helper_words_expire\(\)"\), sql\("SELECT app\.helper_purge\(\)/);
+  // The last step, so nothing waits for it. Below half it says nothing.
+  assert.match(readFileSync("src/server/line/helper/purge.ts", "utf8"), /, \(\) => aiMonth\(\)\]\)/);
+  for (const [share, said] of [[0, []], [49, []], [50, ["owner_group_month_half 50%"]], [79, ["owner_group_month_half 79%"]], [80, ["owner_group_month_four_fifths 80%"]], [100, ["owner_group_month_four_fifths 100%"]]] as const) { const lines: string[] = []; await aiMonth(async () => share, line => lines.push(line)); assert.deepEqual(lines, [...said]); }
   const route = readFileSync("src/app/api/cron/purge-id-documents/route.ts", "utf8");
   // On its own and first: a failing lease expiry or ID purge cannot skip it, because both only start after it.
   const at = route.indexOf('  if (!dryRun && params.get("maintenance") === "1") await purgeHelper();\n  try {');
