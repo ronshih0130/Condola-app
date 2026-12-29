@@ -1,5 +1,6 @@
 // PLT-06 / Gate A(e). Stamp the confirmed production day BEFORE CI and tagging.
 // On the immutable release tag, repeat with --check and the actual release day.
+// The day is Taipei's: the people who read the text live there. It begins at 08:00 Pacific in winter, 09:00 in summer.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -21,9 +22,9 @@ function run(args) {
   const check = args[0] === "--check";
   if (check) args.shift();
   const [date] = args;
-  const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Los_Angeles" }).format(new Date());
+  const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Taipei" }).format(new Date());
   assert.ok(args.length === 1 && date === today && date > "2026-10-29",
-    `Supply today's Pacific release date: [--check] YYYY-MM-DD (${today})`);
+    `Supply today's release date in Taipei: [--check] YYYY-MM-DD (${today})`);
 
   const errors = checkPartnerDocuments();
   assert.equal(errors.length, 0, errors.join("\n"));

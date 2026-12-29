@@ -53,7 +53,7 @@
         "PAPER_CONTRACT_V3_ENABLED": "true",
         // Move-out dates (MGT-202). Each company also needs its own move_out_notice switch.
         "MOVE_OUT_NOTICE_ENABLED": "true",
-        // The import names the row and the column of an error. Staging only. Each company also needs its own import_error_details switch.
+        // The import names the row and the column of an error. Each company also needs its own import_error_details switch.
         "IMPORT_ERROR_DETAILS_ENABLED": "true",
         // In-app signing. Each company also needs its own esign switch.
         "ESIGN_ENABLED": "true",
@@ -112,6 +112,7 @@
         "ESIGN_V3_MAIL_ENABLED": "true",
         "PAPER_CONTRACT_V3_ENABLED": "true",
         "MOVE_OUT_NOTICE_ENABLED": "true",
+        "IMPORT_ERROR_DETAILS_ENABLED": "true",
         "ESIGN_DISPOSAL_MODE": "off"
       },
       "send_email": [{ "name": "EMAIL", "remote": true }],
