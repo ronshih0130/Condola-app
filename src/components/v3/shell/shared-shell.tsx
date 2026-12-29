@@ -9,6 +9,7 @@ import { brandV3NavigationCopy } from "../../../i18n/lanes/brand-v3";
 import { subLinkCurrent } from "../../../server/nav-v3";
 import { LocaleLinks, SignOutButton } from "../../chrome";
 import { RoleAvatar } from "../role-avatar";
+import { BrandMarkV4, useBrandV4Frame, withCompanyV4 } from "../../brand-v4-frame";
 import { ShellIcon } from "./icon";
 
 export type ShellEntry = { id: string; href: string; label: string; icon: React.ComponentProps<typeof ShellIcon>["name"]; links?: { href: string; label: string }[] };
@@ -98,12 +99,15 @@ export function ShellV3({ children, areas, tabs, path, currentId, moreOn, locale
   const identity = (label: ReactNode) => canSwitchCompany || lineSwitchOn ? <button type="button" className="cap shell-context" data-testid="org-switch"
     aria-haspopup="menu" aria-expanded={popup?.kind === "org"} aria-controls={popup?.kind === "org" ? menuId : undefined}
     onClick={event => open("org", event.currentTarget)}>{label}<span aria-hidden="true"> ▾</span></button> : <div className="cap">{label}</div>;
+  // 4.0: the logo and the role in place of the words; the company's name stands out.
+  const v4 = useBrandV4Frame();
+  const wordmark = v4 ? <BrandMarkV4 locale={locale} party={party} /> : <div className="wm">{brand}</div>;
   const bell = notification ? <Link className="shell-bell" data-testid="shell-bell" href={notification.href} aria-label={notification.label}><ShellIcon name="bell" /></Link> : null;
   return <div data-v3-shell="" className={`v3-shell${party !== "m" ? " v3-owner-shell" : ""}`} data-testid={party === "m" ? "manager-shell-v3" : party === "o" ? "owner-shell-v3" : party === "t" ? "tenant-shell-v3" : "vendor-shell-v3"}>
-    <header className="appbar navy"><div className="wm">{brand}</div>{identity(context)}{search?.mobileTrigger}{bell}{avatar}</header>
+    <header className="appbar navy">{wordmark}{identity(v4 && party !== "t" ? withCompanyV4(context, company) : context)}{search?.mobileTrigger}{bell}{avatar}</header>
     <aside className="sidebar">
-      <div className="side-head"><div className="wm">{brand}</div>
-        {identity(party === "m" ? <span className="shell-org-label" title={context}>{context}</span> : context)}
+      <div className="side-head">{wordmark}
+        {identity(v4 ? party === "m" ? <b>{company}</b> : party === "t" ? context : withCompanyV4(context, company) : party === "m" ? <span className="shell-org-label" title={context}>{context}</span> : context)}
       </div>
       <nav className="snav" aria-label={copy.navigation} data-testid="v3-sidebar-nav">
         {areas.map(area => <Fragment key={area.id}>

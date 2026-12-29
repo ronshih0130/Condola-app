@@ -5,6 +5,7 @@ import { brandV4InviteCopy } from "../../i18n/lanes/brand-v4-invite";
 import { lineTenantCopy } from "../../i18n/line-tenant";
 import { inviteTokens } from "../v3/invite/invite-shell";
 import { linkShellV4 } from "../v3/link-shell-v4";
+import { BrandImage } from "../brand";
 import { GateV4 } from "./gate";
 import type { StaffHere } from "../v3/invite/invite-states";
 
@@ -15,7 +16,7 @@ export function InviteFrameV4({ locale, children }: { locale?: Locale; children:
     {/* eslint-disable-next-line @next/next/no-css-tags -- ON-only stylesheet, like the 3.0 invitation shell */}
     <link rel="stylesheet" href="/brand/v4/components.css" />
     {shell.sheets}
-    <main><GateV4>{locale ? <p className="wm">{inviteAcceptCopy(locale).brand}</p> : null}{children}</GateV4></main>
+    <main><GateV4>{locale ? <p className="wm"><BrandImage v2 variant="horizontal" locale={locale} alt={inviteAcceptCopy(locale).brand} /></p> : null}{children}</GateV4></main>
   </div>;
 }
 

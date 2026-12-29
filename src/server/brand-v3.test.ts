@@ -10,6 +10,7 @@ import { brandV3EnabledForOrg, brandV3ReadForOrg } from "./brand-v3";
 import { brandRoot } from "../lib/brand-root";
 import { BRAND_V2_PAGE_STYLES, brandV2EnabledForOrg } from "./brand-v2";
 import { RoleAvatar } from "../components/v3/role-avatar";
+import * as brandV4Frame from "../components/brand-v4-frame";
 
 const requireHere = createRequire(import.meta.url);
 function compile(source: string, mocks: Record<string, unknown>) {
@@ -95,7 +96,7 @@ test("PLT-46-AC1: actual root layout OFF serialization matches the pre-v3 commit
       "@/server/brand-v4": { brandV4ForRequest: async () => false },
       "@/server/sandbox": { sandboxChrome: async () => ({ environment: "live" }) },
       "@/server/session": { requestPrefs: async () => ({ locale }), readSession: async () => session },
-      "@/lib/brand-root": { brandRoot },
+      "@/components/brand-v4-frame": brandV4Frame, "@/lib/brand-root": { brandRoot },
       "@/server/vendor-workbench": { vendorWorkbenchBrandOrg: async () => null },
       "@/components/v3/role-avatar": { RoleAvatar },
       // The real rule: only invitation pages leave the signed-in name out.

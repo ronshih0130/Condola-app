@@ -12,6 +12,7 @@ import * as laneModule from "../i18n/lanes/brand-v3-tenant-home";
 import { brandV3TenantHomeCopy } from "../i18n/lanes/brand-v3-tenant-home";
 import * as nav from "./nav-v3";
 import { RoleAvatar } from "../components/v3/role-avatar";
+import * as brandV4Frame from "../components/brand-v4-frame";
 import { ShellIcon } from "../components/v3/shell/icon";
 import { Illustration } from "../components/v3/illustrations";
 import { TenantHomeError, TenantHomeLoading, TenantHomeState, TenantHomeV3, tenantHomeSentence } from "../components/v3/tenant/home";
@@ -383,7 +384,7 @@ function shellModule(path: string, open: "more" | null = null) {
   const chrome = compile(source("src/components/chrome.tsx"), base);
   const mocks = {
     ...base, "../../../i18n": i18n, "../../../i18n/lanes/brand-v3": brandCopy, "../../../server/nav-v3": nav,
-    "../../chrome": chrome, "../role-avatar": { RoleAvatar }, "./icon": { ShellIcon }, "../../../i18n/lanes/brand-v3-tenant-home": laneModule,
+    "../../brand-v4-frame": brandV4Frame, "../../chrome": chrome, "../role-avatar": { RoleAvatar }, "./icon": { ShellIcon }, "../../../i18n/lanes/brand-v3-tenant-home": laneModule,
     ...(open ? { react: { ...React, useState: () => [{ kind: open, top: 64, left: 8 }, () => {}] } } : {}),
   };
   const shared = compile(source("src/components/v3/shell/shared-shell.tsx"), mocks);
