@@ -755,7 +755,8 @@ test("MGT-176 AC5 immediate: actual confirmation/rejection, no period binding, p
    const after=await report(p,l,200000);
    const panel=await brandPayConfirm(admin,after);
    assert.equal(panel.state,"ready");
-   if(panel.state==="ready"){assert.equal(panel.proxyOwnerContactId,ownerA);assert.equal(panel.companyPayee,undefined);}
+   if(panel.state==="ready")assert.equal(panel.proxyOwnerContactId,ownerA);
+   if(panel.state==="ready")assert.equal(panel.companyPayee,undefined);
    const historical=await brandPayConfirm(admin,earlier);
    assert.equal(historical.state,"ready");
    if(historical.state==="ready")assert.equal(historical.proxyOwnerContactId,undefined,"confirmed company payment is not relabelled as owner proxy");
