@@ -41,7 +41,10 @@ test("PLT-59 flag OFF invitation panel retains PR 3 bytes", () => {
   // Spec-Change: PLT-34, the status line also carries the text for a person who has to wait. Nothing else changes.
   const panel = lineEntryPanel(base, locale), wait = ` data-wait="${locale === "en" ? "Too many attempts. Try again in 15 minutes." : "嘗試次數過多，請 15 分鐘後再試"}"`;
   assert.equal(panel.split(wait).length, 2);
-  assert.equal(createHash("sha256").update(panel.replace(wait, "")).digest("hex"), hash);
+  // Spec-Change: PLT-74, the consent ends after its first sentence. Nothing else changes.
+  const [now, rest] = locale === "en" ? ["receive its notifications.", " Email recovery remains available."] : ["並接收通知。", "仍可使用 Email 復原帳號。"];
+  assert.equal(panel.split(now).length, 2); assert.ok(!panel.includes(rest));
+  assert.equal(createHash("sha256").update(panel.replace(wait, "").replace(now, now + rest)).digest("hex"), hash);
  }
 });
 test("PLT-59 AC7: verified OAuth joins without absent inputs, still requires explicit consent", async () => {
