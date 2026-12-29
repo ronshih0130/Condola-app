@@ -38,6 +38,8 @@ export type PayConfirmPanel = { state: "unavailable" | "not_found" | "forbidden"
   reportStart?: string | null;
   proxyOwner?: string;
   proxyOwnerContactId?: string;
+  /** A waiting report the confirmation will record for the company's account. Absent when that isn't certain. */
+  companyPayee?: true;
   /** The deposit in a waiting report that staff confirm for the owner, as 「記錄收到的錢」 shows it (MGT-244-AC4). */
   proxyDeposit?: OwnerDepositPart;
 };
@@ -85,6 +87,12 @@ export async function brandPayConfirm(session: Session, paymentId: string, deps:
           "SELECT to_regprocedure('app.b010_f1_panel_owner(uuid,text,uuid)') IS NOT NULL AS present")).rows[0]?.present;
         const owner = available ? (await client.query<{ owner_name: string; owner_contact_id: string }>(
           "SELECT owner_name,owner_contact_id::text FROM app.b010_f1_panel_owner($1,$2,$3)", [admitted.orgId, admitted.environment, paymentId])).rows[0] : undefined;
+        // The confirmation asks app.m176_payment_collector; this function reads the same one, whatever the owner panel's
+        // switch says. Only a waiting report: an older closed one may have no recorded answer.
+        const companyPayee = !owner && row.status === "submitted" && await asService(client, async () => {
+          if (!(await client.query<{ present: boolean }>("SELECT to_regprocedure('app.b010_owner_collected_payments(uuid,uuid[])') IS NOT NULL AS present")).rows[0]?.present) return false;
+          return (await client.query("SELECT id FROM app.b010_owner_collected_payments($1,ARRAY[$2::uuid]) AS id", [admitted.orgId, paymentId])).rows.length === 0;
+        });
         const facts = owner && row.status === "submitted" ? await reportDepositOn(client, admitted.orgId, paymentId) : undefined;
         const proxyDeposit = facts && ownerDepositPart(facts, Number(row.amountMinor));
         const report = { id: row.id, amount_minor: row.amountMinor };
@@ -95,7 +103,7 @@ export async function brandPayConfirm(session: Session, paymentId: string, deps:
         const matched = recorded && await asService(client, () => matchedReportsOn(client, admitted.orgId, row.id, recorded.payments.map(payment => payment.id)));
         if (recorded && matched?.size) recorded.payments = recorded.payments.map(payment => matched.has(payment.id) ? { ...payment, matched: matched.get(payment.id) } : payment);
         const same = row.status === "rejected" && (await client.query<{ same: boolean }>("SELECT app.staff_report_same($1::uuid,$2::uuid) AS same", [admitted.orgId, paymentId])).rows[0]?.same === true;
-        return { state: "ready" as const, ...row, ...(plan ? { plan } : {}), ...(recorded ? { recorded } : {}), ...(same && { same }), ...(owner ? { proxyOwner: owner.owner_name, proxyOwnerContactId: owner.owner_contact_id } : {}), ...(proxyDeposit ? { proxyDeposit } : {}), status: (STATUSES.includes(row.status) ? row.status : "other") as PaymentStatus };
+        return { state: "ready" as const, ...row, ...(plan ? { plan } : {}), ...(recorded ? { recorded } : {}), ...(same && { same }), ...(owner ? { proxyOwner: owner.owner_name, proxyOwnerContactId: owner.owner_contact_id } : {}), ...(companyPayee ? { companyPayee } : {}), ...(proxyDeposit ? { proxyDeposit } : {}), status: (STATUSES.includes(row.status) ? row.status : "other") as PaymentStatus };
       });
     }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
   } catch (error) {

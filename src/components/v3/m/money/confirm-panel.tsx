@@ -69,6 +69,9 @@ export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnT
     : error === "errors.firstBillCustodianMissing" ? <p role="alert">{errorText(makeT(locale), error)}</p> : null;
   const proxy = panel.state === "ready" && panel.proxyOwner !== undefined;
   const proxyCopy = ownStatusCopy(locale);
+  // Whose account the confirmation records this payment for. No row when that isn't known: never a guess.
+  const payee = panel.state !== "ready" ? undefined : panel.proxyOwner !== undefined ? c.payeeOwner.replace("{owner}", () => displaySampleName(panel.proxyOwner!))
+    : panel.companyPayee ? c.payeeCompany : undefined;
   const failed = proxy && error === "errors.proxySaveFailed";
   const label = proxy ? failed ? c.retry : c.proxyConfirm : c.confirm;
   const deposit = panel.state === "ready" && panel.status === "submitted" && proxy ? panel.proxyDeposit : undefined;
@@ -92,11 +95,11 @@ export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnT
       details={<>{refusal}{error === "errors.paymentChangedByTenant" && <p role="alert">{makeT(locale)("i_pay_changed_by_tenant")}</p>}{proxy && <p className="v3-ops-note v3-proxy-note">{proxyCopy.proxyNote}</p>}<p className="v3-ops-note">{[displaySampleName(panel.place), panel.tenant ? displaySampleName(panel.tenant) : ""].filter(Boolean).join("・")}</p>
         {screenshot}
         <dl className="v3-ops-kv" data-testid="pay-confirm-rows">
-          {proxy && <><dt>{makeT(locale)("i_owner")}</dt><dd>{displaySampleName(panel.proxyOwner!)}</dd></>}
+          {payee && <><dt>{c.payee}</dt><dd>{payee}</dd></>}
           {panel.plan && <PlanRows plan={panel.plan} amountMinor={panel.amountMinor} currency={panel.currency} locale={locale} />}
           <dt>{c.amount}</dt><dd>{moneyLabel(panel.amountMinor, panel.currency, locale)}</dd>
           <dt>{c.date}</dt><dd>{formatDate(panel.paidOn, locale, session.calendar, dictionary(locale))}{late}</dd>
-          <dt>{c.last5}</dt><dd>{panel.last5 ?? "—"}</dd>
+          <dt>{c.payerLast5}</dt><dd>{panel.last5 ?? "—"}</dd>
           <dt>{c.note}</dt><dd>{panel.note ?? "—"}</dd>
         </dl>{failed && <p className="v3-ops-fail" role="alert">{mgt169Copy(locale).saveFailed}</p>}</>} />
   </>;
@@ -110,11 +113,11 @@ export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnT
       <p className="v3-ops-note">{[displaySampleName(panel.place), panel.tenant ? displaySampleName(panel.tenant) : ""].filter(Boolean).join("・")}</p>
       {screenshot}
       <dl className="v3-ops-kv" data-testid="pay-confirm-rows">
-        {proxy && <><dt>{makeT(locale)("i_owner")}</dt><dd>{displaySampleName(panel.proxyOwner!)}</dd></>}
+        {payee && <><dt>{c.payee}</dt><dd>{payee}</dd></>}
         {panel.plan && <PlanRows plan={panel.plan} amountMinor={panel.amountMinor} currency={panel.currency} locale={locale} />}
         <dt>{c.amount}</dt><dd>{moneyLabel(panel.amountMinor, panel.currency, locale)}</dd>
         <dt>{c.date}</dt><dd>{formatDate(panel.paidOn, locale, session.calendar, dictionary(locale))}{late}</dd>
-        <dt>{c.last5}</dt><dd>{panel.last5 ?? "—"}</dd>
+        <dt>{c.payerLast5}</dt><dd>{panel.last5 ?? "—"}</dd>
         <dt>{c.note}</dt><dd>{panel.note ?? "—"}</dd>
       </dl>
       {depositNote}
