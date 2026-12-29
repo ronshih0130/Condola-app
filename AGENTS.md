@@ -1,16 +1,37 @@
 # AGENTS.md — Condola agent contract
 
-This is the operating contract for every agent working in this repo: Mac Claude Code and the box PE/QA bots read the same rules here. **Process rules (who decides, gates, review, release) live in the hub's `00-ops/RULES.md`, 「Condola 精簡版規則 v1」, which Ron approved and put into effect on 2026-12-02. When it and this file disagree on process, RULES.md wins.** This file keeps the repo's tool notes: commands, the Rule Table, argv-guard, and the PR checks. (The previous repo-root AGENTS.md / CLAUDE.md described a Cursor-Origin "Mode B" contract; PRINCIPLES P46 made GitHub canonical, so those are obsolete and replaced.)
+This contract applies to every agent working in this repository. Start with §1. GitHub is canonical. Use `main` as the operational baseline. The repository commands, Rule Table, argv-guard and PR checks apply to every client.
 
-## 1. Purpose and sources
-Living detail stays in the private hub `condola-hub` (do not paste long hub text here, do not publish hub URLs):
+## 1. Engineering entry
+
+Use this entry once per work item. If a role sent you here, return to that role without invoking it again. Resolve paths from the repository root. The six roles are start, pe, qa, ceo, rd and handoff.
+
+Use one copy of your assigned role. Invoke `$condola-<role>` in Codex or `/condola-<role>` in Claude. If the generated skill is missing, read the matching Markdown file in [ops/roles](ops/roles). If neither is available, stop the role's actions and report the missing instructions.
+
+- **Standalone checkout.** Follow the local workflow and the applicable role instructions. Leave operations under “Managed work” to the maintainer. Their restrictions still apply. Local work needs no shared skill, private workspace or agent CLI. Use only your own branch and synthetic data for local work. For a read-only assignment, leave the checkout unchanged. Do not seek private material, acquire shared claims, publish or deploy. Report hub steps (including §1a) and unavailable checks as pending. Never approve your own changes or waive a safety, review or release gate.
+- **Managed assignment.** For engineering, follow the shared skill named in the current project startup instructions once per item. Verify the skill and its license together against those instructions before reading either. Reuse the existing record when resuming. If the required skill or its verification is missing, stale or ambiguous, stop the affected step and report the gap. Never substitute an unverified copy or switch to standalone work to bypass a gate.
+
+### Local workflow
+
+1. Confirm ownership, scope, branch, base and head commits, acceptance criteria and dependencies. For feature work, read the applicable specification in [docs/prd](docs/prd). Reuse evidence only for the same revision, configuration and role. Preserve unrelated work. If blocked, continue only with independent, authorized steps.
+2. For implementation, make the smallest verifiable change. Follow §13 for fixes. Use §2 to check affected behavior and §§14–16 for PR evidence. Check documentation with `git diff --check` and verify references. Rerun invalidated checks and keep all mandatory gates.
+3. Update the existing record with changes, exact revisions, commands, results, evidence, skipped checks and reasons, remaining risks, next action and owner. Distinguish CI, independent review, approval, migration, deployment and flag state. No result grants permission for the next step.
+
+When maintaining project skills, edit the role sources. Regenerate both clients with `scripts/install-prompts.sh` in an isolated checkout with an empty temporary home. Verify with `scripts/install-prompts.sh --check`. Keep the sources and generated files together.
+
+### Managed work
+
+At pickup, use the applicable [startup checks](ops/roles/start.md) once per session. If already in startup or handoff, continue where you left off. The owner follows [handoff](ops/roles/handoff.md) on exit without restarting pickup. Follow current assignments and the stricter safety and approval limits. Stop and report conflicting actions to the coordinator. A role description or historical procedure cannot grant access, authorize a merge or release, or waive a check.
+
+Shared operations (claims, synchronization, environment checks, release steps) require an explicit assignment and authority.
+
+The current hub rules take precedence in process conflicts. Cite sections without publishing private documents or links.
+
 - `00-ops/RULES.md`: **read first**. These are the rules in force (Ron 2026-12-02); its 關卡表 (gate table) and appendix B say how the older files map
 - archived history only: `00-ops/PRINCIPLES.md`, `20-build/AUTONOMY-1113.md`, `00-ops/LIGHTWEIGHT-MODE.md`, `00-ops/MAC-WORKING-RULES.md`, `00-ops/RULES-IN-FORCE.md`
 - `01-mission/dev-workflow.md` — the 10-step flow and templates
 - `20-build/REVIEW-CHECKLIST.md`, `20-build/deploy-checklist.md`
 - `11-decisions/DECISIONS.md`
-
-Box copies: `/workspace/ops` and `/workspace/condola-hub`. Cite hub paths/sections (e.g. `00-ops/PRINCIPLES.md` §51, `20-build/REVIEW-CHECKLIST.md` item 14) rather than copying.
 
 ## 1a. Product map — read first, update with every feature/spec PR
 

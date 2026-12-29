@@ -1,14 +1,19 @@
 <!-- DRAFT for Ron + CEO approval (2026-10-27 PT). Not committed. -->
 # Handoff — end the owning session
 Handoff context: $ARGUMENTS
-Read AGENTS.md, canonical policy, HANDOFF, board, latest status/verdicts and scripts/claim.sh status.
-Invoke Codex $condola-handoff or Claude /condola-handoff; fallback: "follow .claude/skills/handoff/SKILL.md".
+
+Follow §1 of the repository root `AGENTS.md` once per item. Continue the same record. Identify the last verified revision, unfinished work, blockers and exact next step for the receiver.
+
 Stop new dispatch, implementation, deployments and flag promotions; retain ownership while preparing handoff.
+Preserve unfinished/divergent work on named lane/recovery branches; scan staged material for secrets/customer identifiers.
+
+## Managed work
+
+Read AGENTS.md, canonical policy, HANDOFF, board, latest status/verdicts and scripts/claim.sh status.
 Renew manually at checkpoints; no heartbeat daemon.
 Finish production monitoring through T+15 PASS or incident resolution before ordinary release.
 Unfinished incidents require explicit fenced takeover by Ron; never label them clean handoffs or casually release PROD_LOCK.
 Drain desktop-agent terminal processes, children, remote model jobs, CI/deploy jobs and DB operations; verify STOPPED.
-Preserve unfinished/divergent work on named lane/recovery branches; scan staged material for secrets/customer identifiers.
 Commit checkpoints, sanitized logs, verdicts and manifests with Model:, Role:, Session: trailers.
 Push work/lane/recovery branches individually to Origin without force; ops-lock changes only through claim.sh.
 Only the current lock holder runs scripts/mirror-github.sh after each Origin push and at handoff.
