@@ -3,15 +3,22 @@ name: condola-start
 description: "Explicit Condola start role workflow from ops/roles/start.md."
 ---
 
-<!-- Generated from ops/roles/start.md; source-sha256: d7174e8af0444018e7f188d7b28bd741dc2c83df3d8b2a778725e8d92d928c6a; do not edit; edit ops/roles. -->
+<!-- Generated from ops/roles/start.md; source-sha256: 818a6a57698e9e8d81990200c5c6d20983429b0d95aa98f7905943cd643111cb; do not edit; edit ops/roles. -->
 <!-- DRAFT for Ron + CEO approval (2026-10-27 PT). Not committed. -->
 # Resume — start every session in either mode
 Session context: $ARGUMENTS
+
+Follow §1 of the repository root `AGENTS.md` once per item. Check the working tree and the last recorded changes before resuming. Identify the next authorized step.
+
 Repository records and live evidence are authoritative; unknown facts remain TODO or BLOCKED.
-Invoke Codex $condola-start or Claude /condola-start; fallback: "follow .claude/skills/start/SKILL.md".
-Determine mode, role, lane, coordinator and independent reviewer; record app/model used.
-Canonical origin: https://origin.cursor.com/ron-shih/condola-app.git; main holds operational state.
 Read-only discovery precedes ownership; no edits, dispatch or shared-service mutations.
+Inspect git log --all since last handoff and explicit recorded commit ranges.
+Inspect worktrees, dirty/divergent branches, unpublished commits and recovery refs; preserve before reconciliation.
+
+## Managed work
+
+Determine mode, role, lane, coordinator and independent reviewer; record app/model used.
+Use the current assignment to identify which checks apply. Run legacy ownership and mirror steps only when explicitly required and authorized. Never change the canonical repository based on these notes.
 Fetch Origin main, lane/recovery branches and ops-lock; stop on network failure.
 Run scripts/claim.sh status; missing/SUSPECT/unreachable claims are not automatically available.
 Coordinator keeps one unique CONDOLA_SESSION_ID UUID for the ownership period.
@@ -20,8 +27,6 @@ If another session owns repo, remain dormant; never break/release its claim to p
 Independent QA uses the coordinator's claim and a distinct logged review-session ID.
 Read AGENTS.md, CLAUDE.md when applicable and ops/{RULES,PRINCIPLES,ROADMAP,deploy-checklist}.md.
 Read docs/README.md, docs/prd/<feature>.md, HANDOFF, board, lane status, approvals and verdicts including T+0/T+15.
-Inspect git log --all since last handoff and explicit recorded commit ranges.
-Inspect worktrees, dirty/divergent branches, unpublished commits and recovery refs; preserve before reconciliation.
 Run scripts/install-prompts.sh --check; repair generated skills from ops/roles only after ownership.
 A routes external-model work through llm-route; B uses Codex desktop implementation and Claude desktop Code tab independent QA/zh copy; Ron is CEO.
 Scripts run in macOS Terminal or app terminal tools; model CLIs are not required.
