@@ -2,10 +2,13 @@ import { svc } from "../../db";
 import { logServerError } from "../../errors";
 import { groupCleanUp } from "./config";
 
-/** THE LINE for the daily look at the logs: from half of this month's AI money for owners' groups on, and louder from four fifths, twice a day until the month ends. When all of it is gone the helper sends only its buttons. A share and nothing else. */
-export async function aiMonth(ask: () => Promise<number> = () => svc(null, async c => (await c.query<{ share: number }>("SELECT app.helper_ai_owners_month() AS share")).rows[0].share), log: (line: string) => void = line => { console.warn("helper_ai", line); }): Promise<void> {
-  const share = await ask();
-  if (share >= 50) log(`owner_group_month_${share >= 80 ? "four_fifths" : "half"} ${share}%`);
+/** How the AI money for owners' groups stands in the month it is in Taiwan. */
+export type AiMonth = { month: string; share: number; full: boolean };
+/** THE LINES for the daily look at the logs, each with the month and the share: from half of this month's AI money for owners' groups on, from four fifths, and when it is used up and the helper sends only its buttons until the next month. Twice a day. Nothing else is in them. */
+export async function aiMonth(ask: () => Promise<AiMonth> = () => svc(null, async c => (await c.query<{ now: AiMonth }>("SELECT app.helper_ai_owners_month() AS now")).rows[0].now), log: (line: string) => void = line => { console.warn("helper_ai", line); }): Promise<void> {
+  const { month, share, full } = await ask();
+  if (full) log(`owner_group_limit_reached ${month} ${share}% buttons_only`);
+  else if (share >= 50) log(`owner_group_month_${share >= 80 ? "four_fifths" : "half"} ${month} ${share}%`);
 }
 const sql = (text: string) => () => svc(null, c => c.query(text));
 /**

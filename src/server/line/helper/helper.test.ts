@@ -274,7 +274,7 @@ test("PLT-60 the purge runs on staging, in production only with its setting, twi
   assert.match(readFileSync("src/server/line/helper/purge.ts", "utf8"), /helper_words_expire\(\)"\), sql\("SELECT app\.helper_purge\(\)/);
   // The last step, so nothing waits for it. Below half it says nothing.
   assert.match(readFileSync("src/server/line/helper/purge.ts", "utf8"), /, \(\) => aiMonth\(\)\]\)/);
-  for (const [share, said] of [[0, []], [49, []], [50, ["owner_group_month_half 50%"]], [79, ["owner_group_month_half 79%"]], [80, ["owner_group_month_four_fifths 80%"]], [100, ["owner_group_month_four_fifths 100%"]]] as const) { const lines: string[] = []; await aiMonth(async () => share, line => lines.push(line)); assert.deepEqual(lines, [...said]); }
+  for (const [share, full, said] of [[0, false, []], [49, false, []], [50, false, ["owner_group_month_half 2027-01 50%"]], [79, false, ["owner_group_month_half 2027-01 79%"]], [80, false, ["owner_group_month_four_fifths 2027-01 80%"]], [99, false, ["owner_group_month_four_fifths 2027-01 99%"]], [99, true, ["owner_group_limit_reached 2027-01 99% buttons_only"]]] as const) { const lines: string[] = []; await aiMonth(async () => ({ month: "2027-01", share, full }), line => lines.push(line)); assert.deepEqual(lines, [...said]); }
   const route = readFileSync("src/app/api/cron/purge-id-documents/route.ts", "utf8");
   // On its own and first: a failing lease expiry or ID purge cannot skip it, because both only start after it.
   const at = route.indexOf('  if (!dryRun && params.get("maintenance") === "1") await purgeHelper();\n  try {');

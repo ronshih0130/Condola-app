@@ -17,9 +17,13 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  WHERE c.purpose='owner_group' AND c.created_at>=date_trunc('month',clock_timestamp() AT TIME ZONE 'Asia/Taipei') AT TIME ZONE 'Asia/Taipei'
 $$;
 
--- For the daily clean-up: how much of this month's amount is gone, in whole per cent, rounded down. A number and nothing else.
-CREATE FUNCTION app.helper_ai_owners_month() RETURNS integer
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$ SELECT (app.helper_ai_owners_spent()*100/app.helper_ai_owners_most())::integer $$;
+-- For the daily clean-up: which month it is in Taiwan, how much of its amount is gone in whole per cent, rounded down, and whether it is used up. Nothing else.
+-- full = less is left than one call may have to book (US$0.002, more than any of ours), so from now on calls are refused.
+CREATE FUNCTION app.helper_ai_owners_month() RETURNS jsonb
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT jsonb_build_object('month',to_char(clock_timestamp() AT TIME ZONE 'Asia/Taipei','YYYY-MM'),'share',s.spent*100/app.helper_ai_owners_most(),'full',s.spent+2000000>app.helper_ai_owners_most())
+ FROM (SELECT app.helper_ai_owners_spent() AS spent) s
+$$;
 
 -- As before but for the amounts.
 CREATE OR REPLACE FUNCTION app.helper_ai_reserve(p_purpose text,p_nano bigint) RETURNS uuid

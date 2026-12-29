@@ -1,4 +1,4 @@
--- Back to US$0.10 in all for groups of owners: once that much was ever booked, they get only buttons again. Every booking stays. Put the previous app version back first: the new one asks app.owner_group_ai_month.
+-- Back to US$0.10 in all for groups of owners: once that much was ever booked, they get only buttons again. Every booking stays, and the total of US$1 for everything counts them all again: whatever owners' groups have used in all months together is then missing for the tenants' group, the check list, one-to-one answers and the report form. At US$1 or more none of those gets a call either, and nothing is spent by mistake. Look at the sum before this is run. Put the previous app version back first: the new one asks app.helper_ai_owners_month.
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
