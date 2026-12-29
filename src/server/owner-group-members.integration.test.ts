@@ -171,6 +171,19 @@ test("PLT-60 members: the company's page says whom the helper knows, and only th
   assert.deepEqual(await q(`SELECT proname::text FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname ~ '^owner_group_(owner_of|linked|homes|ended_by|outsider|is_staff|others|note|stop|can_stop)$'
     AND (has_function_privilege('anon',oid,'EXECUTE') OR has_function_privilege('authenticated',oid,'EXECUTE') OR has_function_privilege('service_role',oid,'EXECUTE'))`), []);
 });
+test("PLT-60 members: whom LINE has never shown in the group is forgotten a day after it was asked, and nobody else", async () => {
+  const a = await owner(), b = await owner(), c = await owner(), d = await owner(), e = await owner(), f = await owner(), g = await group(), all = [a, b, c, d, e, f], old = ago(60 * 25);
+  const forget = () => as<number>("service_role", "SELECT app.owner_group_forget() v"), kept = async () => (await q<{ id: string }>("SELECT identity_id::text id FROM app.owner_group_people WHERE group_id=$1", [g.id])).map(row => all.findIndex(one => one.identity === row.id)).sort();
+  // 0 = never there, 1 = there, 2 = was there by LINE's answer and left, 3 = only wrote once, 4 = asked an hour ago, 5 = was noted only when they left.
+  await asked(g, [b.identity, c.identity], [a.identity], old); await asked(g, [], [c.identity], ago(60 * 24.5)); await heard(g, d.line, old); await asked(g, [], [e.identity], ago(60)); await moved(g, [f.line], true, old); assert.deepEqual(await kept(), [0, 1, 2, 3, 4, 5]);
+  const before = await ids(g); assert.ok((await forget()) >= 2); assert.deepEqual(await kept(), [1, 2, 3, 4]); assert.deepEqual(await ids(g), before, "the answers are about the same homes"); assert.deepEqual(await about(g, a, e), { 0: false }, "LINE is asked again, as it would have been");
+  await asked(g, [a.identity], [], ago(1)); assert.ok((await ids(g)).includes(a.home), "came later"); await q("UPDATE app.owner_group_people SET asked_at=now()-interval '23 hours 59 minutes',left_at=now()-interval '23 hours 59 minutes' WHERE identity_id=$1", [e.identity]); await forget(); assert.deepEqual(await kept(), [0, 1, 2, 3, 4]);
+  // Asked again, still not there: that answer has a day of its own. A tenant goes like an owner.
+  const tenant = await tenantOf(a.home), known = () => q("SELECT 1 FROM app.owner_group_people WHERE group_id=$1 AND identity_id=$2", [g.id, tenant.identity]); await asked(g, [], [tenant.identity], old); await asked(g, [], [tenant.identity], ago(60)); await forget(); assert.equal((await known()).length, 1); assert.equal(await others(g), false);
+  await q("UPDATE app.owner_group_people SET asked_at=now()-interval '25 hours',left_at=now()-interval '25 hours' WHERE identity_id=$1", [tenant.identity]); await forget(); assert.equal((await known()).length, 0); assert.equal(await others(g), false);
+  for (const who of [{ user: USERS.admin }, "anon"] as const) await assert.rejects(as(who, "SELECT app.owner_group_forget() v"), { code: "42501" });
+  const FORGET = "20270101000070_owner_group_forget", there = () => one("SELECT to_regprocedure('app.owner_group_forget()')::text"); await db.query(readFileSync(`scripts/rollback/${FORGET}.sql`, "utf8")); assert.equal(await there(), null); await db.query(readFileSync(`supabase/migrations/${FORGET}.sql`, "utf8")); assert.equal(await forget(), 0);
+});
 test("PLT-60 members: the undo takes everything away, a group in use goes on, and the migration can come back", async () => {
   const a = await owner(), g = await group(), bodies = () => q("SELECT proname::text,md5(prosrc) FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname LIKE 'owner\\_group\\_%' ORDER BY 1,2"), now = await bodies();
   const from = (file: string, name: string) => { const sql = readFileSync(`supabase/migrations/${file}.sql`, "utf8"), at = sql.indexOf("AS $$", sql.search(new RegExp(`FUNCTION app\\.${name}\\(`))) + 5; return sql.slice(at, sql.indexOf("$$;", at)); };
