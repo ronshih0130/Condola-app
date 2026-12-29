@@ -19,7 +19,7 @@ const copy = {
   },
   en: {
     title: "Confirm payment", amount: "Amount", date: "Payment date", last5: "Last five digits", note: "Note",
-    payee: "Paid to", payeeCompany: "The company", payeeOwner: "{owner} (owner)", payerLast5: "Payer's account, last five digits",
+    payee: "Paid to", payeeCompany: "The company", payeeOwner: "{owner} (owner)", payerLast5: "Payer's last five digits",
     confirm: "Confirm payment", cancel: "Cancel", confirmed: "Payment confirmed",
     failed: "Could not load data", retry: "Try again", forbidden: "You don't have permission to view this page",
     proxyConfirm: "代為確認", proxyAlready: "此筆已確認，無法重複操作。", proxyAudit: "{角色}{姓名}於 {YYYY-MM-DD HH:mm} 代確認",

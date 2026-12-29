@@ -64,7 +64,7 @@ test("PAYEE_ROW: the first row says whose account it is, the company's or the ow
   }
   const english = renderToStaticMarkup(<AppRouterContext.Provider value={router as never}><PayConfirmDrawer session={{ ...session, locale: "en" }} panel={{ ...standard, companyPayee: true }}
     closeHref={back} retryHref={back} returnTo={back} action={async () => {}} /></AppRouterContext.Provider>);
-  assert.match(english, /<dt>Paid to<\/dt><dd>The company<\/dd>/); assert.match(english, /<dt>Payer&#x27;s account, last five digits<\/dt>/);
+  assert.match(english, /<dt>Paid to<\/dt><dd>The company<\/dd>/); assert.match(english, /<dt>Payer&#x27;s last five digits<\/dt>/);
 });
 
 test("F1 AC11: terminal state shows approved already-confirmed copy and no submit", () => {
