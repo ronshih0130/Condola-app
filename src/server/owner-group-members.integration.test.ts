@@ -185,24 +185,38 @@ test("PLT-60 members: whom LINE has never shown in the group is forgotten a day 
   const FORGET = "20270101000070_owner_group_forget", there = () => one("SELECT to_regprocedure('app.owner_group_forget()')::text"); await db.query(readFileSync(`scripts/rollback/${FORGET}.sql`, "utf8")); assert.equal(await there(), null); await db.query(readFileSync(`supabase/migrations/${FORGET}.sql`, "utf8")); assert.equal(await forget(), 0);
 });
 test("PLT-60 members: a company taken off the list is silent from the next message, and who joins, leaves or ends it is still written down", async () => {
-  const list = (ids: string[]) => q("UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',$1::jsonb) WHERE key='owner_group'", [JSON.stringify(ids)]);
-  const a = await owner(), g = await group(); await heard(g, a.line); assert.equal((await heard(g, null))?.do, "read");
+  const list = (ids: string[]) => q("INSERT INTO platform_settings(key,value) VALUES('owner_group',jsonb_build_object('enabled',true,'allowed_org_ids',$1::jsonb)) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [JSON.stringify(ids)]);
+  const may = (g: Group) => as<boolean>("service_role", "SELECT app.owner_group_read($1) v", [g.id]), places = (g: Group) => as<unknown[] | null>("service_role", "SELECT app.owner_group_places($1) v", [g.id]);
+  const a = await owner(), g = await group(); await heard(g, a.line); assert.equal((await heard(g, null))?.do, "read"); assert.equal(await may(g), true); assert.ok(await places(g));
   try {
     // The other company stays on it, so the switch itself is on.
-    await list([ORG2_ID]); assert.equal((await heard(g, null))?.do, "silent"); assert.deepEqual(await toAsk(g), []); assert.equal(await as("service_role", "SELECT app.owner_group_read($1) v", [g.id]), false);
+    await list([ORG2_ID]); assert.equal((await heard(g, null))?.do, "silent"); assert.equal(await may(g), false); assert.equal(await places(g), null);
+    // Nor without any entry.
+    await q("DELETE FROM platform_settings WHERE key='owner_group'"); assert.equal((await heard(g, null))?.do, "silent"); assert.equal(await may(g), false);
     const at = new Date(Date.now() + 1000), left = () => one<boolean>("SELECT left_at>seen_at FROM app.owner_group_people WHERE group_id=$1 AND identity_id=$2", [g.id, a.identity]);
     await moved(g, [a.line], true, at); assert.equal(await left(), true); assert.notEqual((await moved(g, [a.line], false, new Date(Date.now() + 2000)))?.do, "tell"); assert.equal(await left(), false);
     await as("service_role", "SELECT app.owner_group_removed($1,$2,$3) v", [channel, g.hash, new Date(Date.now() + 3000)]); assert.deepEqual(await q("SELECT ended_why,(SELECT count(*)::int FROM app.owner_group_people WHERE group_id=$1) people FROM app.owner_groups WHERE id=$1", [g.id]), [{ ended_why: "removed", people: 0 }]);
   } finally { await list([ORG_ID, ORG2_ID]); }
 });
 test("PLT-60 members: the clean-up that also runs in production writes to the helper's own tables only", async () => {
-  // Every function it calls, found from the five it starts with, and every table that goes with a deleted row.
+  // Every function it calls, found from the ones it starts with, and every table that goes with a deleted row.
   const source = new Map((await q<{ name: string; body: string }>("SELECT proname::text name,string_agg(prosrc,' ') body FROM pg_proc WHERE pronamespace='app'::regnamespace GROUP BY 1")).map(row => [row.name, row.body.replace(/--.*$/gm, "")]));
-  const steps = [...readFileSync("src/server/line/helper/purge.ts", "utf8").matchAll(/SELECT app\.(\w+)\(\)/g)].map(found => found[1]), reached = new Set(steps); assert.equal(steps.length, 5);
+  const file = readFileSync("src/server/line/helper/purge.ts", "utf8"), steps = [...file.matchAll(/sql\("SELECT app\.(\w+)\(\)"\)/g)].map(found => found[1]), reached = new Set(steps); assert.equal(steps.length, 5); assert.equal(file.split(/\bsql\(/).length - 1, steps.length);
+  // With what a trigger on one of its own tables does.
+  for (const row of await q<{ name: string }>("SELECT p.pronamespace::regnamespace||'.'||p.proname name FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid JOIN pg_class c ON c.oid=t.tgrelid WHERE NOT t.tgisinternal AND c.relnamespace='app'::regnamespace AND c.relname ~ '^(helper_|owner_group|staff_line_)'")) { assert.match(row.name, /^app\./); reached.add(row.name.slice(4)); }
   for (const name of reached) for (const [, next] of source.get(name)!.matchAll(/app\.(\w+)\(/g)) if (source.has(next)) reached.add(next);
+  // Nothing the reading below couldn't see: SQL put together at run time, other ways to delete, functions of another schema.
+  for (const name of reached) assert.doesNotMatch(source.get(name)!, /\bEXECUTE\b|\bTRUNCATE\b|\bMERGE\b|\b(?:public|auth|storage)\.\w+\(|(?:FROM|INTO|UPDATE)\s+"/i, name);
   const own = /^app\.(helper_|owner_group|staff_line_)\w*$/, written = new Set([...reached].flatMap(name => [...source.get(name)!.matchAll(/(?:DELETE\s+FROM|INSERT\s+INTO|(?<!FOR\s)(?<!DO\s)UPDATE)\s+(?:ONLY\s+)?([a-z_.]+)/gi)].map(found => found[1])));
-  assert.ok(written.size >= 10); assert.deepEqual([...written].filter(table => !own.test(table)), []);
-  assert.deepEqual((await q<{ v: string }>(`SELECT DISTINCT n.nspname||'.'||c.relname v FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE k.contype='f' AND k.confdeltype IN ('c','n','d') AND k.confrelid=ANY($1::regclass[])`, [[...written]])).map(row => row.v).filter(table => !own.test(table)), []);
+  assert.ok(written.size >= 10);
+  for (const table of written) for (const row of await q<{ v: string }>("SELECT DISTINCT n.nspname||'.'||c.relname v FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE k.contype='f' AND k.confdeltype IN ('c','n','d') AND k.confrelid=$1::regclass", [table])) written.add(row.v);
+  assert.deepEqual([...written].filter(table => !own.test(table)), []);
+  // And once for real: every other table holds the same rows afterwards, while something of its own does go.
+  const a = await owner(), g = await group(); await heard(g, a.line); await q("INSERT INTO app.owner_group_people(group_id,identity_id,asked_at) SELECT $1,id,now()-interval '2 days' FROM app.b033_line_identities WHERE id<>$2 ORDER BY id LIMIT 1", [g.id, a.identity]);
+  const tables = (await q<{ v: string }>("SELECT format('%I.%I',n.nspname,c.relname) v FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind='r' AND n.nspname IN ('app','public','auth','storage') ORDER BY 1")).map(row => row.v).filter(table => !own.test(table)); assert.ok(tables.length > 100);
+  const prints = async () => { const all: string[] = []; for (const table of tables) all.push(`${table} ${await one(`SELECT count(*)||' '||coalesce(sum(hashtextextended(t::text,0)::numeric),0) FROM ${table} t`)}`); return all; };
+  const people = () => one<number>("SELECT count(*)::int FROM app.owner_group_people WHERE group_id=$1", [g.id]), before = await prints(); assert.equal(await people(), 2);
+  for (const step of steps) await as("service_role", `SELECT app.${step}() v`); assert.deepEqual(await prints(), before); assert.equal(await people(), 1);
 });
 test("PLT-60 members: the undo takes everything away, a group in use goes on, and the migration can come back", async () => {
   const a = await owner(), g = await group(), bodies = () => q("SELECT proname::text,md5(prosrc) FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname LIKE 'owner\\_group\\_%' ORDER BY 1,2"), now = await bodies();
