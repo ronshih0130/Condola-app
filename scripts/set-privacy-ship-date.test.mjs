@@ -25,8 +25,8 @@ test("PLT-06 release stamping moves exactly the v3 dates and pin, with read-only
   const original = files.map(read);
   const previous = JSON.parse(read(config)).documents.privacy[0].effective_date;
   const date = previous === "2028-02-29" ? "2028-03-01" : "2028-02-29";
-  // Midnight Pacific in February. Freeze only the child clock, never the release script.
-  const midnight = Date.parse(`${date}T08:00:00Z`);
+  // Midnight in Taipei. Freeze only the child clock, never the release script.
+  const midnight = Date.parse(`${date}T00:00:00+08:00`), nextMidnight = midnight + 86_400_000;
   const at = now => (...args) => {
     const clock = `import { mock } from "node:test"; mock.timers.enable({apis:["Date"],now:${now}});`;
     return spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(clock)}`, script, ...args],
@@ -57,6 +57,11 @@ test("PLT-06 release stamping moves exactly the v3 dates and pin, with read-only
   assert.ok(read(pins).includes(`privacy: "${hash}"`));
   const stamped = files.map(read);
   assert.equal(run("--check", date).status, 0);
+  // The whole day in Taipei, to its last millisecond.
+  assert.equal(at(nextMidnight - 1)("--check", date).status, 0);
+  const late = at(nextMidnight)("--check", date);
+  assert.equal(late.status, 1);
+  assert.match(late.stderr, /Supply today's release date in Taipei/);
   const repeat = run(date);
   assert.equal(repeat.status, 0);
   assert.doesNotMatch(repeat.stdout, /Changed:/);
