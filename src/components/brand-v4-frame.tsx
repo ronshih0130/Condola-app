@@ -15,8 +15,8 @@ export function BrandMarkV4({ locale, party }: { locale: Locale; party: "m" | "o
   return <div className="wm b4-mark"><BrandImage v2 variant="horizontal" locale={locale} alt={makeT(locale)("i_brand")} /><span>{brandV3Copy(locale)[party]}</span></div>;
 }
 
-/** The same line, with the company's name in it marked to stand out. */
-export function withCompanyV4(line: string, company: string): ReactNode {
-  const at = company.trim() ? line.lastIndexOf(company) : -1;
+/** The same line, with the company's name in it marked to stand out. Staff's line begins with it, everybody else's ends with it. */
+export function withCompanyV4(line: string, company: string, party: "m" | "o" | "v"): ReactNode {
+  const at = !company.trim() ? -1 : party === "m" ? line.indexOf(company) : line.lastIndexOf(company);
   return at < 0 ? line : <>{line.slice(0, at)}<b>{company}</b>{line.slice(at + company.length)}</>;
 }

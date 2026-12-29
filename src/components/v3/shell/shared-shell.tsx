@@ -104,10 +104,10 @@ export function ShellV3({ children, areas, tabs, path, currentId, moreOn, locale
   const wordmark = v4 ? <BrandMarkV4 locale={locale} party={party} /> : <div className="wm">{brand}</div>;
   const bell = notification ? <Link className="shell-bell" data-testid="shell-bell" href={notification.href} aria-label={notification.label}><ShellIcon name="bell" /></Link> : null;
   return <div data-v3-shell="" className={`v3-shell${party !== "m" ? " v3-owner-shell" : ""}`} data-testid={party === "m" ? "manager-shell-v3" : party === "o" ? "owner-shell-v3" : party === "t" ? "tenant-shell-v3" : "vendor-shell-v3"}>
-    <header className="appbar navy">{wordmark}{identity(v4 && party !== "t" ? withCompanyV4(context, company) : context)}{search?.mobileTrigger}{bell}{avatar}</header>
+    <header className="appbar navy">{wordmark}{identity(v4 && party !== "t" ? withCompanyV4(context, company, party) : context)}{search?.mobileTrigger}{bell}{avatar}</header>
     <aside className="sidebar">
       <div className="side-head">{wordmark}
-        {identity(v4 ? party === "m" ? <b>{company}</b> : party === "t" ? context : withCompanyV4(context, company) : party === "m" ? <span className="shell-org-label" title={context}>{context}</span> : context)}
+        {identity(v4 ? party === "m" && company.trim() ? <b>{company}</b> : party === "t" ? context : withCompanyV4(context, company, party) : party === "m" ? <span className="shell-org-label" title={context}>{context}</span> : context)}
       </div>
       <nav className="snav" aria-label={copy.navigation} data-testid="v3-sidebar-nav">
         {areas.map(area => <Fragment key={area.id}>

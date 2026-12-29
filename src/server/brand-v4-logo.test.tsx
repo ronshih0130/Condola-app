@@ -27,6 +27,10 @@ test("BRAND_V4_LOGO: the logo with the role in the header and the menu, for all 
     assert.equal(phone.includes(`<b>${company}</b>`), party !== "t");
     assert.ok(menu.includes(party === "m" ? `<div class="cap"><b>${company}</b></div>` : party === "t" ? `<div class="cap">${lines.t}</div>` : `<b>${company}</b></div>`));
   }
+  // A company called like the person: the company is marked, not the person. No name at all: today's line.
+  assert.ok(parts(shell("m", true, { company: "陳怡君", context: "陳怡君｜陳怡君（管理員）" })).phone.includes("<b>陳怡君</b>｜陳怡君（管理員）"));
+  assert.ok(parts(shell("v", true, { company: "順發", context: "順發 你好｜管理方：順發" })).phone.includes("順發 你好｜管理方：<b>順發</b>"));
+  assert.ok(parts(shell("m", true, { company: " ", canSwitchCompany: true })).menu.includes(`${lines.m}<span aria-hidden="true"> ▾</span></button>`));
   // More than one company: the same button in the same place.
   const { menu } = parts(shell("m", true, { canSwitchCompany: true }));
   assert.match(menu, /<button type="button" class="cap shell-context" data-testid="org-switch"[^>]*><b>[^<]*<\/b><span aria-hidden="true"> ▾<\/span><\/button>/);
