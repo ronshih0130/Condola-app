@@ -482,6 +482,20 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content .no
   html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .appbar.navy .v3-quick-sheet button:focus-visible { outline-offset:2px; }
   html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .v3-quick-sheet::backdrop { background:var(--c-dim); opacity:1; }
 }
+/* the logo in the frame (hub brand-4.0/logo-1229): beside it the role on a phone, below it on a computer. The row keeps the
+   height of the words it replaces; a role that doesn't fit beside the logo gives way, the logo stays whole. */
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .b4-mark img { display:block; width:auto; max-width:none; margin-left:-2px; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .b4-mark span { font-size:var(--fs-note); font-weight:400; color:var(--c-text-2); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell :is(.appbar.navy,.side-head) .cap b { font-weight:600; color:var(--c-text); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .appbar.navy .b4-mark { display:flex; flex-wrap:wrap; align-items:center; gap:0 12px; min-width:0; height:24px; overflow:hidden; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .appbar.navy .b4-mark img { height:24px; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .appbar.navy .b4-mark span { line-height:24px; white-space:nowrap; }
+@media (min-width:64em) {
+  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .side-head .b4-mark img { height:28px; }
+  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .side-head .b4-mark span { display:block; margin-top:12px; line-height:1.4; }
+  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .side-head .cap b { font-size:var(--fs-text); line-height:1.4; }
+}
+.b4.b4.b4.b4 .b4-gate .wm img { display:block; height:28px; width:auto; margin-left:-2px; }
 /* 選擇租約: every lease looks the same; none is the main button */
 html[data-brand="v2"][data-brand-v3][data-brand-v4] [data-testid="lease-picker"] form > button.card.pad { background:var(--c-surface); border:1px solid var(--c-line-2); border-radius:var(--r-md); box-shadow:none; color:var(--c-text); }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] [data-testid="lease-picker"] form > button.card.pad:hover { background:var(--c-surface-2); }
@@ -1731,17 +1745,3 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content:has
   .b4.b4.b4.b4 .b4-import-deposits .b4-import-deposits-bar { bottom:calc(var(--m-bottom-nav-height,0px) + env(safe-area-inset-bottom,0px)); }
   .b4.b4.b4.b4 .b4-import-deposits .b4-import-deposits-confirm { width:100vw; margin:auto 0 0; border-radius:var(--r-sheet) var(--r-sheet) 0 0; }
 }
-/* the logo in the frame (hub brand-4.0/logo-1229): beside it the role on a phone, below it on a computer. The row keeps the
-   height of the words it replaces; a role that doesn't fit beside the logo gives way, the logo stays whole. */
-html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .b4-mark img { display:block; width:auto; max-width:none; margin-left:-2px; }
-html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .b4-mark span { font-size:var(--fs-note); font-weight:400; color:var(--c-text-2); }
-html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell :is(.appbar.navy,.side-head) .cap b { font-weight:600; color:var(--c-text); }
-html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .appbar.navy .b4-mark { display:flex; flex-wrap:wrap; align-items:center; gap:0 12px; min-width:0; height:24px; overflow:hidden; }
-html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .appbar.navy .b4-mark img { height:24px; }
-html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .appbar.navy .b4-mark span { line-height:24px; white-space:nowrap; }
-@media (min-width:64em) {
-  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .side-head .b4-mark img { height:28px; }
-  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .side-head .b4-mark span { display:block; margin-top:12px; line-height:1.4; }
-  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .side-head .cap b { font-size:var(--fs-text); line-height:1.4; }
-}
-.b4.b4.b4.b4 .b4-gate .wm img { display:block; height:28px; width:auto; margin-left:-2px; }
