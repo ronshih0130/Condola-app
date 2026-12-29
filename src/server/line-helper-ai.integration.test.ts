@@ -30,6 +30,8 @@ test.before(async () => {
   }
   await db.query(`INSERT INTO platform_settings(key,value) VALUES('line_platform',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
     [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
+  // Only while groups of owners are switched on is their US$0.10 kept.
+  await db.query("INSERT INTO platform_settings(key,value) VALUES('owner_group','{\"enabled\":true}') ON CONFLICT(key) DO UPDATE SET value=excluded.value");
   await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"line_platform":true,"helper_group_test":true}'::jsonb WHERE id=$1`, [ORG_ID]);
   channel = (await one("SELECT id FROM line_channels WHERE mode='platform_default' AND is_active")).id;
   await db.query("SELECT app.b033_channel_verify($1)", [channel]);

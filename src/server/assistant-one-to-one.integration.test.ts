@@ -19,6 +19,8 @@ const hash = "a".repeat(64), key = "assistant_one_to_one", liffId = "1234567890-
 const one = async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows[0];
 const setting = (name: string, value: object) => db.query("INSERT INTO platform_settings(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [name, JSON.stringify(value)]);
 const enable = (over: object = {}) => setting(key, { enabled: true, allowed_org_ids: [ORG_ID], allowed_identity_ids: [identity], ...over });
+/** Only while groups of owners are switched on is US$0.10 of the US$1 kept for them. */
+const ownerGroups = (enabled: boolean) => setting("owner_group", { enabled });
 const flags = (org: string, value: object) => db.query("UPDATE organizations SET feature_flags=feature_flags || $2::jsonb WHERE id=$1", [org, JSON.stringify(value)]);
 async function bind(org: string, id: string, persona = "tenant") {
   await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [id]);
@@ -164,9 +166,12 @@ test("ASSISTANT direct has US$0.20 inside US$1 and needs no group window", async
   assert.equal(await book("group"), null);
   assert.ok(await book("check", 300_000_000)); assert.equal(await book("check"), null);
   await db.query("UPDATE app.helper_group_setups SET used_at=now(),group_hash=$1", ["c".repeat(64)]);
+  await ownerGroups(true);
   assert.ok(await book("group", 400_000_000)); assert.equal(await book("group"), null, "US$0.10 of the US$1 is for the owners' groups");
   await db.query("SELECT app.helper_ai_settle($1,0,0,1,'ok')", [first]);
   assert.equal(await book("direct"), null);
+  await ownerGroups(false);
+  assert.ok(await book("group", 100_000_000), "switched off: the others have all of the US$1"); assert.equal(await book("group"), null);
 });
 
 test("ASSISTANT the report form doesn't need the switch of the one-to-one answers", async () => {
@@ -184,5 +189,6 @@ test("ASSISTANT the report form has its own switch and its own US$0.20", async (
 test("ASSISTANT group spend also limits a first direct call", async () => {
   await enable();
   await db.query("INSERT INTO app.helper_ai_calls(purpose,reserved_nano) VALUES('group',899999999)");
-  assert.equal(await book("direct", 2), null); assert.ok(await book("direct")); assert.equal(await book("direct"), null);
+  await ownerGroups(true); assert.equal(await book("direct", 2), null); assert.ok(await book("direct")); assert.equal(await book("direct"), null);
+  await ownerGroups(false); assert.ok(await book("direct", 100_000_000), "switched off: the others have all of the US$1"); assert.equal(await book("direct"), null);
 });
