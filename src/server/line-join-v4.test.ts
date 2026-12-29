@@ -24,10 +24,14 @@ function joinStates() {
   return all;
 }
 
+/** PLT-74 ends the consent after its first sentence. Here the second is put back, so this file compares with the text of before either way. */
+const fullConsent = (html: string) => html.replace(/並接收通知。(?!仍可使用 Email 復原帳號。)/g, "並接收通知。仍可使用 Email 復原帳號。")
+  .replace(/receive its notifications\.(?! Email recovery remains available\.)/g, "receive its notifications. Email recovery remains available.");
+
 test("without Brand 4.0 every state is byte for byte the text of before", () => {
   const hash = createHash("sha256");
   let count = 0;
-  for (const locale of ["zh-TW", "en"] as const) for (const { config } of joinStates()) { hash.update(inviteJoinPanel(config, locale) ?? "null"); count++; }
+  for (const locale of ["zh-TW", "en"] as const) for (const { config } of joinStates()) { hash.update(fullConsent(inviteJoinPanel(config, locale) ?? "null")); count++; }
   assert.equal(count, 2232);
   // Taken from the file at main 302b9ea3e, before the 4.0 look existed.
   assert.equal(hash.digest("hex"), "35ca59bae73545e380d8c111d7ff4263b3deab8ae6bd523e9903eeb6fb2676b5");
