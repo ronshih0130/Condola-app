@@ -12,8 +12,10 @@ test("房間資料: the price follows the chosen way, what was typed comes back,
     const option=value=>({value,label:value||'none'});
     window.sent=[];
     const save=async form=>{window.sent.push(['electricity','rate','rateReason'].map(name=>form.getAll(name).join('|')));return {state:'saved'}};
-    createRoot(document.getElementById('root')).render(<Mgt178RoomFacts locale="zh-TW" kind="room" id="r" facts={[]} values={values} showRent editable
-      roomTypes={[option('suite')]} electricity={['','by_reading','shared','tenant_direct'].map(option)} save={save}/>);`, resolveDir: process.cwd(), loader: "tsx" },
+    const root=createRoot(document.getElementById('root'));
+    window.land=(way,ways)=>root.render(<Mgt178RoomFacts locale="zh-TW" kind="room" id="r" facts={[]} values={{...values,electricity:way}} showRent editable
+      roomTypes={[option('suite')]} electricity={ways.map(option)} save={save}/>);
+    window.land('by_reading',['','by_reading','shared','tenant_direct']);`, resolveDir: process.cwd(), loader: "tsx" },
   bundle: true, write: false, platform: "browser", jsx: "automatic", logLevel: "silent", define: { "process.env.NODE_ENV": '"test"' },
   plugins: [appReact, { name: "stubs", setup(b) {
     b.onResolve({ filter: /mgt178-actions$|mgt172-actions$|^next\/navigation$/ }, args => ({ path: args.path, namespace: "stub" }));
@@ -40,6 +42,11 @@ test("房間資料: the price follows the chosen way, what was typed comes back,
   await rate.fill("9"); await reason.fill("typed"); await choice.selectOption("shared"); await submit(2);
   // Hidden after a wrong price: no error is left that nobody can see.
   await open(); await rate.fill("abc"); await page.getByTestId("mgt178-save").click(); await expect(page.locator("#mgt178-rate-error")).toBeVisible();
-  await choice.selectOption("tenant_direct"); await submit(3);
+  await choice.selectOption("tenant_direct"); await expect(page.getByTestId("mgt178-fix")).toHaveCount(0); await submit(3);
   assert.deepEqual(await page.evaluate("window.sent"), [["by_reading", "8", "typed"], ["shared", "5", "stored"], ["tenant_direct", "5", "stored"]]);
+  // Opened again before the page has the saved values: the choice on screen stays the one that is sent, never 未設定.
+  await open(); await page.evaluate("window.land('shared',['','submeter','shared','tenant_direct'])");
+  await expect(choice).toHaveValue("by_reading"); await submit(4);
+  assert.equal(await page.evaluate("window.sent[3][0]"), "by_reading");
+  await open(); await expect(choice).toHaveValue("shared"); await expect(rate).toHaveCount(0);
 });
