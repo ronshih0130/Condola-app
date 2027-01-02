@@ -1,8 +1,11 @@
 import type { LineEnv } from "../config";
+import { startLink } from "../group-link";
 import { providerUserHash } from "../identity-hash";
 import type { LineReplyMessage } from "../transport";
+import { createOwnerReader } from "../owner-group/read";
+import { createOwnerGroup, type OwnerGroupResponder } from "../owner-group/respond";
 import type { WebhookEvent } from "../webhook";
-import { helperWindow } from "./config";
+import { groupsEnding, helperWindow, ownerGroupsLive } from "./config";
 import { createAiExtract } from "./ai-extract";
 import type { ExtractRepair } from "./extract";
 import { readHelperEvent, type HelperEvent } from "./events";
@@ -14,8 +17,10 @@ import { helperStore, type HelperStore } from "./store";
 /** LINE reports an unsend once, so deleting our copy is tried again after these waits. */
 export const FORGET_WAITS_MS = [0, 500, 2000, 5000];
 export type HelperChannel = { channelId: string; providerId: string; identityPepper: string; destination: string };
-/** What to reply with. `accepted` runs only after LINE took that reply. */
-export type HelperAnswer = { messages: readonly LineReplyMessage[]; accepted?: () => Promise<void> };
+/** What to reply with. `still` is asked right before it is sent: anything but true sends nothing. `accepted` runs only after LINE took that reply. */
+/** unread = we couldn't ask whose group this is, so nobody looks at the words. */
+export type HelperAnswer = { unread?: true; messages: readonly LineReplyMessage[]; still?: () => Promise<boolean>; accepted?: () => Promise<void>;
+  /** What may wait until every event of the delivery is answered, and only if LINE took this reply. */ after?: (readBy: number) => Promise<void> };
 /** It has no way to send anything: the webhook owns the one reply. */
 export type HelperResponder = {
   /** `readBy` = until when words may still be read, shared by all events of one delivery. */
@@ -23,6 +28,8 @@ export type HelperResponder = {
 };
 export type HelperDeps = {
   env?: LineEnv; now?: () => Date; store?: HelperStore;
+  /** Asked first: a group of owners is never a group of tenants. */
+  owners?: OwnerGroupResponder;
   /** Reads a tenant's words into the four fields. The built-in one asks the model, and answers "unavailable" without a key. */
   extract?: ExtractRepair; extractWaitMs?: number; forgetWaitsMs?: readonly number[];
   log?: (code: string) => void;
@@ -52,14 +59,26 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
     if (await keepTrying(() => store.speaker(channel.channelId, group, person, when), "speaker_not_saved") === "outsider") log("paused");
   };
 
-  async function answer(event: HelperEvent, channel: HelperChannel, fresh: boolean, readBy: number | undefined, onAccepted: Where["onAccepted"]): Promise<LineReplyMessage[]> {
+  const owners = deps.owners ?? createOwnerGroup({ log, keep: keepTrying, read: createOwnerReader({ env: deps.env, log: deps.log }), startLink: token => startLink(token, deps.env) });
+
+  async function answer(event: HelperEvent, open: boolean, channel: HelperChannel, fresh: boolean, readBy: number | undefined, onAccepted: Where["onAccepted"], onStill: (still: () => Promise<boolean>) => void, onAfter: (after: HelperAnswer["after"]) => void): Promise<readonly LineReplyMessage[]> {
     const group = groupHash(channel.providerId, event.groupId, channel.identityPepper);
     const person = event.userId ? providerUserHash(channel.providerId, event.userId, channel.identityPepper) : null;
     const at: Where = { channelId: channel.channelId, pepper: channel.identityPepper, group, person, readBy, onAccepted };
-    if (event.kind === "leave") { await store.left(channel.channelId, group); return []; }
+    const people = event.kind === "joined" || event.kind === "parted" ? event.people.map(one => providerUserHash(channel.providerId, one, channel.identityPepper)) : [];
+    const tenants = (deps.env ?? process.env).CONDOLA_ENV === "staging";
+    const given = (said: HelperAnswer) => { if (said.accepted) onAccepted(said.accepted); if (said.still) onStill(said.still); onAfter(said.after); return said.messages; };
+    const owned = await owners(event, { channelId: channel.channelId, group, person, people, pepper: channel.identityPepper, readBy }, fresh);
+    // Groups of tenants are on staging only: elsewhere nothing below this line runs, not even a note. Whether a group is one of owners only the database knows, so that is asked before.
+    if (!tenants) return owned ? given(owned) : [];
+    // LINE tells it once: the draft from the old words goes, and an outsider pauses the group. Neither needs the words.
+    if (owned?.unread && event.kind === "edit") await forget(event.messageId, true, at);
+    if (owned?.unread && event.kind === "message" && person) await seen(channel, group, person, event.at);
+    if (owned) return given(owned);
+    if (!open && (event.kind === "joined" || event.kind === "parted")) return [];
+    if (event.kind === "leave") { await store.left(channel.channelId, group, event.at); return []; }
     // LINE gives no reply to an unsend. Our copy goes even when LINE repeats the event.
     if (event.kind === "unsend") { await forget(event.messageId, false, at); return []; }
-    const people = event.kind === "joined" || event.kind === "parted" ? event.people.map(one => providerUserHash(channel.providerId, one, channel.identityPepper)) : [];
     if (event.kind === "parted") { await keepTrying(() => store.parted(channel.channelId, group, people, event.at), "parted_not_saved"); return []; }
     if (!fresh) return [];
     if (event.kind === "seen") { if (person) await seen(channel, group, person, event.at); return []; }
@@ -72,7 +91,7 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
     if (event.kind === "message") {
       const phrase = normalizePhrase(event.text);
       if (phrase) {
-        const code = person ? await store.redeem(channel.channelId, group, person, phraseHash(phrase)) : "no_user_id";
+        const code = person ? await store.redeem(channel.channelId, group, person, phraseHash(phrase), event.at) : "no_user_id";
         if (code === "linked") return report.linked(at);
         log(`phrase_${code}`);
         return [];
@@ -82,18 +101,19 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
   }
 
   const read = (raw: WebhookEvent, channel: HelperChannel) => {
-    const env = deps.env ?? process.env, open = helperWindow(env, deps.now?.() ?? new Date()) !== null;
-    // Deleting goes on after the test: an unsent message and a left group are still handled on staging. Neither gets a reply.
-    if (!open && !(env.CONDOLA_ENV === "staging" && (raw.type === "unsend" || raw.type === "leave"))) return null;
-    return readHelperEvent(raw, channel.destination);
+    const env = deps.env ?? process.env, open = helperWindow(env, deps.now?.() ?? new Date()) !== null || ownerGroupsLive(env);
+    // After the test, or once production is closed, these are still handled: deleting, and that somebody joined or left a group of owners, which LINE tells only once. No reply.
+    if (!open && !(groupsEnding(env) && ["unsend", "leave", "memberJoined", "memberLeft"].includes(raw.type))) return null;
+    const event = readHelperEvent(raw, channel.destination);
+    return event && { event, open };
   };
   return {
     async answer(raw, channel, fresh, readBy) {
-      const event = read(raw, channel);
-      if (!event) return { messages: [] };
-      let accepted: (() => Promise<void>) | undefined;
-      const messages = (await answer(event, channel, fresh, readBy, run => { accepted = run; })).slice(0, HELPER_REPLY_MAX);
-      return { messages, ...(accepted ? { accepted } : {}) };
+      const known = read(raw, channel);
+      if (!known) return { messages: [] };
+      let accepted: (() => Promise<void>) | undefined, still: (() => Promise<boolean>) | undefined, after: HelperAnswer["after"];
+      const messages = (await answer(known.event, known.open, channel, fresh, readBy, run => { accepted = run; }, run => { still = run; }, run => { after = run; })).slice(0, HELPER_REPLY_MAX);
+      return known.open ? { messages, ...(still ? { still } : {}), ...(accepted ? { accepted } : {}), ...(after ? { after } : {}) } : { messages: [] };
     },
   };
 }

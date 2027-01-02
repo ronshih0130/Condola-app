@@ -5,7 +5,7 @@ import { REPAIR_WORDS } from "./words";
 /** Longer reports go to the form: nobody describes one repair in more than this. */
 export const AI_TEXT_MAX = 500;
 const HIDDEN = "〇", HAN = "\\p{Script=Han}", NUMBER = "[0-9一二三四五六七八九十百兩]+";
-const plain = (text: string) => text.normalize("NFKC").replace(/[\u200b-\u200f\u2060\ufeff]/g, "");
+export const plain = (text: string) => text.normalize("NFKC").replace(/[\u200b-\u200f\u2060\ufeff]/g, "");
 const clauses = (text: string) => text.match(/[^，。,!?！？；;、\n]+[，。,!?！？；;、\n]*/g) ?? [];
 /** The same, also at a space between Chinese words: many people type a space instead of a comma. */
 const pieces = (text: string) => clauses(text).flatMap(clause => clause.split(/(?<=\p{Script=Han}\s+)(?=\p{Script=Han})/u));
@@ -29,51 +29,70 @@ const ENTRY = new RegExp([
 const AWAY = /不在|沒人|沒有人|不用等|不必等/;
 /** Next to any "nobody is home", 「直接來修」 is leave to enter too. */
 const ALONE = /(?:直接|自己|自行)[^，。]{0,3}(?:來|修|處理|弄)/;
+/** Money that came in is no visitor: 「請看錢進來了沒」, 「確認錢有沒有進來」. 「付錢進來修」 is one. */
+const MONEY_IN = /(?<=^|[\s\p{P}]|確認|[看查問]|道|月|我的|一下|匯的|轉的)(?:錢|款項?|租金|房租)(?:有沒有|有|都|已經|是否|還沒)?進[來去](?=[了沒嗎]|[\s\p{P}]|$)/gu;
 /** 「週末不在」 rules a time out. 「我不在」 without a time is about being let in while nobody is home. */
-const entry = (clause: string) => ENTRY.test(clause) || AWAY.test(clause) && ![WEEKEND, WEEKDAY, DAY, EVENING, CLOCK].some(time => time.test(clause));
+const entry = (clause: string) => ENTRY.test(clause.replace(MONEY_IN, "")) || AWAY.test(clause) && ![WEEKEND, WEEKDAY, DAY, EVENING, CLOCK].some(time => time.test(clause));
 
 // ---- PLT-42-AC2: what a tenant may type but the model never gets ----
-const SURNAME = "(?:歐陽|司馬|上官|諸葛|張簡|范姜|[陳林黃張李王吳劉蔡楊許鄭謝洪郭邱曾廖賴徐周葉蘇莊呂江何蕭羅潘簡朱鍾鐘游彭詹胡施沈余盧梁趙顏柯翁魏孫戴范方宋鄧杜傅侯曹薛丁卓阮馬董唐藍石蔣古紀姚馮程湯黎田康姜汪鄒尤巫涂龔嚴韓袁童陸夏柳邵錢伍倪駱甘])";
-const NICK = `[小阿]${HAN}`, NAME = `${SURNAME}(?!便|法|時)${HAN}{1,2}`, LATIN = "[A-Za-z][A-Za-z.'-]*(?: [A-Z][A-Za-z.'-]*)?";
-const HIDE: [RegExp, string][] = ([
+export const SURNAME = "(?:歐陽|司馬|上官|諸葛|張簡|范姜|[陳林黃張李王吳劉蔡楊許鄭謝洪郭邱曾廖賴徐周葉蘇莊呂江何蕭羅潘簡朱鍾鐘游彭詹胡施沈余盧梁趙顏柯翁魏孫戴范方宋鄧杜傅侯曹薛丁卓阮馬董唐藍石蔣古紀姚馮程湯黎田康姜汪鄒尤巫涂龔嚴韓袁童陸夏柳邵錢伍倪駱甘高溫白連])";
+/** Words that begin like a family name: 謝謝, 馬桶, 周三. */
+export const NO_NAME = "(?!謝謝|馬[桶上]|方[便法向才案面]|何[時必況處]|許[多久]|曾經|簡[單訊]|嚴[重格]|[黃藍][色燈]|石頭|夏[天季]|顏色|程[度式]|施工|古早|余額|[週周][一二三四五六日天末圍]|江湖|康復|錢|石[膏英]|馬[達克賽]|藍[芽牙]|游泳|羅馬|方[塊格形]|高[雄鐵中低度速溫樓壓分音級興]|張[桌椅床收單紙]|鐘點|余下|溫[度水泉控差熱]|白[色天蟻鐵板線燈牆膠紙光]|連[續假絡結接線同帶我也這一])";
+const NICK = `[小阿]${HAN}`, NAME = `${NO_NAME}${SURNAME}(?!便|法|時)${HAN}{1,2}`, LATIN = "[A-Za-z][A-Za-z.'-]*(?: [A-Z][A-Za-z.'-]*)?";
+const rules = (sources: string[]): [RegExp, string][] => sources.map(source => [new RegExp(source, "giu"), HIDDEN]);
+/** Links, accounts, names and addresses. The assistant's reader (server/assistant/clean.ts) uses these too. */
+export const PEOPLE_AND_PLACES = rules([
   "https?:\\/\\/\\S+|www\\.\\S+",
   "[^\\s@，。]+@[^\\s@，。]+\\.[A-Za-z]{2,}", "@\\S+",
-  "(?:line|賴)\\s*(?:id|帳號)?\\s*[:是]?\\s*[a-z0-9][\\w.-]{2,}", "(?<![a-z])(?:微信|wechat|ig|instagram|telegram|tg)\\s*(?:id|帳號)?\\s*[:是]?\\s*[a-z0-9][\\w.-]{2,}", "(?<![a-z])id\\s*[:是]?\\s*[a-z0-9][\\w.-]{2,}",
+  "(?:line|賴)\\s*(?:id|帳號)?\\s*[:是]?\\s*[a-z0-9][\\w.-]{2,}", "(?<![a-z])(?:微信|wechat|instagram|telegram|(?:ig|tg)(?![a-z]))\\s*(?:id|帳號)?\\s*[:是]?\\s*[a-z0-9][\\w.-]{2,}", "(?<![a-z])id\\s*[:是]?\\s*[a-z0-9][\\w.-]{2,}",
   // Names: before a title, after an introduction, or a surname where a person is named.
   `(?:歐陽|司馬|上官|諸葛|張簡|范姜)?${HAN}{1,3}(?=先生|小姐|太太|女士)`,
   `${SURNAME}(?=師傅|老師|阿姨|伯伯|叔叔|大哥|大姐|媽媽|爸爸|經理|室友)`,
-  `(?<=(?:我叫|名叫|姓名|名字)(?:是|叫)?[:是]?\\s*)(?:${LATIN}|(?:歐陽|司馬|上官|諸葛|張簡|范姜)?${HAN}{2,3})`,
+  `(?<=(?:我叫|名叫|姓名|名字)(?:是|叫)?[:是]?\\s*)(?![是叫什誰哪])(?:${LATIN}|(?:歐陽|司馬|上官|諸葛|張簡|范姜)?${HAN}{2,3})`,
   `(?<=我是\\s*)(?:${LATIN}|${NAME}|${NICK})`, `(?<=[敝我]姓)${HAN}{1,2}`, `(?<=my name is )${LATIN}`, `(?<=叫我)(?:${LATIN}|${HAN}{1,3})(?=就好|即可|就可以)`,
-  `(?<=(?:聯絡人|報修人|承租人|租客|室友|鄰居|屋主|師傅|朋友|同事|男友|女友|老公|老婆|找|聯絡|聯繫|通知)(?:是|叫|:)*\\s*)(?:${NAME}|${NICK})`,
+  `(?<=(?:聯絡人|報修人|承租人|[租房]客|室友|鄰居|屋主|師傅|朋友|同事|同學|老闆|男友|女友|老公|老婆|太太|媽|爸|哥|姊|姐|弟|妹|兒子|女兒|阿姨|叔叔|找|聯絡|聯繫|通知)(?:是|叫|:)*\\s*)(?:${NAME}|${NICK})`,
+  // The name on a bank account. Only what begins like a family name: 「戶名多少」 and 「戶名改了嗎」 are questions.
+  `(?<=(?:戶名|帳戶名稱|[收受匯付存]款人|轉帳人)(?:姓名)?(?:是|為|叫|:)*\\s*)(?:${LATIN}|${NO_NAME}${SURNAME}${HAN}{1,2})`,
+  // Banks hide a part of it: 林○文.
+  `${NO_NAME}${SURNAME}(?:[○*]${HAN}{0,2}|[〇Oox×]${HAN}{1,2})`,
   // Addresses: a road (not 網路, 電路, 水路…), a city or district, a named building, a floor, a room.
   `${HAN}{2}[市縣]${HAN}{1,3}[區鄉鎮市]`, `${HAN}{1,2}(?<![社園地衣物廚浴機雜工客分藏廳箱台臺餐休室用])區(?!域|分|塊)`, `${HAN}{2}(?<![城超夜菜都門家冰故老])[市縣鄉鎮](?!場|區|政)`,
   "(?<![陽窗平])(?:[台臺][北中南東]|新北|桃園|高雄|基隆|新竹|苗栗|彰化|南投|雲林|嘉義|屏東|宜蘭|花蓮)[市縣]?",
   `${HAN}{1,4}(?:路|街|大道)(?:${NUMBER}段)?(?:${NUMBER}[巷弄號樓](?:之${NUMBER})?)+`,
   `${HAN}{1,4}(?<![網線電水管迴回馬走上一短通迷道半鐵氣油瓦])(?:路|街|大道)(?!由|燈|邊|人|過|口)(?:${NUMBER}段)?`,
   `${HAN}{2,4}(?=社區|公寓|大廈|華廈|大樓)`,
-  `(?<!月|[0-9])(?:[0-9]+-)?${NUMBER}\\s*號(?!\\s*(?:開始|起|早上|晚上|下午|中午|那天|之?後|之?前|左右))(?:之${NUMBER})?`, `${NUMBER}\\s*(?:巷|弄|樓|室|棟)(?:之${NUMBER})?`,
+  `${NUMBER}\\s*(?:巷|弄|樓|室|棟)(?:之${NUMBER})?`,
   "(?<![A-Za-z0-9])[0-9]{1,3}[A-Za-z](?![A-Za-z0-9])", "(?<![A-Za-z0-9])[A-Za-z]-?[0-9]{0,4}\\s*[房室棟座戶]",
-  // Amounts and long numbers, also in Chinese digits.
+]);
+const HOUSE_NUMBERS = rules([`(?<!月|[0-9])(?:[0-9]+-)?${NUMBER}\\s*號(?!\\s*(?:開始|起|早上|晚上|下午|中午|那天|之?後|之?前|左右))(?:之${NUMBER})?`]);
+// Amounts and long numbers, also in Chinese digits.
+const NUMBERS = rules([
   "(?:NT|\\$)+\\s*[0-9][0-9,]*", "[0-9][0-9,]*\\s*(?:元|塊錢|萬|千)", "[一二三四五六七八九十百兩千萬]+\\s*(?:元|塊錢)", "[一二三四五六七八九十百兩千萬]{2,}\\s*塊",
   "[一二三四五六七八九十兩][千萬][一二三四五六七八九十百千兩]*", "[一二三四五六七八九兩]百[一二三四五六七八九十]*",
   "[0-9](?:[\\s-]?[0-9]){2,}", "[零○〇一二三四五六七八九壹貳參肆伍陸柒捌玖](?:[\\s-]?[零○〇一二三四五六七八九壹貳參肆伍陸柒捌玖]){6,}",
-]).map(source => [new RegExp(source, "giu"), HIDDEN]);
+]);
+const HIDE = [...PEOPLE_AND_PLACES, ...HOUSE_NUMBERS, ...NUMBERS];
 
-/** The only words that leave our server, and whether a sentence about being let in was kept back. Null = nothing left to read, or too long. */
-export function forAi(text: string): { words: string | null; entry: boolean } {
-  const all = plain(text).replace(/[<>]/g, " ");
-  // Before the rules run: some single characters become six.
-  if ([...all].length > 2 * AI_TEXT_MAX) return { words: null, entry: false };
+/** Leaves out every sentence that could be leave to enter; `held` = there was one. */
+export function withoutEntry(all: string): { text: string; held: boolean } {
   const away = AWAY.test(all) || /不會在家|沒有?在家/.test(all), kept: string[] = [];
   let held = false;
   for (const clause of clauses(all)) {
     const parts = pieces(clause), rest = parts.filter(part => !entry(part) && !(away && ALONE.test(part)));
     // Once more without the spaces, so that 「自己 進來」 is seen as one sentence.
-    const open = ENTRY.test(rest.join("").replace(/\s/g, ""));
+    const open = ENTRY.test(rest.join("").replace(/\s/g, "").replace(MONEY_IN, ""));
     if (open || rest.length < parts.length) held = true;
     if (!open) kept.push(rest.join(""));
   }
-  let value = kept.join("");
+  return { text: kept.join(""), held };
+}
+/** The only words that leave our server, and whether a sentence about being let in was kept back. Null = nothing left to read, or too long. */
+export function forAi(text: string): { words: string | null; entry: boolean } {
+  const all = plain(text).replace(/[<>]/g, " ");
+  // Before the rules run: some single characters become six.
+  if ([...all].length > 2 * AI_TEXT_MAX) return { words: null, entry: false };
+  const { text: open, held } = withoutEntry(all);
+  let value = open;
   for (const [pattern, to] of HIDE) value = value.replace(pattern, to);
   value = value.replace(/[^\S\n]+/g, " ").trim();
   return { words: /\p{L}/u.test(value.replaceAll(HIDDEN, "")) && [...value].length <= AI_TEXT_MAX ? value : null, entry: held };

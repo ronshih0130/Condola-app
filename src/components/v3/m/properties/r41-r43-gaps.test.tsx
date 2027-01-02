@@ -95,10 +95,10 @@ test("P-4 (MGT-173-AC3): page 物件資料／補屋主 and the /m/properties cou
   assert.deepEqual(missingPropertyItems([facts("A", { addressReady: false, propertyAddressReady: false, floorReady: false })], "p", false, false, true),
     [{ key: "address", href: "/m/units/whole/A" }], "P4_FLOOR_MISSING_AT_UNIT");
   // One current-owner rule in all three readers.
-  const rule = "AND po.is_primary AND c.archived_at IS NULL\n     AND po.effective_from<=current_date AND (po.effective_to IS NULL OR po.effective_to>current_date)";
+  const rule = "AND po.is_primary AND c.archived_at IS NULL\n     AND po.effective_from<=(SELECT (now() AT TIME ZONE timezone)::date FROM public.organizations WHERE id = po.org_id) AND (po.effective_to IS NULL OR po.effective_to>(SELECT (now() AT TIME ZONE timezone)::date FROM public.organizations WHERE id = po.org_id))";
   assert.ok(PROPERTY_SQL.includes(rule), "P4_SAME_OWNER_RULE page");
-  assert.match(roomFactsSql({} as never), /po\.is_primary AND c\.archived_at IS NULL\s+AND po\.effective_from<=current_date AND \(po\.effective_to IS NULL OR po\.effective_to>current_date\)/, "P4_SAME_OWNER_RULE list");
-  assert.match(PROPERTY_ROOMS_SQL, /po\.is_primary AND c\.archived_at IS NULL\s+AND po\.effective_from<=current_date AND \(po\.effective_to IS NULL OR po\.effective_to>current_date\)\) AS "ownerReady"/, "P4_SAME_OWNER_RULE rows");
+  assert.match(roomFactsSql({} as never), /po\.is_primary AND c\.archived_at IS NULL\s+AND po\.effective_from<=\(SELECT \(now\(\) AT TIME ZONE timezone\)::date FROM public\.organizations WHERE id = po\.org_id\) AND \(po\.effective_to IS NULL OR po\.effective_to>\(SELECT \(now\(\) AT TIME ZONE timezone\)::date FROM public\.organizations WHERE id = po\.org_id\)\)/, "P4_SAME_OWNER_RULE list");
+  assert.match(PROPERTY_ROOMS_SQL, /po\.is_primary AND c\.archived_at IS NULL\s+AND po\.effective_from<=\(SELECT \(now\(\) AT TIME ZONE timezone\)::date FROM public\.organizations WHERE id = po\.org_id\) AND \(po\.effective_to IS NULL OR po\.effective_to>\(SELECT \(now\(\) AT TIME ZONE timezone\)::date FROM public\.organizations WHERE id = po\.org_id\)\)\) AS "ownerReady"/, "P4_SAME_OWNER_RULE rows");
   assert.match(PROPERTY_ROOMS_SQL, /nullif\(btrim\(t\.floor\),''\) IS NOT NULL AS "floorReady"/);
   assert.match(readFileSync("src/server/mgt175-lists.ts", "utf8"), /missingPropertyItems\(rows,id,head\.moneyMissing,!head\.owner,head\.address!==""\)/);
 });

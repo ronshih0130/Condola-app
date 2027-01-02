@@ -176,12 +176,12 @@ test("B042B_OWNER_BECOMES_PRIMARY: when the old primary owner is archived or end
     const oldOwner = await ownerContact(ORG_ID);
     const made = await createPropertyV3(admin, input({ owner: { mode: "existing", id: oldOwner } }));
     if (retire === "archive") await db.query(`UPDATE contacts SET archived_at=now() WHERE id=$1`, [oldOwner]);
-    else await db.query(`UPDATE property_owners SET effective_from=current_date-10, effective_to=current_date-1 WHERE property_id=$1`, [made.propertyId]);
+    else await db.query(`UPDATE property_owners SET effective_from=(now() AT TIME ZONE 'Asia/Taipei')::date-10, effective_to=(now() AT TIME ZONE 'Asia/Taipei')::date-1 WHERE property_id=$1`, [made.propertyId]);
     const chosen = await ownerContact(ORG_ID);
     await createPropertyV3(admin, input({ name: "", existingPropertyId: made.propertyId, owner: { mode: "existing", id: chosen } }));
     const current = (await db.query<{ id: string }>(
       `SELECT owner_contact_id::text AS id FROM property_owners
-        WHERE property_id=$1 AND is_primary AND effective_from<=current_date AND (effective_to IS NULL OR effective_to>=current_date)`, [made.propertyId])).rows;
+        WHERE property_id=$1 AND is_primary AND effective_from<=(now() AT TIME ZONE 'Asia/Taipei')::date AND (effective_to IS NULL OR effective_to>=(now() AT TIME ZONE 'Asia/Taipei')::date)`, [made.propertyId])).rows;
     assert.deepEqual(current, [{ id: chosen }], `B042B_OWNER_BECOMES_PRIMARY (${retire})`);
     assert.equal(await count(`SELECT count(*) AS n FROM property_owners WHERE property_id=$1 AND is_primary`, [made.propertyId]), 1, `B042B_OWNER_BECOMES_PRIMARY one primary (${retire})`);
   }
@@ -226,10 +226,10 @@ test("B042B_EDIT_LEGACY_STILL_REQUIRED: a room with a 房型, or a property with
 test("B042B_REPICK_ENDED_OWNER_ONE_PRIMARY: re-picking the owner whose own link ended leaves exactly one primary row, the current one", async () => {
   const ownerId = await ownerContact(ORG_ID);
   const made = await createPropertyV3(admin, input({ owner: { mode: "existing", id: ownerId } }));
-  await db.query(`UPDATE property_owners SET effective_from=current_date-10, effective_to=current_date-1 WHERE property_id=$1`, [made.propertyId]);
+  await db.query(`UPDATE property_owners SET effective_from=(now() AT TIME ZONE 'Asia/Taipei')::date-10, effective_to=(now() AT TIME ZONE 'Asia/Taipei')::date-1 WHERE property_id=$1`, [made.propertyId]);
   await createPropertyV3(admin, input({ name: "", existingPropertyId: made.propertyId, owner: { mode: "existing", id: ownerId } }));
   const primaries = (await db.query<{ id: string; current: boolean }>(
-    `SELECT owner_contact_id::text AS id, (effective_from<=current_date AND (effective_to IS NULL OR effective_to>=current_date)) AS current
+    `SELECT owner_contact_id::text AS id, (effective_from<=(now() AT TIME ZONE 'Asia/Taipei')::date AND (effective_to IS NULL OR effective_to>=(now() AT TIME ZONE 'Asia/Taipei')::date)) AS current
        FROM property_owners WHERE property_id=$1 AND is_primary`, [made.propertyId])).rows;
   assert.deepEqual(primaries, [{ id: ownerId, current: true }], "B042B_REPICK_ENDED_OWNER_ONE_PRIMARY");
 });

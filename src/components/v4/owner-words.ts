@@ -21,13 +21,13 @@ export function ownerDate(value: string | null, locale: Locale, calendar: Calend
 export const nextLeaseWords = (next: NextLease, locale: Locale, calendar: CalendarMode = "gregorian") =>
   next.waitingFor ? nextLeaseText(next, locale, calendar) : comma(brandV3OwnerUnitsCopy(locale).signed(ownerDate(next.startDate, locale, calendar).replace(/(\/\d+)$/, "$1 ")));
 
-export function monthWords(month: OwnerUnitMonth, currency: string | null, locale: Locale) {
-  const text = monthStatusText(month, currency, locale);
+export function monthWords(month: OwnerUnitMonth, currency: string | null, locale: Locale, calendar?: CalendarMode) {
+  const text = monthStatusText(month, currency, locale, calendar, value => ownerDate(value, locale, calendar));
   return text && comma(text);
 }
 export function rowWords(row: OwnerUnitRow, locale: Locale, calendar?: CalendarMode) {
   const next = shownNext(row);
   if (next) return nextLeaseWords(next, locale, calendar);
-  const text = statusText(row, locale, calendar);
+  const text = statusText(row, locale, calendar, value => ownerDate(value, locale, calendar));
   return text && comma(text);
 }

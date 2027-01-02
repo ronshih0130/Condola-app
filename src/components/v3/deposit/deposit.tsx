@@ -5,7 +5,7 @@ import Link from "@/components/link";
 import { R3MO_COPY as copy } from "../../../i18n/lanes/brand-v3-r3mo";
 import { mgt195Copy } from "../../../i18n/lanes/brand-v3-mgt195";
 import { mgt224Copy } from "../../../i18n/lanes/brand-v3-mgt224";
-import { checkTopupAmount, depositRecordable, topupDay, topupMoney } from "../../../lib/deposit-topup";
+import { checkTopupAmount, dateIn, depositRecordable, topupDay, topupMoney } from "../../../lib/deposit-topup";
 import { blockImplicitEnter, ImplicitSubmitSink } from "../../form-enter";
 import type { ReceiptAnswer, ReceiptForm, ReceiptCommand } from "../../../server/b011-receipts";
 
@@ -18,7 +18,7 @@ export type ReceiptRow = {
 };
 export type ReceiptView = {
   status: "ready"; amountMinor: string; agreedMinor: string; currency: string;
-  sourceRevision: string; receipts: ReceiptRow[]; lease: { address: string; tenant: string; start: string; state: string; minorUnit: number };
+  companyZone?: string; sourceRevision: string; receipts: ReceiptRow[]; lease: { address: string; tenant: string; start: string; state: string; minorUnit: number };
   /** MGT-195-AC3: a paid bill with a deposit that is not recorded in full. */
   paidDepositBill?: { month: string | null; amountMinor: string };
   /** MGT-224-AC5: the part of the agreed deposit that is on no bill and won't be billed by itself. */
@@ -29,7 +29,6 @@ type Props = { initial: ReceiptAnswer; leaseId: string;
 const methods = { bank_transfer: "轉帳", cash: "現金", other: "其他" } as const;
 const endpoint = "/api/deposit-receipts";
 const freshId = () => crypto.randomUUID();
-const day = (date: string) => topupDay(date.slice(0, 10));
 const actor = (row: ReceiptRow) => row.actorName ?? "";
 const canRecord = depositRecordable;
 const openPart = (view: ReceiptView) => /^[1-9]\d*$/.test(view.billDeposit?.openMinor ?? "");
@@ -199,7 +198,17 @@ export function DepositView({ initial, leaseId, apart }: Props) {
   }
   const groups = view ? receiptHeads(view.receipts) : [];
   const difference = view ? BigInt(view.agreedMinor) - BigInt(view.amountMinor) : BigInt(0);
-  const revisions = (group: ReceiptRow[]) => group.map(row => <p key={row.revision}>{day(row.createdAt)}・{actor(row)}・{money(row.amountMinor)} {row.eventType === "void" ? "作廢" : row.eventType === "correct" ? "更正" : "記錄"} {row.proofId && <a href={query + "&action=proof&intentId=" + encodeURIComponent(row.proofId)}>收款證明</a>}</p>);
+  // Only the history contains instants. The lease and receipt already carry calendar dates.
+  function historyDay(at: string) {
+    // An older response or an unsupported browser zone must still show the original instant.
+    if (!view?.companyZone) return at;
+    try { return topupDay(dateIn(view.companyZone, new Date(at))) || at; }
+    catch (error) {
+      if (error instanceof RangeError) return at;
+      throw error;
+    }
+  }
+  const revisions = (group: ReceiptRow[]) => group.map(row => <p key={row.revision}>{historyDay(row.createdAt)}・{actor(row)}・{money(row.amountMinor)} {row.eventType === "void" ? "作廢" : row.eventType === "correct" ? "更正" : "記錄"} {row.proofId && <a href={query + "&action=proof&intentId=" + encodeURIComponent(row.proofId)}>收款證明</a>}</p>);
   const parts = (due: ReactNode, kept: ReactNode) => apart ? <><div>{due}</div><section aria-labelledby="deposit-payments"><h2 id="deposit-payments">{"收款紀錄"}</h2>{kept}</section></> : <>{due}{kept}</>;
   const banner = conflict && <div className="v3-topup-warn" role="alert">{receiptConflictMessage(conflict.receipts)} <button type="button" className="btn sec" onClick={acceptLatest}>查看最新內容</button></div>;
   return <section className="v3-topup" data-testid="deposit-page">
@@ -214,18 +223,18 @@ export function DepositView({ initial, leaseId, apart }: Props) {
         <p className="v3-topup-kv"><span>約定押金</span><b>{money(view.agreedMinor)}</b></p>
         <p className="v3-topup-kv"><span>已收</span><b>{money(view.amountMinor)}</b></p>
         <p className="v3-topup-kv"><span>{difference < BigInt(0) ? "多收" : "還差"}</span><b>{money((difference < BigInt(0) ? -difference : difference).toString())}</b></p>
-        {(view.paidDepositBill || !openPart(view)) && (!apart || view.paidDepositBill || difference > BigInt(0)) && <p>{view.paidDepositBill ? mgt195Copy("zh-TW").depositTab(view.paidDepositBill.month ? Number(view.paidDepositBill.month.slice(5)) : null, money(view.paidDepositBill.amountMinor)) : `${day(start)} 起租。少收可以先存，之後再補記。`}</p>}
+        {(view.paidDepositBill || !openPart(view)) && (!apart || view.paidDepositBill || difference > BigInt(0)) && <p>{view.paidDepositBill ? mgt195Copy("zh-TW").depositTab(view.paidDepositBill.month ? Number(view.paidDepositBill.month.slice(5)) : null, money(view.paidDepositBill.amountMinor)) : `${topupDay(start)} 起租。少收可以先存，之後再補記。`}</p>}
         {openPart(view) && <p data-testid="deposit-open">{mgt224Copy("zh-TW").open(money(view.billDeposit!.openMinor))}</p>}</>, <>
         {!groups.length && <div className="deposit-empty"><p>尚無收到押金的紀錄。</p></div>}
         {groups.map(group => {
           const head = group[group.length - 1], original = group[0], voided = head.eventType === "void", current = voided ? group[group.length - 2] ?? original : head;
-          const label = <>{day(current.receivedOn)} 收到 {money(current.amountMinor)}</>;
+          const label = <>{topupDay(current.receivedOn)} 收到 {money(current.amountMinor)}</>;
           const proof = current.proofId && <a href={query + "&action=proof&intentId=" + encodeURIComponent(current.proofId)}>收款證明</a>;
           return <div className="deposit-row" key={head.receiptId}>
             <div><b>{voided ? <s>{label}</s> : label} {voided ? <span className="deposit-mute">已作廢</span> : head.revision > 1 ? <span className="deposit-mute">已更正</span> : null}</b>
               <p>{current.method ? methods[current.method] + "・" : ""}{actor(original)} 記錄</p>
               {receiptSourceLabel(head) && <p>{receiptSourceLabel(head)}</p>}
-              {voided ? <p>原因：{head.voidReason}・{actor(head)} {day(head.createdAt)} 作廢</p> : head.revision > 1 && <p>原本 {money(original.amountMinor)}，{actor(head)} {day(head.createdAt)} 更正</p>}
+              {voided ? <p>原因：{head.voidReason}・{actor(head)} {historyDay(head.createdAt)} 作廢</p> : head.revision > 1 && <p>原本 {money(original.amountMinor)}，{actor(head)} {historyDay(head.createdAt)} 更正</p>}
               {!apart && group.length > 1 && <details><summary>紀錄</summary>{revisions(group)}</details>}
               {!apart && proof}
             </div>

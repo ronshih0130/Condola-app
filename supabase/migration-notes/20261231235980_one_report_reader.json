@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "B-014 / PLT-60: the condition that lets an owner read a report moves out of app.statement_document into the private function app.owner_report_reader, word for word. Two places of the reviewed text (pinned by md5 before and after) call it. Arguments, answers and rights of app.statement_document stay; no table and no data changes. Needs 20261231235960."
+}

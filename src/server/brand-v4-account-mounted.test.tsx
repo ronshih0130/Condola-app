@@ -48,7 +48,7 @@ test("MGT-137 / PLT-61 account panels keep the original form submissions and fie
     bundle: true, write: false, platform: "browser", jsx: "automatic",
     define: { "process.env.NODE_ENV": '"test"', "process.env": "{}" }, alias: { "@": `${process.cwd()}/src` },
     plugins: [appReact, { name: "account-stubs", setup(b) {
-      b.onResolve({ filter: /(?:^|\/)server\/(?:auth-actions|staff-profile-actions|auth|b073-account)$|^next\/(?:navigation|link|headers)$/ },
+      b.onResolve({ filter: /(?:^|\/)server\/(?:auth-actions|staff-profile-actions|auth|b073-account|line\/staff-connect|line\/staff-connect-actions)$|^next\/(?:navigation|link|headers)$/ },
         ({ path }) => ({ path: path.split("/").at(-1)!, namespace: "stub" }));
       b.onLoad({ filter: /.*/, namespace: "stub" }, ({ path }) => ({ loader: "tsx", resolveDir: process.cwd(), contents:
         path === "navigation" ? "const router = { push: url => window.accountNavigate(url), replace: url => window.accountNavigate(url) }; export const useRouter = () => router;"
@@ -60,6 +60,7 @@ test("MGT-137 / PLT-61 account panels keep the original form submissions and fie
           : path === "headers" ? "export const cookies = () => { throw new Error('unexpected cookie read'); };"
           : path === "auth" ? 'export const CHALLENGE_COOKIE = "challenge";'
           : path === "b073-account" ? "export const accountRead = () => { throw new Error('unexpected account read'); };"
+          : path.startsWith("staff-connect") ? "export const staffLine = () => null, actionConnectStaffLine = () => {}, actionDisconnectStaffLine = () => {};"
           : path === "staff-profile-actions" ? `${sendStub} export const actionSaveStaffDisplayName = form => send("name", form);`
           : `${sendStub}
             export const actionBeginMfa = form => send("begin", form), actionConfirmMfa = form => send("code", form),

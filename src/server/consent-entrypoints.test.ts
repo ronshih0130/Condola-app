@@ -110,6 +110,7 @@ const openRoutes: Record<string, Record<string, string>> = {
   "api/vendor-account/issuer-type/route.ts": { POST: "B-065: account cookie identity plus current consent and an open workbench via vendorWorkbenchAccess, then the app.b065 account-session gateway; strict same-origin mutation" },
   "api/vendor-account/stamp/route.ts": { POST: "B-065 P2-A account cookie, current consent and open workbench; P1 vendor stamp gateway admits before input and re-admits generation save; strict same-origin mutation" },
   "api/vendor-estimate/route.ts": { POST: "B-026 scoped vendor token and flag gateway, no user session" },
+  "line-group/[token]/route.ts": { GET: "Public redirect behind the button in a LINE group of owners: to our page, or to the sign-in and then the page; asks only whether somebody is signed in and has accepted the current terms, says the same whatever the token is, reads no group and writes nothing" },
   "join/[token]/route.ts": { GET: "Public B-033 unit LINE invite landing; token in the path only, no account session, no outbound" },
   "signup/unit-qr/route.ts": { GET: "Static retired B-005 L1 page; no database, no account data, no token interpolation" },
   "api/signup/unit-qr/route.ts": { POST: "Always 404; no body read, no cookie, no identity or data access" },

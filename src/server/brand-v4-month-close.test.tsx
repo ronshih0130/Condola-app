@@ -122,8 +122,8 @@ async function page(v4: boolean, params: Record<string, string>, money = true) {
   const actor = { orgId: "org", userId: "user", locale: "zh-TW", kind: "staff" }, seen: Props[] = [], exports: { default?: (props: unknown) => Promise<React.ReactElement> } = {};
   const mocks: Record<string, unknown> = {
     "@/server/b017-custom-role-governance": { guardEffectiveSession: async (_: unknown, right: string) => { assert.equal(right, "month.close"); return actor; } }, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
-    "@/server/session": { getSession: async () => actor }, "@/server/b3-month-close": { monthCloseReadiness: async () => clear, monthToClose: async () => "2026-10" }, "@/server/report-left-over": { readMonthLeft: async () => [] },
-    "@/server/perms": { can: () => true }, "@/server/auth-actions": { actionCloseMonth: CLOSE }, "@/server/money": { taipeiToday: () => "2026-12-22" }, "@/server/db": {}, "@/server/org-guard": {},
+    "@/server/session": { getSession: async () => actor }, "@/server/b3-month-close": { currentCloseMonth: async () => "2026-12", monthCloseReadiness: async () => clear, monthToClose: async () => "2026-10" }, "@/server/report-left-over": { readMonthLeft: async () => [] },
+    "@/server/perms": { can: () => true }, "@/server/auth-actions": { actionCloseMonth: CLOSE }, "@/server/db": {}, "@/server/org-guard": {},
     "@/server/brand-v4": { pageBrandV4: async (org: string) => { assert.equal(org, "org"); return v4; } }, "@/server/nav-v3": { tabsFor: () => money ? [{ id: "money" }] : [] },
     "@/server/utility-reconciliation": { utilityReconciliation: async () => [run] }, "@/components/v4/month-close": { MonthCloseV4: (props: Props) => { seen.push(props); return <i data-v4 />; } },
   };

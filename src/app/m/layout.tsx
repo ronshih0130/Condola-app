@@ -15,6 +15,7 @@ import { companySwitchOn, loadShellV3, trialSwitchOn } from "@/server/company-sw
 import { staffBellV4 } from "@/server/staff-bell-v4";
 import { bankMenuOffV4 } from "@/server/bank-menu-v4";
 import { leaseListClosed } from "@/server/lease-menu";
+import { ownerGroupMenu } from "@/server/owner-group-setup";
 import { loadManagerChrome } from "@/server/queries";
 import { getSession } from "@/server/session";
 import { trialBannerFor } from "@/server/b056-trial";
@@ -69,7 +70,7 @@ export default async function ManagerLayout({ children }: { children: React.Reac
     // B-059 (GS-46): the 設定 › 單位分派 row needs brand_v3 AND maint_unit_assign (as its page does), and only for
     // admin and manager; a failed lookup hides it.
     const nav = { maintAssign: brandV3 === true && ["admin", "manager"].includes(session.customRole?.nativeRole ?? session.role ?? "")
-      ? await maintUnitAssignEnabledForOrg(session.orgId, orgId => companySwitchOn(orgId, "maint_unit_assign")) : false, leasesOff: await leaseListClosed(session), bankOff: await bankMenuOffV4(session) };
+      ? await maintUnitAssignEnabledForOrg(session.orgId, orgId => companySwitchOn(orgId, "maint_unit_assign")) : false, leasesOff: await leaseListClosed(session), ownerGroups: await ownerGroupMenu(session), bankOff: await bankMenuOffV4(session) };
     // /api/env accepts native staff roles; its null-key guard refuses assigned custom roles.
     return <ManagerShellV3 areas={areasFor(session, nav)} tabs={tabsFor(session, nav)}
       locale={session.locale} name={session.name} role={session.role} firm={firm.name}
