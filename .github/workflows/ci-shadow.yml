@@ -84,7 +84,7 @@ jobs:
     # so a hang fails at the step that hung, and the job cap only backs them up.
     timeout-minutes: 120
     env:
-      RLS_SHARDS: "3"
+      RLS_SHARDS: "2"
       DEMO_MODE: "true"
       CONDOLA_RLS_DISPOSABLE: "YES"
       WRANGLER_SEND_METRICS: "false"
