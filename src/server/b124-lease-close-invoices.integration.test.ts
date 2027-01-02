@@ -72,7 +72,7 @@ test("MGT-157-AC1/AC5: ending a lease changes no invoice", async () => {
 
 test("MGT-157-AC1/AC5: terminating a lease changes no invoice (trg_lease_close_end_date only fills end_date)", async () => {
   await db.query(`UPDATE leases SET end_date=NULL WHERE id=$1`, [lease]).catch(() => undefined);
-  await assertUnchanged(async () => { await db.query(`UPDATE leases SET status='terminated', terminated_on='2026-10-15' WHERE id=$1`, [lease]); }, "status terminated");
+  await assertUnchanged(async () => { await db.query(`UPDATE leases SET status='terminated', terminated_on=start_date+14 WHERE id=$1`, [lease]); }, "status terminated");
   const row = (await db.query<{ end_date: string | null }>(`SELECT end_date::text FROM leases WHERE id=$1`, [lease])).rows[0];
   assert.ok(row.end_date, "end_date is set (filled by the close trigger or already present)");
 });
@@ -86,10 +86,12 @@ test("MGT-157-AC1/AC5: registering a move-out through the real writer changes no
   process.env.MOVE_OUT_NOTICE_ENABLED = "true";
   const writer = new Client({ connectionString: process.env.DATABASE_URL }); await writer.connect();
   try {
+    // The seeded lease begins two months before the current month, so a fixed day falls before it sooner or later.
+    const movedOutOn = (await db.query<{ day: string }>(`SELECT (start_date+14)::text AS day FROM leases WHERE id=$1`, [lease])).rows[0].day;
     await assertUnchanged(async () => {
-      assert.deepEqual(await recordMoveOutNotice(writer, { orgId: ORG_ID, leaseId: lease, movedOutOn: "2026-10-15", actorUserId: USERS.admin, liveOrgId: ORG_ID, environment: "live" }), { ok: true });
+      assert.deepEqual(await recordMoveOutNotice(writer, { orgId: ORG_ID, leaseId: lease, movedOutOn, actorUserId: USERS.admin, liveOrgId: ORG_ID, environment: "live" }), { ok: true });
     }, "move-out");
-    assert.equal((await db.query<{ m: string }>(`SELECT moved_out_on::text m FROM leases WHERE id=$1`, [lease])).rows[0].m, "2026-10-15");
+    assert.equal((await db.query<{ m: string }>(`SELECT moved_out_on::text m FROM leases WHERE id=$1`, [lease])).rows[0].m, movedOutOn);
   } finally {
     await writer.end();
     if (previous === undefined) delete process.env.MOVE_OUT_NOTICE_ENABLED; else process.env.MOVE_OUT_NOTICE_ENABLED = previous;

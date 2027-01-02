@@ -437,7 +437,7 @@ async function byEmail(t: Parameters<typeof allowTestMail>[0], token: string, em
  await noPause();
  const press = async (fields: Record<string, string>) => {
   const form = new FormData();
-  for (const [key, value] of Object.entries({ token, password, confirm: password, consent: "on", [SHOWN_TERMS_FIELD]: await shownTerms(), ...lineReturn, ...fields })) form.set(key, value);
+  for (const [key, value] of Object.entries({ token, email, password, confirm: password, consent: "on", [SHOWN_TERMS_FIELD]: await shownTerms(), ...lineReturn, ...fields })) form.set(key, value);
   try { return await actionAcceptInviteV3(form) as Record<string, unknown>; } catch (error) {
    const to = /^NEXT_REDIRECT;[a-z]+;(.*);\d+;$/.exec((error as { digest?: string }).digest ?? "")?.[1];
    if (to === undefined) throw error;
@@ -850,4 +850,105 @@ test("PLT-74-AC7 a tenant who joined with LINE alone has joined on the lease, al
  assert.equal((await (await byLine(link, false)).press()).status, 200);
  assert.deepEqual((await passwords(home.email)).map(row => row.encrypted_password), [null]);
  assert.deepEqual(await leaseInviteCardsV3(here.admin, home.lease), []);
+});
+
+// ---- MGT-177-AC2: an invitation from a room, without an Email and before there is a lease ----
+/** A free room and its invitation, made by the app as the room's sheet does it. */
+async function fromRoom(at: Company, email = "") {
+ await db.query("UPDATE platform_settings SET value=$1 WHERE key='room_invite_v1'", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID, ORG2_ID] })]);
+ await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"room_invite_v1\":true}'::jsonb WHERE id=$1", [at.org]);
+ const property = randomUUID(), unit = randomUUID(), room = randomUUID();
+ await db.query("INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,$3,'TW','TWD','Asia/Taipei')", [property, at.org, property]);
+ await db.query("INSERT INTO units(id,org_id,property_id,label,rental_mode) VALUES($1,$2,$3,'U','by_room')", [unit, at.org, property]);
+ await db.query("INSERT INTO rooms(id,org_id,unit_id,label,room_type) VALUES($1,$2,$3,'R','suite')", [room, at.org, unit]);
+ const ask = async (more: Partial<Parameters<typeof issuePortalInvite>[1]> = {}) => {
+  const issued = await issuePortalInvite(at.admin, { kind: "tenant", contactId: "", pageId: room, targetId: room, ...more }, origin);
+  assert.ok(!issued.activated);
+  return issued;
+ };
+ const first = await ask({ roomContact: { name: "Fixture", phone: "+886912000003", email } }), contact = first.contactId;
+ const rent = async () => (await createLease(at.admin, { roomId: room, tenantContactId: contact, tenantName: "", tenantPhone: "", tenantEmail: "", lineUserId: "", startDate: "2027-03-01", endDate: "2028-02-29",
+  rentMajor: 9000, depositMonths: 2, depositReason: "", dueDay: 5, splitMethod: "even", periodStart: "2027-03-01", periodEnd: "2027-03-31", billTotalMajor: null, usageKwh: null, rateMajor: null,
+  rateSource: "fixed_rate", overrideReason: "", subUsages: [], idempotencyKey: randomUUID() })).leaseId;
+ return { at, contact, token: first.token, again: (rotate = false) => ask({ contactId: contact, rotate, tenantPage: true }), rent };
+}
+/** The account of a contact: `used` once somebody signed in, or it has a password, LINE or an accepted invitation. */
+const own = async (contact: string) => (await db.query(`SELECT c.user_id::text AS id, u.email LIKE '%@demo.condola.local' AS made_up,
+  u.encrypted_password IS NOT NULL OR u.last_sign_in_at IS NOT NULL OR EXISTS(SELECT 1 FROM invitations i WHERE i.accepted_by=u.id)
+   OR EXISTS(SELECT 1 FROM app.b033_line_identities i WHERE i.user_id=u.id) AS used
+  FROM contacts c LEFT JOIN auth.users u ON u.id=c.user_id WHERE c.id=$1`, [contact])).rows[0] as { id: string | null; made_up: boolean | null; used: boolean | null };
+const tenantsOf = async (at: Company) => (await db.query("SELECT count(*)::int AS n FROM contacts WHERE org_id=$1 AND is_tenant", [at.org])).rows[0].n as number;
+const partiesOf = async (id: string) => (await db.query("SELECT contact_id::text AS contact FROM lease_parties WHERE lease_id=$1", [id])).rows;
+
+test("MGT-177-AC2 a room invitation without an Email joins with LINE before there is a lease, and the lease afterwards keeps contact and account", async () => {
+ const { here } = await companies(), home = await fromRoom(here), made = await own(home.contact), people = await tenantsOf(here);
+ assert.deepEqual(await lineInviteEntry(home.token), { orgId: here.org, persona: "tenant" }, "the page offers LINE");
+ assert.deepEqual([made.made_up, made.used], [true, false], "the account is there, and nobody has used it");
+ const joined = await (await byLine(home.token, false)).press();
+ assert.equal(joined.status, 200, JSON.stringify(joined.body));
+ assert.deepEqual(await own(home.contact), { id: made.id, made_up: true, used: true });
+ const leaseId = await home.rent();
+ assert.deepEqual(await partiesOf(leaseId), [{ contact: home.contact }]);
+ assert.equal((await own(home.contact)).id, made.id, "the lease keeps the account");
+ assert.equal(await tenantsOf(here), people, "and makes no second contact");
+ jar.clear(); jar.set(cookieName(SESSION_COOKIE), new RegExp(`${cookieName(SESSION_COOKIE)}=([^;]+)`).exec(joined.cookies)![1]);
+ assert.deepEqual(await sees(here), [leaseId], "whoever joined sees the lease");
+});
+
+test("MGT-177-AC2 with the lease made first, the same link joins with LINE, with the same account", async () => {
+ const { here } = await companies(), home = await fromRoom(here), made = await own(home.contact), leaseId = await home.rent();
+ assert.deepEqual(await own(home.contact), { id: made.id, made_up: true, used: false });
+ assert.equal((await (await byLine(home.token, false)).press()).status, 200);
+ assert.deepEqual([(await own(home.contact)).id, await partiesOf(leaseId)], [made.id, [{ contact: home.contact }]]);
+});
+
+test("MGT-177-AC2 the same invitation joins by Email with an address of the tenant's own", async t => {
+ const { here } = await companies(), home = await fromRoom(here), made = await own(home.contact), email = address();
+ const next = await byEmail(t, home.token, email, PASSWORD);
+ await next.send();
+ assert.match(String(await next.join()), /^\/consent\/portal\?next=%2Ft/);
+ assert.deepEqual(await own(home.contact), { id: made.id, made_up: false, used: true });
+ assert.deepEqual((await passwords(email)).map(row => row.id), [made.id]);
+ const leaseId = await home.rent();
+ assert.deepEqual(await sees(here), [leaseId]);
+});
+
+test("MGT-177-AC2 an address of the tenant's that has an account already joins with that account", async t => {
+ const { here } = await companies(), home = await fromRoom(here), { user, email } = await account(PASSWORD);
+ const next = await byEmail(t, home.token, email, PASSWORD);
+ assert.match(String(await next.signIn()), /^\/consent\/portal\?next=%2Ft/);
+ assert.equal(await contactUser(home.contact), user);
+ const leaseId = await home.rent();
+ assert.deepEqual([await contactUser(home.contact), await sees(here)], [user, [leaseId]]);
+});
+
+test("MGT-177-AC2 an Email that staff add later belongs to the same unused account, and the new link joins with LINE", async () => {
+ const { here } = await companies(), home = await fromRoom(here), made = await own(home.contact), { admin } = here;
+ const view = await directoryContactEditView(admin, home.contact, "v3"), email = address();
+ assert.ok(view.state === "enabled", view.state);
+ assert.equal((await editDirectoryContact(admin, { contactId: home.contact, requestId: randomUUID(), expected: view.expected, name: view.name, phone: view.phone ?? "", email }, "v3")).status, "recorded");
+ assert.deepEqual((await passwords(email)).map(row => row.id), [made.id]);
+ const { token } = await home.again(true);
+ assert.deepEqual(await lineInviteEntry(token), { orgId: here.org, persona: "tenant" });
+ assert.equal((await (await byLine(token, false)).press()).status, 200);
+ assert.equal((await own(home.contact)).id, made.id);
+});
+
+for (const rotate of [false, true]) test(`MGT-177-AC2 an invitation from before, still without an account: ${rotate ? "a new link" : "copying the same link again"} is enough`, async () => {
+ const { here } = await companies(), home = await fromRoom(here);
+ await db.query("UPDATE contacts SET user_id=NULL WHERE id=$1", [home.contact]);
+ assert.equal(await lineInviteEntry(home.token), null);
+ const { token } = await home.again(rotate);
+ assert.equal(token === home.token, !rotate);
+ assert.deepEqual(await lineInviteEntry(token), { orgId: here.org, persona: "tenant" });
+ assert.deepEqual([(await own(home.contact)).made_up, (await own(home.contact)).used], [true, false]);
+ assert.equal((await (await byLine(token, false)).press()).status, 200);
+});
+
+test("MGT-177-AC2 with an Email nothing is made ahead of the join", async () => {
+ const { here } = await companies(), email = address(), home = await fromRoom(here, email);
+ assert.equal(await contactUser(home.contact), null);
+ assert.deepEqual(await passwords(email), []);
+ assert.equal((await (await byLine(home.token, false)).press()).status, 200);
+ assert.deepEqual((await passwords(email)).map(row => row.encrypted_password), [null]);
 });
