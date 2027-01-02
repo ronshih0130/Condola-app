@@ -1,4 +1,4 @@
-import type { LineEnv } from "../config";
+import { keepsLineAddresses, type LineEnv } from "../config";
 
 export const HELPER_WINDOW_MAX_MS = 31 * 24 * 60 * 60 * 1000;
 /** The notice that an outside AI service handles the group's messages (Ron 2026-12-22: told, not asked). New meaning = new version, and every group is told again before anything is read. */
@@ -23,6 +23,6 @@ export function helperWindow(env: LineEnv, now: Date): Date | null {
 export const groupCleanUp = (env: LineEnv): boolean => env.CONDOLA_ENV === "staging" || (env.CONDOLA_ENV === "production" && env.LINE_GROUP_CLEAN_UP === "true");
 /** Both settings were on and only one still is: LINE tells once who joined and who left, so that is still written down. */
 export const groupsEnding = (env: LineEnv): boolean => groupCleanUp(env) || (env.CONDOLA_ENV === "production" && env.OWNER_GROUP_LIVE === "true");
-/** Groups of owners in production: the Worker setting OWNER_GROUP_LIVE=true, and never without the clean-up, or the periods the policy names wouldn't be true. Off by default. Which company may start one is
+/** Groups of owners in production: the Worker setting OWNER_GROUP_LIVE=true, and never without the clean-up, or the periods the policy names wouldn't be true, nor without the key for LINE addresses, which asking LINE who is in a group needs. Off by default. Which company may start one is
  * decided in the database for each event (app.owner_group_on), and that is the quick way to turn it off. Groups of tenants stay on staging. */
-export const ownerGroupsLive = (env: LineEnv): boolean => env.CONDOLA_ENV === "production" && env.OWNER_GROUP_LIVE === "true" && groupCleanUp(env);
+export const ownerGroupsLive = (env: LineEnv): boolean => env.CONDOLA_ENV === "production" && env.OWNER_GROUP_LIVE === "true" && groupCleanUp(env) && keepsLineAddresses(env);

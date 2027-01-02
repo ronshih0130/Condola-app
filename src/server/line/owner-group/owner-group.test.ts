@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import test from "node:test";
 import { ownerGroupCopy } from "@/i18n/lanes/line-owner-group";
 import type { WebhookEvent } from "../webhook";
@@ -478,12 +479,12 @@ test("PLT-84 owners: the notice ends as Ron approved it, and only a stop that is
   const texts = (one: unknown): string[] => typeof one === "string" ? [one] : Object.values(one as object).flatMap(texts), all = texts(ownerGroupCopy);
   assert.ok(all.length > 50); assert.deepEqual(all.filter(text => /^\s*「?已停止/.test(text)), [ownerGroupCopy.stopped]);
 });
-test("PLT-60 owners in production: nothing at all without its two settings, a group of owners with them, and once closed only who joined or left", async () => {
-  const live = { CONDOLA_ENV: "production", CONDOLA_SITE_URL: "https://app.condola.app", LINE_PLATFORM_ENABLED: "true", LINE_GROUP_CLEAN_UP: "true", OWNER_GROUP_LIVE: "true" }, over = { invite: async () => true, moved: step({ do: "tell", round: 1 }), heard: step({ do: "tell", round: 1 }) };
+test("PLT-60 owners in production: nothing at all without its two settings and the key for LINE addresses, a group of owners with them, and once closed only who joined or left", async () => {
+  const live = { CONDOLA_ENV: "production", CONDOLA_SITE_URL: "https://app.condola.app", LINE_PLATFORM_ENABLED: "true", LINE_GROUP_CLEAN_UP: "true", OWNER_GROUP_LIVE: "true", LINE_RECIPIENT_ENCRYPTION_KEY: randomBytes(32).toString("base64") }, over = { invite: async () => true, moved: step({ do: "tell", round: 1 }), heard: step({ do: "tell", round: 1 }) };
   const came = event("memberJoined", { joined: { members: [{ userId: person }] } }), left = event("memberLeft", { left: { members: [{ userId: person }] } }), all = [event("join"), say("大家好"), came, left];
   const off = setup(over, undefined, undefined, { ...live, LINE_GROUP_CLEAN_UP: "false", OWNER_GROUP_LIVE: "false" }); for (const raw of [...all, event("leave")]) assert.deepEqual(await off.answer(raw), { messages: [] }); assert.deepEqual([off.calls, off.tenants], [[], []]);
   const on = setup(over, undefined, undefined, live), said = await on.answer(event("join")); assert.ok(JSON.stringify(said.messages).includes("https://app.condola.app/")); assert.ok(JSON.stringify((await on.answer(say("大家好"))).messages).includes(ownerGroupCopy.notice.split("\n")[0])); assert.deepEqual(on.tenants, []);
-  for (const one of [{ OWNER_GROUP_LIVE: "false" }, { LINE_GROUP_CLEAN_UP: "false" }]) {
+  for (const one of [{ OWNER_GROUP_LIVE: "false" }, { LINE_GROUP_CLEAN_UP: "false" }, { LINE_RECIPIENT_ENCRYPTION_KEY: "" }]) {
     const closed = setup(over, undefined, undefined, { ...live, ...one }); for (const raw of [...all, event("leave")]) assert.deepEqual(await closed.answer(raw), { messages: [] });
     assert.deepEqual([closed.calls.map(call => [call[0], call[4]]), closed.tenants], [[["moved", false], ["moved", true], ["removed", undefined]], []], JSON.stringify(one));
   }
