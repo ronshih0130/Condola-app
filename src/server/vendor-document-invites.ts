@@ -1,3 +1,4 @@
+import { companyTodaySql } from "./paid-date";
 import { many, maybe, svc } from './db';
 import { guardEffectiveSession, withEffectiveAuthority } from './b017-custom-role-governance';
 import { requireOrgScope } from './org-guard';
@@ -28,7 +29,7 @@ export async function vendorDocumentInvitesView(session: Session, ticketId: stri
       `SELECT DISTINCT c.id::text,c.display_name AS name FROM property_owners po
        JOIN contacts c ON c.id=po.owner_contact_id AND c.org_id=po.org_id
        WHERE po.org_id=$1 AND po.property_id=$2 AND c.is_owner AND c.archived_at IS NULL
-       AND po.effective_from<=current_date AND (po.effective_to IS NULL OR po.effective_to>=current_date)
+       AND po.effective_from<=${companyTodaySql("$1")} AND (po.effective_to IS NULL OR po.effective_to>=${companyTodaySql("$1")})
        ORDER BY name,id`, [session.orgId, ticket.property_id]);
     const invites = await many<DocumentInviteView['invites'][number]>(client,
       `SELECT id::text,expires_at::text AS "expiresAt", CASE WHEN revoked_at IS NOT NULL THEN 'revoked'

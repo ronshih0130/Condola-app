@@ -90,9 +90,9 @@ async function closePage(v3: boolean, params: { month?: string } = { month: "202
   const page = compile("src/app/m/close/page.tsx", {
     "@/server/b017-custom-role-governance": { guardEffectiveSession: async () => actor },
     "@/server/consent-gate": { requireCurrentConsent: async () => {} }, "@/server/session": { getSession: async () => actor },
-    "@/server/b3-month-close": { monthCloseReadiness: async (_session: unknown, month: string) => { read.push(month); return v3 ? clear : null; }, monthToClose: async () => v3 ? "2026-10" : null }, "@/server/report-left-over": { readMonthLeft: async () => v3 ? [] : assert.fail("only under 3.0") },
+    "@/server/b3-month-close": { currentCloseMonth: async () => "2026-12", monthCloseReadiness: async (_session: unknown, month: string) => { read.push(month); return v3 ? clear : null; }, monthToClose: async () => v3 ? "2026-10" : null }, "@/server/report-left-over": { readMonthLeft: async () => v3 ? [] : assert.fail("only under 3.0") },
     "@/server/perms": { can: () => true }, "@/server/auth-actions": { actionCloseMonth: async () => {} },
-    "@/server/money": { taipeiToday: () => "2026-12-22" }, "@/server/db": { tx: async () => null, maybe: async () => null },
+    "@/server/db": { tx: async () => null, maybe: async () => null },
     "@/server/org-guard": { requireOrgScope: () => ({}) }, "@/components/ui": { ErrorBanner: () => null, PageHeader: () => null },
     "@/components/v3/m/month-close": { MonthCloseChecklist: ({ today }: { today: string }) => <i data-today={today} />, CloseMonthSwitch: () => null },
     "@/server/utility-reconciliation": { utilityReconciliation: async () => [{ id: "run", property: "測試公寓", unit: "2 樓", currency: "TWD",

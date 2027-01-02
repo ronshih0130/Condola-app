@@ -1,3 +1,4 @@
+import { companyTodaySql } from "./paid-date";
 import type { Client } from "pg";
 import { brandV3EnabledForOrg } from "./brand-v3";
 import { many, maybe, svc, tx } from "./db";
@@ -72,7 +73,7 @@ export async function vendorDocsV3Brand(token: string): Promise<VendorDocsBrand 
           `SELECT nullif(btrim(c.receipt_title),'') AS title FROM public.property_owners po
              JOIN public.contacts c ON c.id=po.owner_contact_id AND c.org_id=po.org_id
             WHERE po.org_id=$1 AND po.property_id=$2 AND c.id=$3 AND c.is_owner AND c.archived_at IS NULL
-              AND po.effective_from<=current_date AND (po.effective_to IS NULL OR po.effective_to>=current_date)
+              AND po.effective_from<=${companyTodaySql("$1")} AND (po.effective_to IS NULL OR po.effective_to>=${companyTodaySql("$1")})
             ORDER BY po.effective_from DESC LIMIT 1`, [access.orgId, access.ticket.property_id, selection.contactId]))?.title ?? null;
       }
       return { orgId: access.orgId, brand: { name: row.name, company: row.company, property: row.property, status: row.status, accounts: row.accounts, repair,

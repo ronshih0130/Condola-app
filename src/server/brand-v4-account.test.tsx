@@ -10,6 +10,7 @@ import { makeT } from "../i18n";
 import { brandV3AcctCopy } from "../i18n/lanes/brand-v3-r5-acct";
 import type { AccountRead } from "./b073-account";
 import type { AccountParams } from "../components/v3/m/settings/account-page";
+import type { StaffLine } from "./line/staff-connect";
 import type { Session } from "./types";
 
 type Ready = Extract<AccountRead, { state: "ready" }>;
@@ -40,7 +41,7 @@ const v4 = load<typeof import("../components/v4/account")>(`${v4Dir}/account.tsx
   "./sheet": { SheetV4: ({ title, children }: { title: string; children: ReactNode }) => <dialog open aria-label={title}>{children}</dialog> },
 });
 
-function pageMock(read: AccountRead = ready, cookie?: string) {
+function pageMock(read: AccountRead = ready, cookie?: string, line: StaffLine | null = null) {
   const events: string[] = [];
   const page = load<typeof import("../components/v3/m/settings/account-page")>("src/components/v3/m/settings/account-page.tsx", {
     "../../../ui": ui,
@@ -50,6 +51,8 @@ function pageMock(read: AccountRead = ready, cookie?: string) {
     "../../../../server/staff-profile-actions": { actionSaveStaffDisplayName: "actionSaveStaffDisplayName" },
     "../../../../server/b073-account": { accountRead: async () => { events.push("accountRead"); return read; } },
     "../../../v4/account": v4,
+    "../../../../server/line/staff-connect": { staffLine: async () => line },
+    "../../../../server/line/staff-connect-actions": { actionConnectStaffLine: "actionConnectStaffLine", actionDisconnectStaffLine: "actionDisconnectStaffLine" },
     "../../../backup-codes": load<typeof import("../components/backup-codes")>("src/components/backup-codes.tsx", {
       "@/server/auth-actions": { actionClearBackup: () => {} },
     }),

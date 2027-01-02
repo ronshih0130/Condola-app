@@ -20,7 +20,7 @@ Real loaders, HTTP handlers, session cookies, authorization and PostgreSQL RLS a
 | company audit screen/history + direct RLS | src/server/audit-read.ts:756 | Manager / Accountant / Staff=maintenance / foreign Admin; own Admin | empty entries; own Admin sees fixture | B027 company audit excludes every non-Admin role |
 | ID document URL and decrypted bytes readers | src/server/id-docs.ts:1085 | foreign staff / Accountant; own Admin/Manager | forbidden/null; own watermarked image bytes | B027 ID document bytes and URLs are scoped |
 | ID document photo API | src/app/api/id-documents/photo/route.ts:49 | foreign staff / Accountant; own Admin/Manager | 404 empty; own 200 image bytes | B027 HTTP ID photo reauthorizes known document and signed token |
-| vendor persisted document bytes | src/server/vendor-receipt.ts:844 | foreign staff / Accountant; own Admin/Manager | notFound/forbidden; own exact PDF bytes and hash | B027 vendor document reader denies foreign org and Accountant |
+| vendor persisted document bytes | src/server/vendor-receipt.ts:845 | foreign staff / Accountant; own Admin/Manager | notFound/forbidden; own exact PDF bytes and hash | B027 vendor document reader denies foreign org and Accountant |
 | direct photo file metadata and legacy attachment bytes | src/server/b027-denial-inventory.integration.test.ts:239 | foreign staff; own Admin/Manager | zero rows; same fixture exact filename/path/bytes | B027 direct photo data remains isolated across organizations |
 | direct files metadata via authenticated RLS | src/server/b027-denial-inventory.integration.test.ts:252 | Accountant; own Admin positive control | zero filename/path rows (GAP-01 fixed by 20261106232000) | B027 GAP-01 Accountant must not read ticket photo file metadata |
 | direct ticket attachment bytes via authenticated RLS | src/server/b027-denial-inventory.integration.test.ts:347 | Accountant; foreign staff and own Admin controls | zero bytes rows (GAP-02 fixed by 20261106232000) | B027 GAP-02 Accountant must not read legacy ticket attachment bytes |
@@ -45,10 +45,10 @@ All seven tables are in `public`. Each checks effective table and every column p
 | public.payee_account_numbers | unmasked payee bank account data | none; anon none | Admin policies exist but client ACL revoked; gateway only | false |
 | public.audit_log | company activity and sensitive row snapshots | SELECT; anon none | Admin SELECT only + B-017 RESTRICTIVE b017_company_audit_floor | false |
 | public.consents | user legal consent evidence | SELECT; anon none | own-user SELECT; no client mutation | false |
-| public.platform_settings | global control plane and rollout settings | SELECT; anon none | authenticated SELECT intentionally global; no client mutation | false |
+| public.platform_settings | global control plane and rollout settings | SELECT; anon none | authenticated SELECT except the assistant's two switches; no client mutation | false |
 | public.files | private object paths and filenames | SELECT, INSERT, UPDATE, DELETE; anon none | member CRUD (ticket-photo bucket SELECT only for tickets.update roles) + portal own/attached-photo policies; GAP-01 fixed; + B-017 RESTRICTIVE b017_file_photo_floor + PLT-77 RESTRICTIVE plt77_files_detached (no file of a contact whose join was cancelled) + VEN-29 RESTRICTIVE b097_unsent_photo (no photo of finished work before its report is sent) | false |
 
-These seven existing migrations enable RLS but do not FORCE it. The test pins that fact rather than claiming owner isolation. Supplemental `vendor_document_pdf_bytes` asserts ENABLE + FORCE and no client grants, exercising the forced expectation where the migration requires it. Service roles and table owners remain trusted. `platform_settings` reads are intentionally global; they are not an org-denial surface. Files' Accountant ticket-photo metadata exposure (GAP-01) is closed by 20261106232000.
+These seven existing migrations enable RLS but do not FORCE it. The test pins that fact rather than claiming owner isolation. Supplemental `vendor_document_pdf_bytes` asserts ENABLE + FORCE and no client grants, exercising the forced expectation where the migration requires it. Service roles and table owners remain trusted. Shared settings are global except the assistant's two switches, which name accounts. Files' Accountant ticket-photo metadata exposure (GAP-01) is closed by 20261106232000.
 
 ## Route enumeration and scope
 
@@ -152,6 +152,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/settlement-r3mo/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/signup-verification/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/signup/unit-qr/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/staff-line/callback/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/team-security/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/tenant-directory/edit/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/tenant-intent/route.ts:1 | Enumerated only; outside representative selection |
@@ -187,6 +188,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/vendor-jobs/visit-propose/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/version/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/join/[token]/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/line-group/[token]/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/m/leases/[id]/signed/[pdfId]/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/m/leases/[id]/signed/route.ts:1 | HTTP handler executed above |
 | src/app/m/reports/export/route.ts:1 | Enumerated only; outside representative selection |

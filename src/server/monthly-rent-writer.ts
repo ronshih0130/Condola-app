@@ -9,6 +9,7 @@ import { DAILY_OPS_FLAG_SQL } from './b057-daily-ops-flags';
 import { monthlyBounds, type LeaseSource, type RentSource } from './monthly-billing-rules';
 import { planMonthlyRentOperation, type MonthlyRentParty } from './monthly-rent-operation-plan';
 import { nextInvoiceNumber } from './invoice-number';
+import { companyDaySql } from './paid-date';
 import { isUuid } from './repair-rules';
 import type { IssuanceResult } from './monthly-bill-types';
 import type { Session } from './types';
@@ -181,16 +182,18 @@ export async function writeMonthlyRent(session: Session, input: Input): Promise<
     const invoice = (await client.query(`INSERT INTO invoices
       (id,org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,issue_date,due_date,
        period_start,period_end,total_minor,status,source,created_by,einvoice_status)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,current_date,$8,$9,$10,$11,'open','recurring',$12,'not_applicable')
+      VALUES ($1,$2,$3,$4,$5,$6,$7,(SELECT ${companyDaySql("now()")} FROM organizations WHERE id=$2),
+        $8,$9,$10,$11,'open','recurring',$12,'not_applicable')
       RETURNING *`, [invoiceId, session.orgId, p.propertyId, leaseId, p.payerId, number, p.currency,
       p.dueDate, p.periodStart, p.periodEnd, p.amountMinor, session.userId])).rows[0];
     const rentLine = (await client.query(`INSERT INTO invoice_lines
       (id,org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor,service_period)
       VALUES ($1,$2,$3,1,'rent','rent',1,$4::numeric,$4::bigint,daterange($5::date,$6::date,'[)')) RETURNING *`,
       [rentLineId, session.orgId, invoiceId, p.amountMinor, p.periodStart, p.servicePeriodEndExclusive])).rows[0];
+    // Copy the stored day in SQL, even if the company's timezone changes between statements.
     const ledgerTransaction = (await client.query(`INSERT INTO ledger_transactions
       (id,org_id,property_id,lease_id,kind,currency,effective_date,description,source_table,source_id,created_by)
-      VALUES ($1,$2,$3,$4,'invoice',$5,current_date,$6,'invoices',$7,$8) RETURNING *`,
+      VALUES ($1,$2,$3,$4,'invoice',$5,(SELECT issue_date FROM invoices WHERE org_id=$2 AND id=$7),$6,'invoices',$7,$8) RETURNING *`,
       [ledgerTransactionId, session.orgId, p.propertyId, leaseId, p.currency, number, invoiceId, session.userId])).rows[0];
     const ledgerEntries = (await client.query(`INSERT INTO ledger_entries
       (org_id,transaction_id,account,amount_minor,currency,contact_id,property_id,lease_id,invoice_id,memo)

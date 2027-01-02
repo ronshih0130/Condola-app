@@ -24,7 +24,7 @@ export async function POST(request: Request) {
   if (!cronAuthorized(request.headers.get("x-cron-secret"), expected)) {
     return new Response("unauthorized", { status: 401 });
   }
-  // The group helper's second clean-up of the day (staging only). It never throws, and nothing below can skip it.
+  // The group helper's second clean-up of the day (in production only with its own setting). It never throws, and nothing below can skip it.
   await purgeHelper();
   try {
     const local = await runLocalRentReminders();

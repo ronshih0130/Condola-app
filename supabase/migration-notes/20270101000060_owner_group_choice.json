@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "PLT-60: one new empty column of app.owner_group_answers, two of its and app.owner_group_days' checks wider, seven new functions, one more parameter with a default for app.owner_group_reply (dropped and created again) and a new body for app.owner_group_purge. A question in a group of owners that isn't plain is shown first and answered after a press. What a button stands for (the question, ids of homes and rooms, months) is kept for a day, without who asked or pressed, and the button carries only a number. No row is seeded and no data changes; off with platform_settings.owner_group."
+}

@@ -183,6 +183,9 @@ for (const [name, fee, then, last] of [
 /** What the owner reads of a month: the page's own rows and headings, and those of the PDF that the page offers. */
 async function ownerReads(session: Session, month: string) {
   const { reports: [found] } = await loadOwnerReport(session, month); assert.ok(found && !("unavailable" in found), "the owner can't open the report");
+  // PLT-60: a LINE group of owners hears the sum this page leads with, and none when that is below zero.
+  const lead = BigInt(found.row.closing), group = await one<{ sum: string | null }>("SELECT sum_minor::text AS sum FROM app.owner_report_shown($1)", [found.id]);
+  assert.equal(found.row.calculationPolicy, "calc-s3-v1", "the page leads with a sum"); assert.equal(group.sum, lead < BigInt(0) ? null : String(lead), "the group's sum is the page's");
   const html = renderToStaticMarkup(React.createElement(StatementDocument, { v2: true, headings: true, t: makeT("zh-TW"), locale: "zh-TW", row: found.row, lines: found.lines }));
   const plain = (text: string) => text.replace(/<[^>]*>/g, ""), all = (from: string, tag: string) => [...from.matchAll(new RegExp(`<${tag}(?: [^>]*)?>(.*?)</${tag}>`, "g"))].map(row => row[1]);
   const pdf = await statementPdfForSession(session, found.id, found.row.versionId ?? "base"); assert.ok(pdf);

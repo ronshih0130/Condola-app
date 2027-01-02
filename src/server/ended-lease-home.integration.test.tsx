@@ -99,7 +99,7 @@ async function follow(first: string): Promise<{ at: string; html: string }> {
       }
       out = `redirect ${answer.headers.get("location")}`;
     } else if (url.pathname === "/t/pay") out = await pay(query);
-    else if (url.pathname === "/t") out = await home();
+    else if (url.pathname === "/t") out = await home(query);
     else return { at, html: "" };
     if (!out.startsWith("redirect ")) return { at, html: out };
     at = out.slice("redirect ".length);
@@ -122,7 +122,7 @@ async function outcome(work: () => Promise<unknown>): Promise<string> {
   }
 }
 const pay = (query: Record<string, string> = {}) => outcome(() => TenantPayPage({ searchParams: Promise.resolve(query) }));
-const home = () => outcome(() => TenantHomePage({}));
+const home = (query: Record<string, string> = {}) => outcome(() => TenantHomePage({ searchParams: Promise.resolve(query) }));
 const page = (id: string) => `redirect /t/history/${id}`;
 const join = (id: string, who: Tenant, role: string) => sql("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4::lease_party_role)", [ORG_ID, id, who.contact, role]);
 const reported = (id: string, amount: number) => sql(`INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source)
@@ -239,7 +239,7 @@ test("TEN-64-AC7: a link that names a lease opens that lease, ended or one of se
   assert.match(await pay({ lease: one, via: "n" }), /tenant-pay-amount"[^>]*>NT\$2,000/);
   assert.match(await pay({ lease: two, via: "n" }), /tenant-pay-amount"[^>]*>NT\$3,000/);
   assert.equal(await pay({ lease: old, via: "n" }), `${page(old)}?via=n`);
-  assert.equal(await pay(), "redirect /t", "several running leases: the choice is on 首頁");
+  assert.equal(await pay(), "redirect /t?to=%2Ft%2Fpay", "several running leases: the choice is on 首頁, and leads on to 繳款");
 });
 
 test("TEN-53: a mail about another of the tenant's running leases: the form, 修改 and 撤回 are that lease's, in both looks", async () => {
@@ -302,9 +302,12 @@ test("TEN-64-AC7: a link to an ended lease of another company opens its page; �
   const next = await follow("/t/pay");
   assert.match(next.html, /tenant-pay-amount"[^>]*>NT\$2,000/); assert.ok(!next.html.includes(FAILED)); assert.equal(jar.get("condola_lease"), here);
   // With two running leases the choice stands on 首頁, as before.
-  await lease(t, "active", [400000]);
+  const second = await lease(t, "active", [400000]);
   await follow(`/t/pay?lease=${old}&via=n`);
-  const choice = await follow("/t/pay"); assert.equal(choice.at, "/t"); assert.ok(choice.html.includes("lease-picker"));
+  const choice = await follow("/t/pay"); assert.equal(choice.at, "/t?to=%2Ft%2Fpay"); assert.ok(choice.html.includes("lease-picker"));
+  // What the choice sends: this lease, and the page that needed one.
+  assert.match(choice.html, /name="to" value="\/t\/pay"/); assert.ok(choice.html.includes(`name="lease" value="${second}"`));
+  const chosen = await follow(`/t/lease/open?lease=${second}&to=%2Ft%2Fpay`); assert.equal(chosen.at, "/t/pay"); assert.match(chosen.html, /tenant-pay-amount"[^>]*>NT\$4,000/);
 });
 
 test("TEN-64-AC7: somebody else's lease and one that does not exist get the same answer, and nothing is chosen", async () => {

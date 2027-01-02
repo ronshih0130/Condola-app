@@ -1,0 +1,4 @@
+{
+  "addOnly": true,
+  "reason": "PLT-60: one new function for the daily clean-up. It deletes from app.owner_group_people whom LINE has never shown in the group, a day after LINE was asked. No table or existing function changes and no row is seeded; nothing calls it before the app version that comes with it."
+}

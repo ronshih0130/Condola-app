@@ -1,3 +1,4 @@
+import { companyTodaySql } from "./paid-date";
 import { guardEffectiveSession, withEffectiveReadAuthority, customAuthorityAllowsOn } from "./b017-custom-role-governance";
 import { B124_LEASE_MONTHS_SQL, LEASE_MONTHS_SQL, leaseMonthEnd, moneyMonthStatus, type MoneyMonthBill } from "./b3-money-month";
 import { OVERVIEW_ADMISSION_SQL } from "./b3-tenant-one";
@@ -72,9 +73,9 @@ export const MGT180_LEASE_SQL = `SELECT l.id::text, l.status::text, l.esign_stat
   coalesce((SELECT array_agg(c.display_name ORDER BY po.is_primary DESC, po.id) FROM (SELECT po.id, po.org_id, po.owner_contact_id, po.is_primary, po.effective_from, po.effective_to FROM property_owners po WHERE po.property_id = p.id OFFSET 0) po
      JOIN LATERAL (SELECT c.org_id, c.display_name, c.archived_at FROM contacts c WHERE c.id = po.owner_contact_id OFFSET 0) c ON c.org_id = po.org_id
     WHERE po.org_id = l.org_id AND c.archived_at IS NULL
-      -- The property's calendar day (the repo's inline form, as "propertyToday" above), not the database's current_date.
-      AND po.effective_from <= (statement_timestamp() AT TIME ZONE p.timezone)::date
-      AND (po.effective_to IS NULL OR po.effective_to >= (statement_timestamp() AT TIME ZONE p.timezone)::date)), '{}'::text[]) AS owners
+      -- Ownership follows the company even when propertyToday differs.
+      AND po.effective_from <= ${companyTodaySql("$1")}
+      AND (po.effective_to IS NULL OR po.effective_to >= ${companyTodaySql("$1")})), '{}'::text[]) AS owners
   FROM (SELECT l.id, l.org_id, l.property_id, l.unit_id, l.target_room_id, l.status, l.esign_status, l.currency, l.rent_amount_minor, l.deposit_amount_minor, l.rent_frequency,
       l.due_day, l.start_date, l.end_date, l.terminated_on, l.moved_out_on, l.updated_at, l.signed_at, l.deposit_months, l.deposit_override_reason, l.first_period_basis, l.prorate_first_period
       FROM leases l WHERE l.id = $2::uuid OFFSET 0) l
