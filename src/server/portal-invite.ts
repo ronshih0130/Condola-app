@@ -680,6 +680,13 @@ export async function issuePortalInvite(
         // disables the legacy rotate bypass; input.rotate still controls same-target rotation.
         if (pending && pendingPortalInviteConflict(pending, {kind:input.kind,leaseId:input.leaseId,targetId:target?.id,rotate:input.tenantPage ? false : input.rotate}))
           throw new FlowError("errors.portalRenew");
+        // LINE alone can join only through an unused login. A lease gives its tenant one; a tenant without an Email who has none,
+        // because there is no lease yet (MGT-177-AC2) or a cancelled join took it away (PLT-77-AC4), gets the same here.
+        // Before the link is handed out again, so that copying an earlier one is enough.
+        if (input.kind === "tenant" && !contact.user_id && !contactEmail)
+          await withServiceRole(client, () => client.query(
+            `UPDATE contacts SET user_id=app.provision_portal_user($3,$4,$5) WHERE org_id=$1 AND id=$2 AND user_id IS NULL`,
+            [session.orgId, contact.id, mintPortalLoginEmail(), contact.display_name, contact.phone_e164]), "authenticated");
         if (!input.rotate && pending) {
           const token = await readPortalToken(client, pending.id);
           if (token) {
@@ -696,12 +703,6 @@ export async function issuePortalInvite(
         }
         if (input.qrInviteId !== undefined) throw new FlowError("errors.portalRenew");
         await withServiceRole(client, () => revokePendingOn(client, session.orgId, contact.id, null), "authenticated");
-        // PLT-77-AC4: a lease gives its tenant an unused login, and LINE alone can join only through it. Cancelling
-        // took the used one away, so a tenant without an Email gets a new unused one, as createLease would give.
-        if (input.kind === "tenant" && !contact.user_id && !contactEmail && join.cancellations.length)
-          await withServiceRole(client, () => client.query(
-            `UPDATE contacts SET user_id=app.provision_portal_user($3,$4,$5) WHERE org_id=$1 AND id=$2 AND user_id IS NULL`,
-            [session.orgId, contact.id, mintPortalLoginEmail(), contact.display_name, contact.phone_e164]), "authenticated");
         const token = newInviteToken();
         const row = await one<{ id: string }>(
           client,
