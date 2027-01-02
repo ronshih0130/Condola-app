@@ -1043,6 +1043,60 @@ flags:
     org_override: "organizations.feature_flags.helper_group_test must be boolean true; missing, malformed or lookup error is OFF"
     activation: "PLT-60 / PLT-65 (Ron 2026-12-22): one LINE test group on staging; replies only, no push, no Email. Needs a row prepared by scripts/helper-group-prepare.mjs. AI reading (PLT-42) also needs the Worker secret HELPER_ANTHROPIC_API_KEY; without it the approved buttons are used. US$1 cap in the database. Never ON for production; remove after the test"
 
+  staff_line:
+    owner: Ron
+    expires_at: "2027-06-30T23:59:59-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.staff_line enabled must be boolean true; missing or malformed is OFF. No row is seeded"
+    org_override: "none of its own; it needs both switches of owner_group for the company"
+    activation: "PLT-60: an admin or manager connects a LINE account on their account page (4.0) and then starts an owners group with one tap in LINE. It only recognises the person: no sign-in with it, no notices. Before it goes on, the return address /api/staff-line/callback has to be entered in the LINE Login channel, or LINE refuses the way back; and the privacy text names the stored hash before any real company uses it. Off: the button opens our page as before, and whoever is connected can still end it"
+
+  owner_group:
+    owner: Ron
+    expires_at: "2027-06-30T23:59:59-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.owner_group enabled must be boolean true and allowed_org_ids must name the company; missing or malformed is OFF. No row is seeded. On staging also HELPER_GROUP_TEST_UNTIL. In production also the Worker settings OWNER_GROUP_LIVE=true and LINE_GROUP_CLEAN_UP=true, each OFF when missing or anything else, and a valid LINE_RECIPIENT_ENCRYPTION_KEY; the second setting runs the clean-up twice a day, stays on after the last group and is switched off last; while either is on, who joins and leaves is written down"
+    org_override: "organizations.feature_flags.owner_group must be boolean true; missing or malformed is OFF"
+    activation: "PLT-60: a LINE group of owners. Only after line_group_leave and owner_group_amounts are on, and only for a company on the shared LINE account and on 4.0: without owner_group no button is sent and no group starts; without owner_group_amounts the button may come, but starts nothing. Added to a group, the account shows a button; an admin or manager starts the group on the signed-in page; the helper says its notice with the next message and answers three questions with a button to a signed-in page. Replies only. AI at most US$5 a month for all owners' groups together, apart from the US$1 of everything else; the daily clean-up writes a log line from half and from four fifths of it on. Nobody's words are read unless the policy in force is one that names groups (OWNER_GROUP_POLICIES holds PRIVACY_VERSION; the release sets the date in both). Made-up homes and Ron's test group only; a real group needs Ron's agreement on the day, his approved policy text and everybody's knowledge"
+
+  owner_group_amounts:
+    owner: Ron
+    expires_at: "2027-06-30T23:59:59-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.owner_group_amounts enabled must be boolean true and allowed_org_ids must name the company; missing or malformed is OFF. No row is seeded"
+    org_override: "organizations.feature_flags.owner_group_amounts must be boolean true; missing or malformed is OFF"
+    activation: "PLT-60: sums in the answers of a LINE group of owners: what a report's page leads with, and the open rest of a bill that is partly paid. Everybody in the group reads them. Off, the database hands none out and no group can be started, because the notice names amounts; switch it on together with owner_group. Ron allowed it on 2026-12-27, in groups of owners only; the notice that says so is still his to approve"
+
+  owner_home_days:
+    owner: Ron
+    expires_at: "2027-06-30T23:59:59-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.owner_home_days enabled must be boolean true and allowed_org_ids must name the company; missing or malformed is OFF. No row is seeded"
+    org_override: "organizations.feature_flags.owner_home_days must be boolean true; missing or malformed is OFF"
+    activation: "PLT-60: 我的物件 shows the day a rent was paid, was reported or is due, and the repairs finished last, from app.owner_space_month and app.owner_space_repairs, the readers that answer in a LINE group of owners. Read only. Off, the page has the words it had. It goes on no later than the group does, so that the page never knows less than the group; what owners see is Ron's to decide"
+
+  line_group_leave:
+    owner: Ron
+    expires_at: "2027-06-30T23:59:59-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.line_group_leave enabled must be boolean true; missing or malformed is OFF. No row is seeded"
+    org_override: "none; it concerns only the shared LINE account in groups that belong to no company"
+    activation: "PLT-60: the shared LINE account leaves a group right after it was added, or at the next event there, when no company set it up or its setup has ended, no code is waiting, and no start button of the last 24 hours is waiting there. Leaving can't be undone by us: switch on only with Ron's agreement, because it then leaves every group without a tie at its next message, old ones too. Switch it off before the LINE secret with its identity pepper, the provider id or the shared channel's row is changed (also by scripts/line-channel-seed.mjs): afterwards no tied group is recognised; on again only when the old values are back or every group was tied again. Order for people: for a tenants' group make the code first, then add the account, and again after its tie ended; for an owners' group add the account first, then start it with the button within 24 hours"
+
+  assistant_one_to_one:
+    owner: Ron
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.assistant_one_to_one requires enabled=true, and the LINE identity in allowed_identity_ids and every connected company in allowed_org_ids. No row is seeded. CONDOLA_ENV must be exactly staging"
+    org_override: "organizations.feature_flags.assistant_one_to_one must be boolean true for every connected company"
+    activation: "PLT-60: one sentence and a button to a signed-in page, replies only, no push, nothing saved. AI at most US$0.20 of the shared US$1. Test accounts and made-up messages only. Never ON for production before the policy text names it"
+
   consent_retention:
     owner: Ron
     expires_at: "2027-03-31T23:59:59-07:00 PT (America/Los_Angeles)"

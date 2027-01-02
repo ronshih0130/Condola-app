@@ -23,6 +23,7 @@ const copy = {
     changedQuoted: "{who}把{record}的{field}從「{from}」改成「{to}」",
     // MGT-136-AC6 (Round 9, OQ-119 = A; Ron 2026-11-21): verbatim from frame R5-AUDIT-RELINK; 「・{時間}」 is the row's time.
     lineRelink: "{vendor}重新綁定了 LINE（同一個 LINE 帳號）",
+    staffLinked: "{who}連結了 LINE", staffUnlinked: "{who}取消了 LINE 連結",
     // MGT-152-AC5 (B-119 B2; CoS approval pending, built from the approved MGT-152 words 代記錄 / 師傅已接 / the
     // source labels): the recorder, what was recorded, the source when one was chosen, and the file link label.
     proxyAccepted: "{who}代記錄：{vendor}已接下此案",
@@ -51,6 +52,7 @@ const copy = {
     changed: "{who} changed the {field} of {record} from {from} to {to}",
     changedQuoted: "{who} changed the {field} of {record} from “{from}” to “{to}”",
     lineRelink: "{vendor} relinked LINE (the same LINE account)",
+    staffLinked: "{who} linked LINE", staffUnlinked: "{who} unlinked LINE",
     proxyAccepted: "{who} recorded on their behalf: {vendor} accepted this work order",
     proxyAcceptedNoVendor: "{who} recorded on their behalf: the vendor accepted this work order",
     proxySource: " · {source}",

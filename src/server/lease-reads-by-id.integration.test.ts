@@ -33,9 +33,9 @@ const LEASE_BEFORE = `SELECT l.id::text, l.status::text, l.esign_status::text AS
   coalesce((SELECT array_agg(c.display_name ORDER BY po.is_primary DESC, po.id) FROM property_owners po
      JOIN contacts c ON c.org_id = po.org_id AND c.id = po.owner_contact_id
     WHERE po.org_id = l.org_id AND po.property_id = p.id AND c.archived_at IS NULL
-      -- The property's calendar day (the repo's inline form, as "propertyToday" above), not the database's current_date.
-      AND po.effective_from <= (statement_timestamp() AT TIME ZONE p.timezone)::date
-      AND (po.effective_to IS NULL OR po.effective_to >= (statement_timestamp() AT TIME ZONE p.timezone)::date)), '{}'::text[]) AS owners
+      -- Ownership uses the company day. The propertyToday projection keeps the property calendar.
+      AND po.effective_from <= (SELECT (now() AT TIME ZONE timezone)::date FROM public.organizations WHERE id = $1)
+      AND (po.effective_to IS NULL OR po.effective_to >= (SELECT (now() AT TIME ZONE timezone)::date FROM public.organizations WHERE id = $1))), '{}'::text[]) AS owners
   FROM leases l
   JOIN properties p ON p.id = l.property_id AND p.org_id = l.org_id
   JOIN units u ON u.id = l.unit_id AND u.org_id = l.org_id
@@ -185,7 +185,7 @@ const WRONG_LEASE: Record<string, [from: string, to: string]> = {
   "an archived home is counted": ["AND ux.archived_at IS NULL", ""],
   "the owners of every property are named": ["WHERE po.property_id = p.id OFFSET 0", "OFFSET 0"],
   "an archived owner is named": ["AND c.archived_at IS NULL", ""],
-  "a former owner is named": ["AND (po.effective_to IS NULL OR po.effective_to >= (statement_timestamp() AT TIME ZONE p.timezone)::date)", ""],
+  "a former owner is named": ["AND (po.effective_to IS NULL OR po.effective_to >= (SELECT (now() AT TIME ZONE timezone)::date FROM public.organizations WHERE id = $1))", ""],
 };
 const WRONG_TENANTS: Record<string, [from: string, to: string]> = {
   "an occupant is named": ["AND lp.role IN ('primary', 'co_tenant')", ""],

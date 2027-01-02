@@ -38,6 +38,8 @@ export function entryText(locale: Locale, entry: AuditV3Entry) {
   if (entry.event?.kind === "m176_payee_change") return entry.event.line;
   if (entry.event?.kind === "line_relink") {
     text = fillAudit(locale, c.lineRelink, { vendor: entry.event.vendor });
+  } else if (entry.event?.kind === "staff_line") {
+    text = fillAudit(locale, entry.event.linked ? c.staffLinked : c.staffUnlinked, { who: entry.who });
   } else if (entry.event?.kind === "proxy_accept") {
     const { vendor, source } = entry.event;
     text = vendor ? fillAudit(locale, c.proxyAccepted, { who: entry.who, vendor }) : fillAudit(locale, c.proxyAcceptedNoVendor, { who: entry.who });
@@ -94,7 +96,7 @@ export function AuditView({ locale, page }: { locale: Locale; page: AuditV3Page 
               {entry.event?.kind === "proxy_accept" && entry.event.fileHref
                 ? <>{c.sep}<a href={entry.event.fileHref} target="_blank" rel="noopener noreferrer" data-testid="audit-v3-proxy-file">{c.proxyFile}</a></> : null}
               {/* MGT-136-AC6: a relink row shows only its time beside the sentence (frame R5-AUDIT-RELINK), no item name. */}
-              <span className="v3-audit-meta">{entry.event?.kind === "line_relink" ? entry.when : fillAudit(locale, c.itemTime, { item: entry.item, when: entry.when })}</span>
+              <span className="v3-audit-meta">{entry.event?.kind === "line_relink" || entry.event?.kind === "staff_line" ? entry.when : fillAudit(locale, c.itemTime, { item: entry.item, when: entry.when })}</span>
             </li>)}
           </ol>}
       {page.prev !== null || page.next

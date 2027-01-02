@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "Use the organization's day for ownership in lease payees, account changes and withdrawal, report documents, renewals, settlement allocation and previews, property row access and member lease expiry. Property access excludes future starts. Existing end operators, dates supplied by callers, stored rows, owners, settings and grants stay intact. Apply before the app. An app rollback leaves this migration installed. The matching inverse is for disposable rehearsal only."
+}

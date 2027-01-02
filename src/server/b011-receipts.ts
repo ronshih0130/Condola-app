@@ -63,13 +63,15 @@ async function query(s:Session,sql:string,args:unknown[],deps:Deps):Promise<Rece
  // MGT-110-AC8/10: only enrich an already-authorized receipt read, inside
  // the same transaction as b011_receipt_access (its org/lease/authority locks still hold).
  if(r.status==='ready' && args[5]==='read' && Array.isArray(r.receipts)) {
-  const lease=(await c.query<{address:string;tenant:string;start:string;state:string;minorUnit:number}>(`SELECT coalesce(nullif(p.address_display,''),p.name) AS address, ct.display_name AS tenant, l.start_date::text AS start,
- l.status::text AS state, cu.minor_unit AS "minorUnit"
+  const details=(await c.query<{companyZone:string;address:string;tenant:string;start:string;state:string;minorUnit:number}>(`SELECT coalesce(nullif(p.address_display,''),p.name) AS address, ct.display_name AS tenant, l.start_date::text AS start,
+ l.status::text AS state, cu.minor_unit AS "minorUnit", o.timezone AS "companyZone"
  FROM public.leases l JOIN public.properties p ON p.id=l.property_id AND p.org_id=l.org_id
+ JOIN public.organizations o ON o.id=l.org_id
  JOIN public.lease_parties lp ON lp.lease_id=l.id AND lp.role='primary'
  JOIN public.contacts ct ON ct.id=lp.contact_id AND ct.org_id=l.org_id
  JOIN public.currencies cu ON cu.code=l.currency WHERE l.org_id=$1 AND l.id=$2`,[s.orgId,args[4]])).rows[0];
-  if(!lease) return {status:'unavailable'};
+  if(!details) return {status:'unavailable'};
+  const {companyZone,...lease}=details;
   const ids=[...new Set(r.receipts.map((row:{createdBy:string})=>row.createdBy))];
   const names=ids.length ? (await c.query<{id:string;name:string}>(`SELECT p.id::text AS id,p.display_name AS name FROM public.profiles p
    JOIN public.org_members m ON m.user_id=p.id WHERE m.org_id=$1 AND p.id=ANY($2::uuid[])`,[s.orgId,ids])).rows : [];
@@ -83,7 +85,7 @@ async function query(s:Session,sql:string,args:unknown[],deps:Deps):Promise<Rece
    WHERE i.org_id=$1 AND i.lease_id=$2 AND i.status='paid' AND d.amount>0 AND EXISTS(SELECT 1 FROM public.payment_allocations a
     JOIN public.payments p ON p.id=a.payment_id AND p.org_id=a.org_id WHERE a.org_id=i.org_id AND a.invoice_id=i.id AND p.status='confirmed')
    ORDER BY i.due_date,i.period_start,i.id LIMIT 1`,[s.orgId,args[4]])).rows[0];
-  return {...r,lease,billDeposit:deposit,...(bill ? {paidDepositBill:bill} : {}),receipts:r.receipts.map((row:{createdBy:string})=>({...row,actorName:byId.get(row.createdBy)??null}))};
+  return {...r,lease,companyZone,billDeposit:deposit,...(bill ? {paidDepositBill:bill} : {}),receipts:r.receipts.map((row:{createdBy:string})=>({...row,actorName:byId.get(row.createdBy)??null}))};
  }
  if(r.key==='dateRequired' || r.key==='dateInvalid') return {...r,message:R3MO_COPY[r.key]};
  // B-135(b) PR 3: the writer refused a new receipt because no custodian resolves. Same transaction, lease already

@@ -214,7 +214,7 @@ function group(m: ReturnType<typeof model>, spend = counter().spend, draft: Help
     turn: async (_c, _g, person) => { tenant ||= person; return person === tenant ? { place: "範例公寓 3A", reads: true, tell: false, draft } : null; },
     begin: async (_c, _g, _p, _m, text) => ({ id: "d", version: 1, text, replaced: false }), show: async () => true, press: async () => null, drop: async () => true, sayOnce: async () => true,
     confirm: async () => { confirms++; return null; } };
-  const helper = createHelperResponder({ env, now: () => now, store, log: () => {}, extract: reader(m, { spend, tryMs: 30, log }) });
+  const helper = createHelperResponder({ env, now: () => now, store, owners: async () => null, log: () => {}, extract: reader(m, { spend, tryMs: 30, log }) });
   return { helper, confirms: () => confirms, async run(raw: WebhookEvent) {
     let said: readonly LineReplyMessage[] = [];
     await answerEvents([{ e: raw, fresh: true }], channel, { helper, transport: { reply: async (_t, messages) => { said = messages; return { status: "accepted" }; } } });

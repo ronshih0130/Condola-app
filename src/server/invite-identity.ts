@@ -1,3 +1,4 @@
+import { companyTodaySql } from "./paid-date";
 import { roomInviteTargetSql } from "./portal-tenant-gate";
 import { query } from "./db";
 import { inviteBrandV3 } from "./invite-brand";
@@ -62,7 +63,7 @@ export async function ownerInviteProperties(token: string): Promise<string[]> {
     `SELECT p.name FROM invitations i JOIN properties p ON p.org_id = i.org_id
       WHERE i.code_hash = $1 AND i.kind = 'owner' AND i.status = 'pending' AND i.expires_at > now()
         AND EXISTS (SELECT 1 FROM property_owners o WHERE o.org_id = p.org_id AND o.property_id = p.id
-          AND o.owner_contact_id = i.contact_id AND (o.effective_to IS NULL OR o.effective_to > current_date))
+          AND o.owner_contact_id = i.contact_id AND (o.effective_to IS NULL OR o.effective_to > ${companyTodaySql("o.org_id")}))
       ORDER BY p.name, p.id`, [hashInviteToken(token)],
   ).then(result => result.rows.map(row => row.name)).catch(() => []);
 }

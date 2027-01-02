@@ -1,4 +1,5 @@
 import type { Client } from "pg";
+import { TENANT_PAGES } from "./handoff-return";
 import { liffPath, rejectLine, returnPath, type LinePersona } from "./login-token";
 import { vendorTokenAcceptable } from "../vendor-repair-rules";
 
@@ -22,11 +23,18 @@ export function liffReturnPath(portal: LinePersona, value?: string) {
  return returnPath(portal, value);
 }
 /** A routing hint only. The entry and the destination independently recheck authority. */
-export function buildLiffUrl(input: { liffId: string; portal?: never; orgId?: never; next?: never; mode?: never } | { liffId: string; portal: LinePersona; orgId: string; next?: string; mode?: LiffMode }) {
+export function buildLiffUrl(input: { liffId: string; portal?: never; orgId?: never; next?: never; mode?: never }
+ | { liffId: string; portal: LinePersona; orgId: string; next?: string; mode?: LiffMode }
+ | { liffId: string; portal: "tenant"; orgId?: never; next: string; mode?: "unified" }) {
  if (!LIFF_ID.test(input.liffId)) rejectLine(400, "invalid_request");
  if (input.portal === undefined && input.orgId === undefined && input.next === undefined && input.mode === undefined)
   return `https://liff.line.me/${input.liffId}`;
- if (!input.portal || !LINE_PERSONAS.includes(input.portal) || !input.orgId || !LINE_UUID.test(input.orgId)) rejectLine(400, "invalid_request");
+ if (!input.portal || !LINE_PERSONAS.includes(input.portal)) rejectLine(400, "invalid_request");
+ if (input.orgId === undefined) {
+  if (input.portal !== "tenant" || input.next === undefined || !TENANT_PAGES.includes(input.next)) rejectLine(400, "invalid_request");
+  return `https://liff.line.me/${input.liffId}?${new URLSearchParams({ portal: input.portal, next: input.next })}`;
+ }
+ if (!LINE_UUID.test(input.orgId)) rejectLine(400, "invalid_request");
  if (input.next !== undefined) liffReturnPath(input.portal, input.next);
  const params = new URLSearchParams({ ...(input.mode === "legacy" ? {} : { portal: input.portal }), org: input.orgId });
  if (input.next !== undefined) params.set("next", input.next);
@@ -60,7 +68,7 @@ export async function linePushEntryOn(c: Client, orgId: string, persona: LinePer
  return { mode: "unified" as const, liffId: row?.channelId === channelId && LIFF_ID.test(row.liffId ?? "") ? row.liffId : null };
 }
 export const LINE_REDIRECT_KEYS = ["code", "state", "liffClientId", "liffRedirectUri", "error", "error_description", "friendship_status_changed"] as const;
-export type LiffSelectors = { kind: "handoff"; handoff: string } | { kind: "bare" } | { kind: "persona"; portal: LinePersona } | { kind: "flow"; portal: LinePersona; flow: string }
+export type LiffSelectors = { kind: "handoff"; handoff: string } | { kind: "bare" } | { kind: "persona"; portal: LinePersona; next?: string } | { kind: "flow"; portal: LinePersona; flow: string }
  | { kind: "portal"; portal: LinePersona; org: string; next?: string; mode?: "manage" };
 /** Parse restored app parameters once, only AFTER SDK init. SDK keys are not routing authority. */
 export function parseLiffSelectors(query: string, alias?: LinePersona): LiffSelectors {
@@ -87,10 +95,13 @@ export function parseLiffSelectors(query: string, alias?: LinePersona): LiffSele
   if (["org", "next", "mode"].some(key => params.has(key)) || !/^[\w-]{43}$/.test(params.get("flow")!)) rejectLine(400, "invalid_request");
   return { kind: "flow", portal: portal as LinePersona, flow: params.get("flow")! };
  }
- if (!params.has("org") && !params.has("next") && !params.has("mode")) return { kind: "persona", portal: portal as LinePersona };
  const org = params.get("org");
- if (!org || !LINE_UUID.test(org) || params.has("mode") && (portal === "vendor" || params.get("mode") !== "manage")) rejectLine(400, "invalid_request");
  const next = params.get("next") ?? undefined;
+ if (org === null && !params.has("mode")) {
+  if (next === undefined) return { kind: "persona", portal: portal as LinePersona };
+  if (!alias && portal === "tenant" && TENANT_PAGES.includes(next)) return { kind: "persona", portal, next };
+ }
+ if (!org || !LINE_UUID.test(org) || params.has("mode") && (portal === "vendor" || params.get("mode") !== "manage")) rejectLine(400, "invalid_request");
  if (next !== undefined) liffReturnPath(portal as LinePersona, next);
  return { kind: "portal", portal: portal as LinePersona, org, ...(next !== undefined ? { next } : {}), ...(params.has("mode") ? { mode: "manage" } : {}) };
 }

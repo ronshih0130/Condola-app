@@ -71,7 +71,7 @@ test("uncapped targets, occupancy parity, no lease fan-out, room states and inhe
   assert.deepEqual(a.rows.slice(0,5).map(r=>r.status),["active","pending_signature","draft","vacant","vacant"]);
   assert.equal(a.rows[0].tenantReady,true);assert.deepEqual(a.rows[0].unknown,["money"]);
   const owner=(await db.query("INSERT INTO contacts(org_id,display_name,is_owner) VALUES($1,'Synthetic owner',true) RETURNING id",[f.org])).rows[0].id;
-  await db.query("INSERT INTO property_owners(org_id,property_id,owner_contact_id) VALUES($1,$2,$3)",[f.org,f.property,owner]);
+  await db.query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,(SELECT (now() AT TIME ZONE timezone)::date FROM organizations WHERE id=$1))",[f.org,f.property,owner]);
   await db.query(`UPDATE properties SET address='{"city":"Synthetic city","street":"Synthetic street"}' WHERE id=$1`,[f.property]);
   const noFloor=await read(f.staff.manager,f.property);assert.ok(noFloor.rows.every(r=>r.pending.includes("address")));
   await db.query("UPDATE units SET floor='3' WHERE id=$1",[f.unit]);
