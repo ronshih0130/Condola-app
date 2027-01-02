@@ -307,9 +307,11 @@ export async function usage() {
     [it.channel])).rows[0] as { day: number; pushed: number; reserved: number };
 }
 
+/** Due before the seeded bill (three days ago) also at the beginning of a month. Otherwise every payment settles that one
+ * bill, and a later payment for the same bill ends the line of the one before (app.line_now_reported). */
 export async function bill(period = day(0).slice(0, 7) + "-01") {
   const invoice = (await db.query(`INSERT INTO invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,due_date,period_start,status)
-    VALUES($1,$2,$3,$4,$5,'TWD',$6,$6,'open') RETURNING id::text`, [ORG_ID, lease.property, lease.id, lease.contact, randomUUID(), period])).rows[0].id as string;
+    VALUES($1,$2,$3,$4,$5,'TWD',CASE WHEN $6::date>current_date THEN $6::date ELSE least($6::date,current_date-4) END,$6,'open') RETURNING id::text`, [ORG_ID, lease.property, lease.id, lease.contact, randomUUID(), period])).rows[0].id as string;
   await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor)
     VALUES($1,$2,1,'rent','Synthetic',1000,1000)`, [ORG_ID, invoice]);
   return invoice;
