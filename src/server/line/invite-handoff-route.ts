@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { unifiedEntryAdmission, type EntryAdmission } from "./entry";
-import { redeemLiffHandoff, handoffScopesOn } from "./invite-handoff";
+import { handoffHash, handoffScopesOn, redeemLiffHandoff } from "./invite-handoff";
 import { inviteJoinPanel } from "./invite-join-panel";
-import { lineTransaction, randomProof, type BrowserProof } from "./login-link";
+import { joinLookOn, lineTransaction, randomProof, type BrowserProof } from "./login-link";
 import { body, browserProof, cookie, csrfCheck, joinRecoveryCookie, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, lineCookie, lineResponse, privateHeaders } from "./login-routes";
 import { rejectLine } from "./login-token";
 import { resolveLocalLineSecret } from "./secrets";
@@ -25,9 +25,10 @@ export function createHandoffRedeemHandler(deps: { admission?: typeof unifiedEnt
   if (!fresh) csrfCheck(request, proof, b.csrf);
   // Redemption commits durable admission before LINE verification or history access.
   const result = await redeemLiffHandoff({ code: b.code ?? "", idToken: b.idToken ?? "", restart: b.restart === "true" }, proof, admission, deps.resolve ?? resolveLocalLineSecret);
+  const look = result.kind === "expired" ? await lineTransaction(c => joinLookOn(c, handoffHash(b.code ?? ""))).catch(() => ({})) : {};
   const response = NextResponse.json(result.kind === "expired" || result.kind === "dead" ? {
    kind: result.kind, csrf: proof.csrf, restartAllowed: result.kind === "expired" && result.restartAllowed === true,
-   panel: inviteJoinPanel(result.kind === "dead" ? { lineJoin: true, joinDead: true } : { lineJoin: true, joinExpired: true, company: result.company }, cookie(request, "condola_locale") === "en" ? "en" : "zh-TW"),
+   panel: inviteJoinPanel(result.kind === "dead" ? { lineJoin: true, joinDead: true } : { lineJoin: true, joinExpired: true, company: result.company, ...look }, cookie(request, "condola_locale") === "en" ? "en" : "zh-TW"),
   } : result, { headers: privateHeaders });
   if (result.kind === "flow" || result.kind === "expired" || result.kind === "home") {
    lineCookie(response, LINE_BROWSER_COOKIE, proof.browser, true, 900);
