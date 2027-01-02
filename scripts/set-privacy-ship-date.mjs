@@ -3,13 +3,15 @@
 // The day is Taipei's: the people who read the text live there. It begins at 08:00 Pacific in winter, 09:00 in summer.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { checkPartnerDocuments } from "./partner-consent-check.mjs";
 
 const policy = "content/legal/privacy.md";
 const configPath = "config/partner-consent-documents.json";
 const versionsPath = "src/server/legal-versions.ts";
 const pinsPath = "src/server/legal.test.ts";
+// The policies under which the helper reads in a group of owners. Without the date of the one in force every such group stays silent.
+const groupPath = "src/server/line/owner-group/store.ts";
 const read = path => readFileSync(path, "utf8");
 const sha = text => createHash("sha256").update(text).digest("hex");
 
@@ -47,22 +49,27 @@ function run(args) {
     `export const PRIVACY_VERSION = "${old}";`, `export const PRIVACY_VERSION = "${date}";`);
   // Never bless unrelated policy edits by regenerating a stale pin.
   const pins = replaceOnce(read(pinsPath), `  privacy: "${sha(text)}",`, `  privacy: "${sha(dated)}",`);
+  const group = existsSync(groupPath) ? read(groupPath) : null;
+  const line = dates => `export const OWNER_GROUP_POLICIES: readonly string[] = [${dates.map(d => `"${d}"`).join(", ")}];`;
+  const listed = group?.includes(line([old])) ? [old] : [];
+  const grouped = group && replaceOnce(group, line(listed), line([date]));
   assert.equal(sha(read("content/legal/archive/privacy-v2.1-2026-10-29.md")),
     "5f7af8226e2defcd4c916bdd9c55d163480e20625fd72831c08d55829274e030", "v2.1 archive changed");
   if (check) {
     assert.equal(config.privacy_version_provisional, false, "Privacy date is still provisional");
     assert.equal(old, date, "Privacy date does not match the production release day");
+    assert.equal(grouped, group, "The owners' group does not name this privacy date");
   } else if (!config.privacy_version_provisional && old !== date) {
     // A released v3.0 keeps its date: it is part of what partners accepted
     // (v3.0@<date>). A new date needs a new version.
     throw new Error(`Privacy v3.0 was already released on ${old}; refusing to re-date it`);
-  } else if (old !== date || config.privacy_version_provisional) {
+  } else if (old !== date || config.privacy_version_provisional || grouped !== group) {
     entry.effective_date = entry.min_privacy_version = date;
     if ("sha256" in entry) entry.sha256 = sha(dated);
     config.privacy_version_provisional = false;
     // Keep production blocked until every other write has succeeded.
     for (const [path, contents] of [
-      [policy, dated], [versionsPath, versions], [pinsPath, pins],
+      [policy, dated], [versionsPath, versions], [pinsPath, pins], ...(group ? [[groupPath, grouped]] : []),
       [configPath, JSON.stringify(config, null, 2) + "\n"],
     ]) {
       if (read(path) === contents) continue;
@@ -70,6 +77,7 @@ function run(args) {
       console.log(`Changed: ${path}`);
     }
   }
+  if (!group) console.log("No owners' group in this code, so nothing to date there.");
   console.log(`Privacy v3.0 ${date} sha256 ${sha(dated)}`);
 }
 

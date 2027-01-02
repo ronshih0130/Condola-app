@@ -1,13 +1,20 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { checkPartnerDocuments } from "./partner-consent-check.mjs";
 
-test("PLT-06 release stamping moves exactly the v3 dates and pin, with read-only tag verification", t => {
+const store = "src/server/line/owner-group/store.ts";
+const policies = list => `export const OWNER_GROUP_POLICIES: readonly string[] = ${list};`;
+
+test("the line of the owners' group, once it is in the code, has the form the stamp expects", () => {
+  if (existsSync(store)) assert.equal(readFileSync(store, "utf8").split("export const OWNER_GROUP_POLICIES: readonly string[] = [").length, 2);
+});
+
+for (const withGroup of [false, true]) test(`PLT-06 release stamping moves exactly the v3 dates and pin, with read-only tag verification, ${withGroup ? "with" : "without"} the owners' group`, t => {
   const cwd = mkdtempSync(join(tmpdir(), "privacy-ship-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const script = resolve("scripts/set-privacy-ship-date.mjs");
@@ -18,10 +25,14 @@ test("PLT-06 release stamping moves exactly the v3 dates and pin, with read-only
   const pins = "src/server/legal.test.ts";
   const read = path => readFileSync(join(cwd, path), "utf8");
   const files = [config, archive, policy, versions, pins];
+  const before = `// one\n${policies("[]")}\n// two\n`;
   for (const file of files) {
     mkdirSync(dirname(join(cwd, file)), { recursive: true });
     copyFileSync(file, join(cwd, file));
   }
+  // After the release the real files say "released". The copy starts before it, so that this test also passes on the commit with the date.
+  writeFileSync(join(cwd, config), JSON.stringify({ ...JSON.parse(read(config)), privacy_version_provisional: true }, null, 2) + "\n");
+  if (withGroup) { files.push(store); mkdirSync(dirname(join(cwd, store)), { recursive: true }); writeFileSync(join(cwd, store), before); }
   const original = files.map(read);
   const previous = JSON.parse(read(config)).documents.privacy[0].effective_date;
   const date = previous === "2028-02-29" ? "2028-03-01" : "2028-02-29";
@@ -55,6 +66,8 @@ test("PLT-06 release stamping moves exactly the v3 dates and pin, with read-only
     .replace(`修訂日期：** ${previous}`, `修訂日期：** ${date}`));
   assert.ok(read(versions).includes(`export const PRIVACY_VERSION = "${date}";`));
   assert.ok(read(pins).includes(`privacy: "${hash}"`));
+  if (withGroup) assert.equal(read(store), before.replace("[];", `["${date}"];`));
+  else assert.ok(!existsSync(join(cwd, store)) && result.stdout.includes("No owners' group"));
   const stamped = files.map(read);
   assert.equal(run("--check", date).status, 0);
   // The whole day in Taipei, to its last millisecond.
@@ -66,6 +79,20 @@ test("PLT-06 release stamping moves exactly the v3 dates and pin, with read-only
   assert.equal(repeat.status, 0);
   assert.doesNotMatch(repeat.stdout, /Changed:/);
   assert.deepEqual(files.map(read), stamped);
+  if (withGroup) {
+    // The date of another policy, or the line in another form: refused, nothing written. Only the line missing its date: a second stamp adds it.
+    for (const wrong of ['["2026-10-29"]', '[PRIVACY_VERSION]', `["${date}", "2026-10-29"]`]) {
+      writeFileSync(join(cwd, store), before.replace("[];", `${wrong};`));
+      const state = files.map(read);
+      assert.equal(run(date).status, 1); assert.equal(run("--check", date).status, 1);
+      assert.deepEqual(files.map(read), state);
+    }
+    writeFileSync(join(cwd, store), before);
+    const silent = run("--check", date);
+    assert.equal(silent.status, 1); assert.match(silent.stderr, /owners' group does not name this privacy date/);
+    assert.equal(run(date).status, 0);
+    assert.deepEqual(files.map(read), stamped);
+  }
   const pending = { ...expected, privacy_version_provisional: true };
   writeFileSync(join(cwd, config), JSON.stringify(pending));
   assert.equal(run("--check", date).status, 1);
