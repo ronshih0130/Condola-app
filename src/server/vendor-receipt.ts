@@ -1,3 +1,4 @@
+import { companyTodaySql } from "./paid-date";
 import { checkedVendorBytes, readVendorAttachment, readVendorPdfBytes, stageVendorBytes, vendorJsonRows } from "./vendor-document-bytes";
 import { admitVendorDocumentsOrgOn } from "./vendor-document-admission";
 import { tradeLineItems, type TradeLineInput } from "./vendor-document-trade-rules";
@@ -261,8 +262,8 @@ async function buyerOn(
        JOIN contacts c ON c.id = po.owner_contact_id AND c.org_id = po.org_id
       WHERE po.org_id = $1 AND po.property_id = $2
         AND c.id = $3 AND c.is_owner AND c.archived_at IS NULL
-        AND po.effective_from <= current_date
-        AND (po.effective_to IS NULL OR po.effective_to >= current_date)
+        AND po.effective_from <= ${companyTodaySql("$1")}
+        AND (po.effective_to IS NULL OR po.effective_to >= ${companyTodaySql("$1")})
       ORDER BY po.effective_from DESC
       LIMIT 1`,
     [access.orgId, access.ticket.property_id, selection.contactId],

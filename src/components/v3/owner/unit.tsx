@@ -12,7 +12,7 @@ import type { NextLease } from "../../../server/own39-next-lease";
 import { displaySampleName } from "../../../server/sandbox-data";
 import type { CalendarMode } from "../../../server/types";
 import { Illustration } from "../illustrations";
-import { nextLeaseText } from "./units";
+import { nextLeaseText, paymentDayText } from "./units";
 
 /**
  * RO-UNIT (OWN-33-AC2/AC4), frame 「總覽・我的物件・信義路 2 樓」: one authorised space, read-only. Tenant (or 「租客」
@@ -23,8 +23,10 @@ const Crumb = ({ locale }: { locale: Locale }) =>
   <nav className="owner-unit-crumb"><Link href="/o" data-testid="owner-unit-crumb">{brandV3OwnerUnitsCopy(locale).title}</Link></nav>;
 
 /** The RO-UNITS wording per month; 'none' shows nothing. */
-export function monthStatusText(month: OwnerUnitMonth, currency: string | null, locale: Locale): string | null {
+export function monthStatusText(month: OwnerUnitMonth, currency: string | null, locale: Locale, calendar: CalendarMode = "gregorian", date = (value: string) => formatDate(value, locale, calendar, dictionary(locale))): string | null {
   const c = brandV3OwnerUnitsCopy(locale);
+  const dated = paymentDayText(month.payment, month.status === "partial" && month.remainingMinor && currency ? c.partial(moneyLabel(month.remainingMinor, currency, locale)) : null, locale, date);
+  if (dated) return dated;
   if (month.status === "paid") return c.paid;
   if (month.status === "settled") return c.settled;
   if (month.status === "overdue") return c.overdue;
@@ -78,7 +80,7 @@ export function OwnerUnitView({ unit, locale, calendar, contracts }: { unit: Own
     {unit.months.length > 0 && <section className="owner-unit-card card" data-testid="owner-unit-payments">
       <h3>{c.recentPayments}</h3>
       <ul className="owner-unit-lines">{unit.months.map(m => {
-        const status = monthStatusText(m, unit.currency, locale);
+        const status = monthStatusText(m, unit.currency, locale, calendar);
         return <li key={m.month} className={`owner-unit-${m.status}`}>
           <span>{c.month(Number(m.month.slice(5)))}</span>
           {status && <span className="owner-unit-status">{status}</span>}
@@ -91,6 +93,12 @@ export function OwnerUnitView({ unit, locale, calendar, contracts }: { unit: Own
         <span>{r.title}</span><span className="owner-unit-status">{mnt[MAINTENANCE_STATUS_WORD[r.status]]}</span>
       </li>)}</ul>
     </section>}
+    {unit.finished?.length ? <section className="owner-unit-card card" data-testid="owner-unit-finished">
+      <h3>{c.finishedRepairs}</h3>
+      <ul className="owner-unit-lines">{unit.finished.map(r => <li key={r.id}>
+        <span>{r.title}</span><span className="owner-unit-status">{c.finishedOn(formatDate(r.day, locale, calendar, dictionary(locale)), mnt[MAINTENANCE_STATUS_WORD[r.status]])}</span>
+      </li>)}</ul>
+    </section> : null}
   </section>;
 }
 

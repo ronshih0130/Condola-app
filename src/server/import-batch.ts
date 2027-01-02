@@ -1,3 +1,4 @@
+import { companyTodaySql } from "./paid-date";
 import { recordUsage, usageDedupeKey } from './usage-events';
 import { guardEffectiveSession, withEffectiveAuthority } from "@/server/b017-custom-role-governance";
 import { randomUUID } from "node:crypto";
@@ -748,9 +749,10 @@ async function insertPropertyOwners(client: Client, session: Session, plans: Row
        SELECT po.property_id, po.owner_contact_id FROM property_owners po JOIN organizations o ON o.id = po.org_id
         WHERE po.org_id = $1 AND (po.effective_to IS NULL OR po.effective_to > (now() AT TIME ZONE o.timezone)::date)
      )
-     INSERT INTO property_owners (org_id, property_id, owner_contact_id, is_primary, can_view_tenant_phone)
+     INSERT INTO property_owners (org_id, property_id, owner_contact_id, is_primary, can_view_tenant_phone, effective_from)
      SELECT $1, r.property_id, r.owner_id,
-            r.n = 1 AND NOT EXISTS (SELECT 1 FROM current c WHERE c.property_id = r.property_id), ${ownerPhoneChoiceSql("$1")}
+            r.n = 1 AND NOT EXISTS (SELECT 1 FROM current c WHERE c.property_id = r.property_id), ${ownerPhoneChoiceSql("$1")},
+            ${companyTodaySql("$1")}
        FROM ranked r
       WHERE NOT EXISTS (SELECT 1 FROM current c WHERE c.property_id = r.property_id AND c.owner_contact_id = r.owner_id)
      -- Ended on the day it began, and the same owner again that day: the same ownership goes on, with its own phone choice.

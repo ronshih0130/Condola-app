@@ -75,7 +75,7 @@ function group(over: { reads?: boolean; told?: boolean; extract?: ExtractRepair;
     async confirm(...args) { confirms.push(args); return { result: "confirmed", place, item: "冷氣" }; },
     ...over.store,
   };
-  const respond = createHelperResponder({ env, now: () => now, store, log: code => logs.push(code),
+  const respond = createHelperResponder({ env, now: () => now, store, owners: async () => null, log: code => logs.push(code),
     extract: over.extract && (async (text, context) => { read.push(text); return over.extract!(text, context); }), ...over.deps });
   // As the webhook does it: what belongs to an accepted reply runs only when LINE accepted it.
   const run = async (raw: WebhookEvent, fresh = true, status: "accepted" | "failed" | "timeout" = "accepted") => {

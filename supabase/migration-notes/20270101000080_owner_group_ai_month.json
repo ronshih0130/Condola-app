@@ -1,0 +1,4 @@
+{
+  "addOnly": true,
+  "reason": "PLT-60: one index on app.helper_ai_calls, three new functions and a new body for app.helper_ai_reserve, with the same name, arguments and result. Only the amount for groups of owners changes; the limits of everything else stay. No data changes, and the app version before works with it."
+}

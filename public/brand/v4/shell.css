@@ -961,6 +961,21 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
   .b4.b4.b4.b4 .b4-set[data-testid="settings-leases-v4"] { max-width:720px; }
 }
 
+/* 設定 › 屋主群組 (PLT-60) */
+.b4.b4.b4.b4 .b4-set-groups { max-width:720px; }
+.b4.b4.b4.b4 .b4-set-groups .b4-note { display:grid; justify-items:start; gap:10px; }
+.b4.b4.b4.b4 .b4-set-groups .b4-h1:focus { outline:none; }
+.b4.b4.b4.b4 .b4-set-groups > .b4-btn:not(.wide) { justify-self:start; }
+.b4.b4.b4.b4 .b4-set-groups button.b4-lk { padding:0; border:0; background:none; font-family:inherit; font-size:inherit; cursor:pointer; }
+.b4.b4.b4.b4 .b4-set-groups .b4-acts button.b4-lk { justify-self:center; }
+.b4.b4.b4.b4 .b4-set-groups .b4-list li > div { min-width:0; overflow-wrap:anywhere; }
+/* PLT-60: with owners added by hand a group is many lines long. Its own button stays beside its name, never beside one owner, and each owner's buttons stand under their line. */
+.b4.b4.b4.b4 .b4-set-groups .b4-list > li:has(.b4-by) { align-items:start; }
+.b4.b4.b4.b4 .b4-set-groups .b4-by { display:grid; margin-top:8px; }
+.b4.b4.b4.b4 .b4-set-groups .b4-unclear { color:var(--c-warning); }
+.b4.b4.b4.b4 .b4-set-groups .b4-by-acts { display:flex; flex-wrap:wrap; gap:0 20px; }
+.b4.b4.b4.b4 .b4-set-steps { display:grid; gap:8px; margin:0; padding-left:1.4em; list-style:decimal; }
+
 /* 團隊: people in one list, the rest of their actions in a panel */
 .b4.b4.b4.b4 .b4-team { display:grid; gap:24px; }
 .b4.b4.b4.b4 .b4-team > :not(.b4-dlg) { min-width:0; margin:0; }
@@ -1511,6 +1526,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-custodian[aria-busy="tru
 @media (min-width:64em) {
   .b4.b4.b4.b4 .b4-account-sections { grid-template-columns:repeat(2,minmax(0,1fr)); grid-template-rows:auto 1fr; column-gap:32px; }
   .b4.b4.b4.b4 .b4-account-sections > section:nth-child(2) { grid-column:2; grid-row:1 / span 2; }
+  .b4.b4.b4.b4 .b4-account-sections > section:nth-child(3) { grid-column:2; grid-row:3; }
   .b4.b4.b4.b4 .b4-account-sections > p { grid-column:1; margin:0; }
 }
 

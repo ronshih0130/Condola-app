@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "PLT-60: three new functions (one private, two for service_role only) and a new body for app.helper_group_greet, which stays silent while platform_settings.line_group_leave is on. No row is seeded, so nothing changes until it is switched on. No table and no data changes."
+}

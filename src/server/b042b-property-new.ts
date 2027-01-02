@@ -1,6 +1,7 @@
 // B-042b 新增物件 writer and reads (hub b042b-package-1214.md r2 §1–§3; MGT-79, MGT-80, MGT-81-AC1/AC3/AC4, MGT-82-AC9).
 // Brand 3.0 only. The legacy wizard keeps createProperty (domain.ts) unchanged. Org and owner come from the session and
 // are re-checked here; nothing the client sends names an org. Owner links reuse ensureOwner (same org, not archived).
+import { companyTodaySql } from "./paid-date";
 import { createHash } from "node:crypto";
 import type { Client } from "pg";
 import { assertCustomAuthorityOn, customAuthorityAllowsOn, effectiveReadOptions, guardEffectiveSession, withEffectiveAuthority, withEffectiveReadAuthority } from "./b017-custom-role-governance";
@@ -93,7 +94,7 @@ async function currentOwner(client: Client, orgId: string, propertyId: string) {
     `SELECT c.id::text, c.display_name AS name FROM property_owners po
        JOIN contacts c ON c.id = po.owner_contact_id AND c.org_id = po.org_id
       WHERE po.org_id = $1 AND po.property_id = $2 AND po.is_primary AND c.archived_at IS NULL
-        AND po.effective_from <= current_date AND (po.effective_to IS NULL OR po.effective_to >= current_date)
+        AND po.effective_from <= ${companyTodaySql("$1")} AND (po.effective_to IS NULL OR po.effective_to >= ${companyTodaySql("$1")})
       ORDER BY po.created_at LIMIT 1`,
     [orgId, propertyId],
   );
@@ -149,14 +150,14 @@ async function makePrimaryOwner(client: Client, orgId: string, propertyId: strin
   const current = await client.query(
     `UPDATE property_owners SET is_primary = true
       WHERE org_id = $1 AND property_id = $2 AND owner_contact_id = $3
-        AND effective_from <= current_date AND (effective_to IS NULL OR effective_to >= current_date)`,
+        AND effective_from <= ${companyTodaySql("$1")} AND (effective_to IS NULL OR effective_to >= ${companyTodaySql("$1")})`,
     [orgId, propertyId, ownerId],
   );
   if (current.rowCount) return;
   // The only link to this owner has ended (or starts later): add a link that starts today.
   await client.query(
-    `INSERT INTO property_owners (org_id, property_id, owner_contact_id, is_primary, can_view_tenant_phone)
-     VALUES ($1, $2, $3, true, ${ownerPhoneChoiceSql("$1")})
+    `INSERT INTO property_owners (org_id, property_id, owner_contact_id, is_primary, can_view_tenant_phone, effective_from)
+     VALUES ($1, $2, $3, true, ${ownerPhoneChoiceSql("$1")}, ${companyTodaySql("$1")})
      ON CONFLICT (property_id, owner_contact_id, effective_from) DO UPDATE SET is_primary = true, effective_to = NULL`,
     [orgId, propertyId, ownerId],
   );
@@ -271,7 +272,7 @@ export async function listB042bOwners(session: Session) {
          SELECT array_agg(p.name ORDER BY p.name, p.id) AS names FROM properties p
           WHERE p.org_id = c.org_id AND p.archived_at IS NULL
             AND EXISTS (SELECT 1 FROM property_owners po WHERE po.org_id = p.org_id AND po.property_id = p.id AND po.owner_contact_id = c.id AND po.is_primary
-              AND po.effective_from <= current_date AND (po.effective_to IS NULL OR po.effective_to > current_date))
+              AND po.effective_from <= ${companyTodaySql("$1")} AND (po.effective_to IS NULL OR po.effective_to > ${companyTodaySql("$1")}))
        ) owned
       WHERE c.org_id = $1 AND c.is_owner AND c.archived_at IS NULL
       ORDER BY c.display_name, c.id`, [session.orgId]);
@@ -288,7 +289,7 @@ export async function listB042bPropertyChoices(session: Session): Promise<B042bP
     `SELECT p.id::text, p.name,
             (SELECT c.display_name FROM property_owners po JOIN contacts c ON c.id = po.owner_contact_id AND c.org_id = po.org_id
               WHERE po.org_id = p.org_id AND po.property_id = p.id AND po.is_primary AND c.archived_at IS NULL
-                AND po.effective_from <= current_date AND (po.effective_to IS NULL OR po.effective_to >= current_date)
+                AND po.effective_from <= ${companyTodaySql("$1")} AND (po.effective_to IS NULL OR po.effective_to >= ${companyTodaySql("$1")})
               ORDER BY po.created_at LIMIT 1) AS "ownerName"
        FROM properties p
       WHERE p.org_id = $1 AND p.archived_at IS NULL

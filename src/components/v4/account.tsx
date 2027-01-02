@@ -13,6 +13,7 @@ import { SheetV4 } from "./sheet";
 export { AccountFieldV4 } from "./account-field";
 export { BackupCodesV4 } from "./backup-codes";
 export { PasswordFieldsV4 } from "./password";
+export { StaffLineNoticeV4, StaffLinePanelV4, StaffLineSectionV4 } from "./staff-line";
 export { TwoStepKeyV4 } from "./two-step";
 
 export type AccountPanel = "name" | "password" | "mfa" | "devices" | "codes";
@@ -55,6 +56,8 @@ export function AccountErrorV4({ locale }: { locale: Locale }) {
 export function AccountLayoutV4(props: AccountLayoutProps & {
   panel: AccountPanel | null; mfaTitle: string; codesTitle: string; codes: ReactNode;
   notice: ReactNode;
+  /** null = this person has no LINE account to connect here. */
+  staffLine?: { notice: ReactNode; section: ReactNode; panel: ReactNode } | null;
 }) {
   const { locale, t, panel } = props;
   const copy = brandV3AcctCopy(locale), moved = brandV3NotifyCopy(locale);
@@ -63,7 +66,7 @@ export function AccountLayoutV4(props: AccountLayoutProps & {
     mfa: [props.mfaTitle, props.mfa], devices: [copy.devices, props.devices], codes: [props.codesTitle, props.codes] } as const;
   const active = panel && sheets[panel];
   return <AccountFrameV4 locale={locale}>
-    {props.notice}
+    {props.notice}{props.staffLine?.notice}
     <div className="b4-account-sections" data-testid="account-v4">
       <section aria-labelledby="account-basics-v4">
         <h2 className="b4-h2" id="account-basics-v4">{copy.basics}</h2>
@@ -88,9 +91,11 @@ export function AccountLayoutV4(props: AccountLayoutProps & {
           </span></li>
         </ul>
       </section>
+      {props.staffLine?.section}
       {props.footer ? <p className="b4-m" data-testid="notify-moved">{moved.movedBefore}<Link className="b4-lk" href={NOTIFY_PAGE_HREF}>{moved.movedLink}</Link>{moved.movedAfter}</p> : null}
     </div>
     {active && active[1] ? <SheetV4 key={panel} title={active[0]} close={t("i_close")} back={ACCOUNT_PAGE_HREF}>{active[1]}</SheetV4> : null}
+    {active ? null : props.staffLine?.panel}
   </AccountFrameV4>;
 }
 

@@ -10,6 +10,11 @@ export const PAID_DATE_MARK = "/* paid-date */";
 
 /** The day of a moment where the company is, in a query on organizations. */
 export const companyDaySql = (moment: string) => `(${moment} AT TIME ZONE timezone)::date`;
+/** Transaction day for an organization ID (a bound parameter or an internal SQL column).
+ * Scope timezone to organizations even when the outer query also joins properties. */
+export const companyTodaySql = (org: "$1" | "po.org_id" | "o.org_id") =>
+  `(SELECT ${companyDaySql("now()")} FROM public.organizations WHERE id = ${org})`;
+
 /** Today where the company is, for staff who record payments. A payment date is judged, and prefilled, on this day. */
 export async function companyToday(input: Session): Promise<string> {
   const session = await guardEffectiveSession(input, "pay.record");

@@ -1,3 +1,4 @@
+import { keyBytes } from "./recipient-crypto";
 export type LineEnv = Record<string, string | undefined>;
 export function readLineConfig(env: LineEnv = process.env) {
   const raw = env.LINE_PUSH_MONTHLY_LIMIT;
@@ -12,3 +13,6 @@ export function readLineConfig(env: LineEnv = process.env) {
     monthlyLimit: validLimit ? limit : null,
   };
 }
+
+/** Is the key set with which a person's LINE address is kept? Missing or malformed = no address is kept, and nobody can be asked about later. */
+export const keepsLineAddresses = (env: LineEnv): boolean => keyBytes(env) !== null;
