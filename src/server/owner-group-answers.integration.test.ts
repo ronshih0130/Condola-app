@@ -136,7 +136,7 @@ test("PLT-60 150 messages and 30 answers a day, and two at once can't both take 
 });
 test("PLT-60 the last place of the day and the last of the money: the second one waits for the first, and gets nothing", async () => {
   const g = await group(); await q("INSERT INTO app.owner_group_days(group_id,day,read_count) SELECT $1,(now() AT TIME ZONE timezone)::date,149 FROM organizations WHERE id=$2", [g.id, ORG_ID]);
-  await q("DELETE FROM app.helper_ai_calls"); await q("INSERT INTO app.helper_ai_calls(purpose,reserved_nano) VALUES('owner_group',999999000)");
+  await q("DELETE FROM app.helper_ai_calls"); await q("INSERT INTO app.helper_ai_calls(purpose,reserved_nano) VALUES('owner_group',4999999000)");
   try {
     for (const [sql, values, none] of [["SELECT app.owner_group_read($1) v", [g.id], false], ["SELECT app.helper_ai_reserve('owner_group',$1) v", [1000], null]] as const) {
       const [x, y] = [0, 1].map(() => new Client({ connectionString: process.env.DATABASE_URL }));
@@ -148,15 +148,15 @@ test("PLT-60 the last place of the day and the last of the money: the second one
         assert.equal(waits, true, sql); await x.query("COMMIT"); assert.equal(await second, none, sql); await y.query("COMMIT");
       } finally { await x.end(); await y.end(); }
     }
-    assert.deepEqual(await q("SELECT read_count r FROM app.owner_group_days WHERE group_id=$1", [g.id]), [{ r: 150 }]); assert.equal(await one("SELECT sum(reserved_nano)::text FROM app.helper_ai_calls"), "1000000000");
+    assert.deepEqual(await q("SELECT read_count r FROM app.owner_group_days WHERE group_id=$1", [g.id]), [{ r: 150 }]); assert.equal(await one("SELECT sum(reserved_nano)::text FROM app.helper_ai_calls"), "5000000000");
   } finally { await q("DELETE FROM app.helper_ai_calls"); }
 });
 test("PLT-60 the owners' groups can't use up what the others need, nor the other way round", async () => {
   const book = (purpose: string, nano: number) => as<string | null>("service_role", "SELECT app.helper_ai_reserve($1,$2) v", [purpose, nano]), spent = (purpose: string, nano: number) => q("INSERT INTO app.helper_ai_calls(purpose,reserved_nano) VALUES($1,$2)", [purpose, nano]);
   await q("INSERT INTO platform_settings(key,value) VALUES('assistant_one_to_one','{\"enabled\":true}')"); await q("DELETE FROM app.helper_ai_calls"); await group();
   try {
-    await spent("owner_group", 999_999_000); assert.ok(await book("owner_group", 1_000)); assert.equal(await book("owner_group", 1), null, "its own US$1 a month"); assert.ok(await book("direct", 199_000_000), "the others don't notice");
-    await q("DELETE FROM app.helper_ai_calls"); await spent("group", 899_999_000); assert.ok(await book("direct", 1_000)); assert.equal(await book("direct", 1), null, "US$0.90 for all others"); assert.ok(await book("owner_group", 1_000_000_000), "still all there");
+    await spent("owner_group", 4_999_999_000); assert.ok(await book("owner_group", 1_000)); assert.equal(await book("owner_group", 1), null, "its own US$5 a month"); assert.ok(await book("direct", 199_000_000), "the others don't notice");
+    await q("DELETE FROM app.helper_ai_calls"); await spent("group", 899_999_000); assert.ok(await book("direct", 1_000)); assert.equal(await book("direct", 1), null, "US$0.90 for all others"); assert.ok(await book("owner_group", 5_000_000_000), "still all there");
     await q("DELETE FROM app.helper_ai_calls WHERE purpose<>'group'"); await q("UPDATE platform_settings SET value=value||'{\"enabled\":false}' WHERE key='owner_group'"); try { assert.ok(await book("direct", 100_000_000), "switched off: the others have all of it, as before"); assert.equal(await book("direct", 1_001), null); } finally { await q("UPDATE platform_settings SET value=value||'{\"enabled\":true}' WHERE key='owner_group'"); }
     await q("DELETE FROM app.helper_ai_calls"); await q("UPDATE app.owner_groups SET ended_at=now(),ended_why='staff',shown_name=NULL WHERE ended_at IS NULL"); assert.equal(await book("owner_group", 1), null, "no group, no call");
   } finally { await q("DELETE FROM platform_settings WHERE key='assistant_one_to_one'"); await q("DELETE FROM app.helper_ai_calls"); }
@@ -167,13 +167,13 @@ test("PLT-60 the owners' groups' money starts again with the month in Taiwan, an
   const spent = (nano: number, at = "now()") => q(`INSERT INTO app.helper_ai_calls(purpose,reserved_nano,created_at) VALUES('owner_group',$1,${at})`, [nano]), first = "date_trunc('month',now() AT TIME ZONE 'Asia/Taipei') AT TIME ZONE 'Asia/Taipei'";
   await q("DELETE FROM app.helper_ai_calls"); await group();
   try {
-    await spent(1_000_000_000, `${first}-interval '1 second'`); assert.equal(await share(), 0, "last month's is over"); assert.deepEqual(await line(), []);
-    await spent(499_999_999, first); await q("INSERT INTO app.helper_ai_calls(purpose,reserved_nano) VALUES('group',900000000)"); assert.equal(await share(), 49, "nobody else's counts"); assert.deepEqual(await line(), []);
+    await spent(5_000_000_000, `${first}-interval '1 second'`); assert.equal(await share(), 0, "last month's is over"); assert.deepEqual(await line(), []);
+    await spent(2_499_999_999, first); await q("INSERT INTO app.helper_ai_calls(purpose,reserved_nano) VALUES('group',900000000)"); assert.equal(await share(), 49, "nobody else's counts"); assert.deepEqual(await line(), []);
     await spent(1); assert.deepEqual(await line(), [`owner_group_month_half ${month} 50%`]);
     // The real cost counts as soon as it is known.
-    await q("INSERT INTO app.helper_ai_calls(purpose,reserved_nano,cost_nano) VALUES('owner_group',400000000,299999999)"); assert.deepEqual(await line(), [`owner_group_month_half ${month} 79%`]);
+    await q("INSERT INTO app.helper_ai_calls(purpose,reserved_nano,cost_nano) VALUES('owner_group',2000000000,1499999999)"); assert.deepEqual(await line(), [`owner_group_month_half ${month} 79%`]);
     await spent(1); assert.deepEqual(await line(), [`owner_group_month_four_fifths ${month} 80%`]);
-    assert.ok(await book(198_000_000)); assert.deepEqual(await line(), [`owner_group_month_four_fifths ${month} 99%`], "one more call fits"); assert.ok(await book(1)); assert.deepEqual(await line(), [`owner_group_limit_reached ${month} 99% buttons_only`]);
+    assert.ok(await book(998_000_000)); assert.deepEqual(await line(), [`owner_group_month_four_fifths ${month} 99%`], "one more call fits"); assert.ok(await book(1)); assert.deepEqual(await line(), [`owner_group_limit_reached ${month} 99% buttons_only`]);
     assert.ok(await book(1_999_999)); assert.equal(await book(1), null); assert.deepEqual(await line(), [`owner_group_limit_reached ${month} 100% buttons_only`]);
     for (const role of ["anon", "authenticated"] as const) await assert.rejects(as(role, "SELECT app.helper_ai_owners_month() v"), { code: "42501" });
     for (const fn of ["most", "spent"]) for (const role of ["anon", "authenticated", "service_role"]) assert.equal(await one<boolean>("SELECT has_function_privilege($1,$2,'EXECUTE')", [role, `app.helper_ai_owners_${fn}()`]), false, `${role} ${fn}`);

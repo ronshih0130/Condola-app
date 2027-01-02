@@ -4,9 +4,9 @@ BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
 
--- Private. THE ONE PLACE for the amount: US$1 a month for all groups of owners together, in billionths of a US dollar.
+-- Private. THE ONE PLACE for the amount: US$5 a month for all groups of owners together, in billionths of a US dollar.
 CREATE FUNCTION app.helper_ai_owners_most() RETURNS bigint
-LANGUAGE sql IMMUTABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$ SELECT 1000000000::bigint $$;
+LANGUAGE sql IMMUTABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$ SELECT 5000000000::bigint $$;
 
 CREATE INDEX helper_ai_calls_owner_group ON app.helper_ai_calls(created_at) WHERE purpose='owner_group';
 
