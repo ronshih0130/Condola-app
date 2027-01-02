@@ -9,6 +9,10 @@ import test from "node:test";
 import { listSuite } from "./run-test-lists.mjs";
 import { runAll, splitChunks, splitCommand, poolSize, inProcessPrefix, tapSummary, tapTotals } from "./test-chunks.mjs";
 
+// The Mac lane sets TEST_UNIT_POOL for the whole unit step. These tests pin their
+// own pool sizes, so they must not inherit it (this file runs in its own process).
+delete process.env.TEST_UNIT_POOL;
+
 test("splitChunks: '&&' separates chunks; an empty chunk is a configuration error", () => {
   assert.deepEqual(splitChunks(["tsx", "--test", "a.test.ts", "&&", "node", "b.test.ts"]), [["tsx", "--test", "a.test.ts"], ["node", "b.test.ts"]]);
   for (const bad of [[], ["&&", "a"], ["a", "&&"], ["a", "&&", "&&", "b"]]) assert.throws(() => splitChunks(bad), /empty chunk/);
@@ -24,6 +28,30 @@ test("splitCommand preserves both runner prefixes and their file order", () => {
   }
   assert.throws(() => splitCommand(["node", "--test"]), /expected a command prefix/);
   assert.throws(() => splitCommand(["node", "a.test.ts", "--test"]), /expected a command prefix/);
+});
+
+test("poolSize: TEST_UNIT_POOL replaces the default pool, never a chunk's own concurrency", () => {
+  assert.equal(poolSize(["tsx", "--test"], () => 10, { TEST_UNIT_POOL: "5" }), 5);
+  assert.equal(poolSize(["tsx", "--test"], () => 10, { TEST_UNIT_POOL: "" }), 9);
+  assert.equal(poolSize(["tsx", "--test"], () => 10, {}), 9);
+  assert.equal(poolSize(["node", "--test-concurrency=1"], () => 10, { TEST_UNIT_POOL: "5" }), 1);
+  assert.equal(poolSize(["tsx", "--test-concurrency=8"], () => 10, { TEST_UNIT_POOL: "5" }), 8);
+  assert.equal(poolSize(["tsx", "--test"], undefined, { TEST_UNIT_POOL: "1" }), 1);
+  assert.equal(poolSize(["tsx", "--test"], () => 10, { TEST_UNIT_POOL: "9999" }), 9999);
+  assert.throws(() => poolSize(["tsx", "--test-concurrency=3"], () => 10, { TEST_UNIT_POOL: "x" }), /invalid TEST_UNIT_POOL/);
+  for (const bad of ["0", "-1", "2.5", "five", " 5", "5 ", "05", "10000"]) {
+    assert.throws(() => poolSize(["tsx", "--test"], () => 10, { TEST_UNIT_POOL: bad }), /invalid TEST_UNIT_POOL/);
+  }
+});
+
+test("poolSize reads TEST_UNIT_POOL from process.env by default", () => {
+  process.env.TEST_UNIT_POOL = "5";
+  try {
+    assert.equal(poolSize(["tsx", "--test"], () => 10), 5);
+  } finally {
+    delete process.env.TEST_UNIT_POOL;
+  }
+  assert.equal(poolSize(["tsx", "--test"], () => 10), 9);
 });
 
 test("poolSize uses the chunk concurrency or available parallelism minus one, with a floor of one", () => {

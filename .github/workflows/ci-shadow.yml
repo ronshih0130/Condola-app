@@ -488,6 +488,7 @@ jobs:
         timeout-minutes: 25
         env:
           TEST_DIAG_DIR: ${{ runner.temp }}/test-diag
+          TEST_UNIT_POOL: "5"
         run: |
           set -euo pipefail
           ctx="$RUNNER_TEMP/pr-context"
