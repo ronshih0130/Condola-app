@@ -67,6 +67,14 @@ test("PAYEE_ROW: the first row says whose account it is, the company's or the ow
   assert.match(english, /<dt>Paid to<\/dt><dd>The company<\/dd>/); assert.match(english, /<dt>Payer&#x27;s last five digits<\/dt>/);
 });
 
+test("PAYEE_ROW: a closed report keeps 屋主 with the owner's name, never 收款人: the name may be the lease's collector of today", () => {
+  for (const status of ["confirmed", "rejected", "replaced", "other"] as const) for (const reject of [false, true]) {
+    const html = drawer({ ...proxy, status }, undefined, reject);
+    assert.match(html, /data-testid="pay-confirm-rows"><dt>屋主<\/dt><dd>林淑芬<\/dd>/, `PAYEE_ROW closed: ${status}`);
+    assert.doesNotMatch(html, /收款人/, `PAYEE_ROW closed: ${status}`);
+  }
+});
+
 test("F1 AC11: terminal state shows approved already-confirmed copy and no submit", () => {
   const html = drawer({ ...proxy, status: "confirmed" }, "errors.proxyAlreadyConfirmed");
   assert.match(html, /此筆已確認，無法重複操作。/, "F1 approved already-confirmed text");
