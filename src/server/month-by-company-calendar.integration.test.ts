@@ -19,8 +19,8 @@ import type { Session } from "./types";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const COMPANIES = [{ name: "Taiwan", zone: "Asia/Taipei", utc: "+08:00" }, { name: "west coast", zone: "America/Los_Angeles", utc: "-08:00" }].map(company => ({ ...company, org: randomUUID() }));
-/** December of next year and the two months after it: the tests' clock has to stay after the real one, which dates the sessions and the other
- * records made here. */
+/** December of next year and the two months after it: the tests' clock has to stay after the real one. 今天 counts the time it has left with
+ * clock_timestamp(), which stays real, against now(), which is the tests': with an earlier clock every list would come too late and be cut off. */
 const YEAR = new Date().getUTCFullYear() + 1, [DEC, JAN, FEB] = [`${YEAR}-12`, `${YEAR + 1}-01`, `${YEAR + 1}-02`];
 const MONTHS = [DEC, JAN, FEB];
 /** What a bill of the month asks, in cents, of the home and of the lease that is over: another amount for each month, and no two sums are the same,

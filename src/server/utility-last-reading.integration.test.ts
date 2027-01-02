@@ -10,7 +10,6 @@ import { FlowError } from "./errors";
 import { enableFullBillForTest } from "./fixtures/j32-full-bill";
 import { monthBounds } from "./money";
 import { addMonth } from "./owner-fee-rules";
-import { companyToday } from "./paid-date";
 import { ORG_ID, scheduleHarness, USERS } from "./r34-handover-schedule-fixtures";
 import { calculateStatement } from "./statement-calculation";
 import { recordTaipowerBill } from "./taipower-bill";
@@ -20,7 +19,8 @@ import { confirmUtilityRun, currentUtilityPeriod, listUtilityBoard, prepareUtili
 
 let h: Awaited<ReturnType<typeof scheduleHarness>>, admin: Session, earlier: { x: Home; run: string }, withoutFullBills: unknown, overlapped: unknown;
 const flow = (key: string) => (e: unknown) => e instanceof FlowError && e.key === key;
-const M1 = addMonth(currentUtilityPeriod().start.slice(0, 7), -4), [M2, M3, M4] = [1, 2, 3].map(n => addMonth(M1, n));
+// The last bill is last month's, so its payment day, the 10th, is never a day to come and never today.
+const M1 = addMonth(currentUtilityPeriod().start.slice(0, 7), -5), [M2, M3, M4] = [1, 2, 3].map(n => addMonth(M1, n));
 const insert = async (sql: string, values: unknown[]) => (await h.db.query(`${sql} RETURNING id::text`, values)).rows[0].id as string;
 const brand = (on: boolean) => h.db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('brand_v3',$2::boolean) WHERE id=$1", [ORG_ID, on]);
 
@@ -95,9 +95,7 @@ async function bill(x: Home, month: string, lease = x.first.id) {
     invoice = issued.invoiceId;
   } finally { await h.close(c); }
   const { electricity, total } = (await h.db.query("SELECT coalesce(sum(amount_minor) FILTER (WHERE charge_type='utility'),0)::int electricity, sum(amount_minor)::int total FROM invoice_lines WHERE invoice_id=$1", [invoice])).rows[0];
-  // The last bill is the current month's: before its 10th the payment is today's, as a day to come is refused.
-  const today = await companyToday(admin), paidOn = `${month}-10` < today ? `${month}-10` : today;
-  await recordPayment(admin, { leaseId: lease, amountMajor: total / 100, paidOn, last5: "13579", reference: randomUUID() });
+  await recordPayment(admin, { leaseId: lease, amountMajor: total / 100, paidOn: `${month}-10`, last5: "13579", reference: randomUUID() });
   return electricity / 100;
 }
 /** Over these months, in NT$: electricity received on the owner's reports, and Taipower bills deducted. */

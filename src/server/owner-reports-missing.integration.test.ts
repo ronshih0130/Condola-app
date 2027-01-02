@@ -91,14 +91,18 @@ const rowsRead = (session: Session, month: string, known: readonly string[] | nu
   await client.query("SET LOCAL statement_timeout = '120s'"); if (!jit) await client.query("SET LOCAL jit = off"); direct = true;
   try {
     const from = await count(), answers = (await client.query(now, [session.orgId, `${month}-01`, null])).rowCount!, to = await count(), by = new Map([...to].map(([t, n]) => [t, n - (from.get(t) ?? 0)])), contacts = by.get("contacts") ?? 0;
-    return { rows: [...by].reduce((sum, [t, n]) => sum + (APART.includes(t) ? 0 : n), 0), contacts, answers };
+    const tables = [...by].filter(([t, n]) => n > 0 && !APART.includes(t)).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([t, n]) => `${t} ${n}`).join(", ");
+    return { rows: [...by].reduce((sum, [t, n]) => sum + (APART.includes(t) ? 0 : n), 0), contacts, answers, tables };
   } finally { direct = false; if (known) await client.query("ROLLBACK"); }
 }, known);
 
+/** The rows other tests and the sample data left in the copied database, table by table: small tables are read whole. */
+let left = "";
 const STATES = knownStates(READ);
 const SIZES = [60, 600] as const, FEES = [60, 200] as const; let owned: Session[], withFees: Session[];
 // One company of 60 is there, the database counts its tables, and then the others come: of these it knows nothing yet, large or small.
 async function companies() {
+  left = (await Promise.all(READ.map(async (t) => `${t} ${(await q<{ n: number }>(`SELECT count(*)::int n FROM ${t}`))[0].n}`))).join(", ");
   withFees = [await company(), await company()]; owned = [await company(), await company()];
   await homes(withFees[0].orgId, FEES[0], `zz_fees_${FEES[0]}`, true); await q(`ANALYZE ${READ.join(",")}`);
   await homes(withFees[1].orgId, FEES[1], `zz_fees_${FEES[1]}`, true); for (const i of [0, 1]) await homes(owned[i].orgId, SIZES[i], `zz_owned_${SIZES[i]}`);
@@ -132,7 +136,7 @@ test("a fee for every owner, 200 leases with one month open and 60 with ten: at 
       // The best of three: another program on the same machine must not decide.
       for (let n = 0; n < 3 && ms >= 1000; n++) {
         const from = performance.now(), read = await rowsRead(session, month, tables, false); ms = Math.min(ms, Math.round(performance.now() - from)); most.rows = Math.max(most.rows, read.rows);
-        assert.equal(read.answers, answers, what); assert.ok(read.rows < 25_000, `${what}: ${read.rows} rows`);
+        assert.equal(read.answers, answers, what); assert.ok(read.rows < 25_000, `${what}: ${read.rows} rows (${read.tables}); there before this file: ${left}`);
       }
       assert.ok(ms < 1000, `${what}: ${ms} ms`); most.ms = Math.max(most.ms, ms);
     }
