@@ -356,6 +356,7 @@ const REVIEWED: Record<string, [number, string]> = {
   "supabase/migrations/20261117110000_b092_owner_units.sql": [1, "superseded by the B-124 counted patch (20261121210000)"],
   "supabase/migrations/20261117120000_b092_owner_unit.sql": [1, "superseded by the B-124 counted patch (20261121210000)"],
   "supabase/migrations/20261121210000_b124_s2_bill_stop.sql": [1, "the patch's own search text"],
+  "supabase/migrations/20270101000040_owner_group_states.sql": [2, "Spec-Change: PLT-60, the month of a room in an owners' group. A written-off bill is read on purpose: its month then says that it isn't clear, never that something is owed or paid"],
   "supabase/migrations/20261231235900_paper_lease_correction.sql": [2, "MGT-201-AC10: which bills a paper lease has. A written-off one counts, so it keeps its bill; only an open one is ever replaced"],
   "src/server/b124-reviewed-edits.ts": [2, "the byte pins' baseline search text"],
   "supabase/migrations/20261216090000_mgt170_postlease_electricity.sql": [2, "MGT-170 latest sent deduction and staff view filters on deposit_settlement_records, not invoices; S2b consumption includes all invoice statuses"],

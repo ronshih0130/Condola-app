@@ -1,3 +1,4 @@
+import { companyTodaySql } from "../paid-date";
 import { acceptInviteEmailCode, emailCodeViewOn } from "./invite-email-code";
 import { joinCompanyOn, inviteFlowSeconds, inviteJoinBranchOn, contactRoleSql, hereAlreadyOn, lineInviteJoinOn, mintedWizardJoinOn, ownerCannotJoinOn, staffAccountOn, type JoinAccount, type JoinView } from "./invite-join";
 import { portalTenantPartyAllowedOn, roomInviteTargetSql, roomInviteTargetAllowedOn } from "../portal-tenant-gate";
@@ -761,7 +762,7 @@ export async function inviteJoinPlaceOn(c: Client, f: LineFlow, leaseId: string 
  // PLT-74-AC1: the properties this owner has here, one that starts later included.
  if (f.persona === "owner") return (await c.query<{ name: string }>(`SELECT p.name FROM properties p
   WHERE p.org_id=$1 AND EXISTS(SELECT 1 FROM property_owners o WHERE o.org_id=p.org_id AND o.property_id=p.id AND o.owner_contact_id=$2
-   AND (o.effective_to IS NULL OR o.effective_to>current_date)) ORDER BY p.name,p.id`, [f.org_id, f.contact_id])).rows.map(row => row.name);
+   AND (o.effective_to IS NULL OR o.effective_to>${companyTodaySql("$1")})) ORDER BY p.name,p.id`, [f.org_id, f.contact_id])).rows.map(row => row.name);
  if (!leaseId) return (await c.query(`SELECT concat_ws(' ',p.name,u.label,r.label) AS label
    FROM invitations i JOIN units u ON u.org_id=i.org_id
    JOIN properties p ON p.id=u.property_id AND p.org_id=u.org_id

@@ -66,6 +66,13 @@ test("the link opens the list with a lease chosen, and only in 3.0 and 4.0", asy
   // 首頁 in the bottom menu, without choosing in the list: the lease from before; with none chosen before, the list again.
   for (const leaseId of ["a", "b"]) assert.equal(await home([lease("a"), lease("b", "樂居管理")], { v3: true, leaseId }), `<i data-home="${leaseId}"></i>`);
   assert.match(await home(TWO, { v3: true, leaseId: null }), PICKER);
+  // The page that needed a lease goes along, once per lease; a doubled value doesn't.
+  const back = await home(TWO, { v3: true, leaseId: null, query: { to: "/t/pay?report=1" } });
+  assert.deepEqual([...back.matchAll(/name="to" value="([^"]+)"/g)].map(m => m[1]), ["/t/pay?report=1", "/t/pay?report=1"]);
+  assert.deepEqual([...back.matchAll(/name="lease" value="([^"]+)"/g)].map(m => m[1]), ["a", "b"]);
+  assert.equal(back.split('<form action="/t/lease/open">').length, 3); assert.doesNotMatch(back, /action="\/pick"|leaseId/);
+  assert.equal(await home(TWO, { v3: true, leaseId: null, query: { to: ["/t/pay", "/t/pay"] } }), list);
+  assert.equal(await home(TWO, { v3: false, leaseId: null, query: { to: "/t/pay" } }), await home(TWO, { v3: false, leaseId: null }));
   // 2.0 is untouched.
   assert.doesNotMatch(await home(TWO, { v3: false, leaseId: "a", query: CHOOSE }), PICKER);
   assert.equal(await home(TWO, { v3: false, leaseId: "a", query: CHOOSE }), await home(TWO, { v3: false, leaseId: "a" }));

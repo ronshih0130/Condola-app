@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "PLT-60: two new tables (row security on, no policy, no direct grants), new functions, a new trigger on app.helper_group_setups and a new body for app.line_group_set_up, which also counts owners' groups and the buttons that wait. No row is seeded and no data changes; off until platform_settings.owner_group and the company's flag are both on."
+}

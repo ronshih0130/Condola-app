@@ -260,7 +260,8 @@ test("B-041 S-a2.1 catalog: pinned definer functions, no client EXECUTE, one WHE
     AND (tgtype & 1)=1 AND (tgtype & 2)=$1 AND (tgtype & 16)=16 ORDER BY tgname`, [timing])).rows.map(r => r.tgname);
   assert.deepEqual(await order(2), ["b017_member_admission", "b041_member_status_cleanup", "trg_org_members_updated_at", "unit_line_staff_tenant_guard"]);
   // Spec-Change: B-137 P0 option A (Ron 2.a, hub #383) adds the AFTER b137_member_exit_purge recipient purge.
-  assert.deepEqual(await order(0), ["b017_member_guard", "b137_member_exit_purge", "trg_org_members_audit"]);
+  // Spec-Change: PLT-82-AC18 adds the AFTER trigger staff_line_member_left, which takes a leaving member's own LINE link away.
+  assert.deepEqual(await order(0), ["b017_member_guard", "b137_member_exit_purge", "staff_line_member_left", "trg_org_members_audit"]);
 });
 
 test("r3.1 invite acceptance: a suspended colleague's Email invite succeeds while a session insert holds KEY SHARE on the user row", async () => {

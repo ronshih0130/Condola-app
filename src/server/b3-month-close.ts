@@ -16,6 +16,8 @@ import { holdsClose, type ReportProblem } from "./owner-report-problem";
 import { currentOwnerTransferStaff } from "./owner-transfer-period-lock";
 import { assertPerm, can, noPermHref, type PermKey } from "./perms";
 import { latePaymentOwnerSql, ownedInMonthSql, paymentMonthDaySql } from "./payment-report-month";
+import { companyDaySql } from "./paid-date";
+import { COMPANY_MONTH_SQL } from "./today-ended-bills";
 import type { Session } from "./types";
 import { REPORTED_COST_WAITS_SQL } from "./vendor-repair-rules";
 
@@ -238,7 +240,7 @@ async function checksOn(client: Client, s: Session, month: string, leaseEnd = fa
     `SELECT to_char((SELECT min(created_at) FROM public.month_closes
                        WHERE org_id=o.id AND period_month >= $2::date)
                     AT TIME ZONE o.timezone, 'YYYY-MM-DD HH24:MI') AS "closedAt",
-            ($2::date + interval '1 month')::date > (CURRENT_TIMESTAMP AT TIME ZONE o.timezone)::date AS "notEnded",
+            ($2::date + interval '1 month')::date > ${companyDaySql("now()")} AS "notEnded",
             to_char(${firstOpenMonthSql("$1::uuid", "$2::date")}, 'YYYY-MM') AS earlier
        FROM public.organizations o WHERE o.id=$1`, period);
   const checks: CloseChecks = { bank: null, statements: null, changed: 0, expenses: null, reports: null, totals: null, closedAt, notEnded, earlier };
@@ -324,11 +326,22 @@ async function unbookedRepairs(client: Client, s: Session, month: string): Promi
   }
 }
 
+/** Month label and fallback for 月結, including the older page without a checklist. */
+export async function currentCloseMonth(session: Session): Promise<string> {
+  const s = await guardEffectiveSession(session, "month.close");
+  assertPerm(s, "month.close");
+  const { month } = await tx(s.userId, client => withEffectiveReadAuthority(client, s, "month.close", () =>
+    one<{ month: string | null }>(client, `SELECT to_char(${COMPANY_MONTH_SQL}, 'YYYY-MM') AS month`, [s.orgId])),
+    requireOrgScope(s), { isolation: "repeatable read", readOnly: true });
+  if (!month) throw new FlowError("errors.generic");
+  return month;
+}
+
 /** The month 月結 opens when the address names none: the earliest ended month with money that is still open, the one the
  * page asks for first (MGT-193-AC2); else last month, but only when something is recorded before this month, because one
  * confirmed close also closes every month before it. Null leaves the page on this month; so does everything but 3.0. */
 export const MONTH_TO_CLOSE_SQL_FOR_TEST = `WITH cal AS (
-    SELECT date_trunc('month', (coalesce($2::timestamptz, CURRENT_TIMESTAMP) AT TIME ZONE o.timezone)::date)::date AS this_month
+    SELECT date_trunc('month', ${companyDaySql("coalesce($2::timestamptz, now())")})::date AS this_month
       FROM public.organizations o WHERE o.id=$1::uuid
   )
   SELECT to_char(coalesce(

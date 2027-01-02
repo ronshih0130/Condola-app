@@ -540,6 +540,10 @@ test("sample portfolio seed is a few statements, not one round trip per row", as
       assert.equal(seeded.owners.length, expected.owners);
       assert.ok(statements <= 24, `seed used ${statements} statements`);
       assert.ok(elapsed < 3000, `seed took ${elapsed}ms`);
+      // B-042b. Sample homes have the same start rule as a real home.
+      const ownership = await client.query(`SELECT bool_and(po.effective_from=(po.created_at AT TIME ZONE o.timezone)::date) AS local
+        FROM property_owners po JOIN organizations o ON o.id=po.org_id WHERE po.org_id=$1`, [sandboxId]);
+      assert.equal(ownership.rows[0].local, true);
       await client.query("ROLLBACK");
     } catch (error) {
       await client.query("ROLLBACK");

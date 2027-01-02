@@ -57,15 +57,16 @@ async function entrySubject(ch: EntryAdmission["channel"], idToken: string, reso
  if (!secret?.secret || !secret.identityPepper) rejectLine(503, "line_unavailable");
  return { subject: await verifyLoginToken(idToken, secret.secret, ch.login_channel_id), identityPepper: secret.identityPepper };
 }
-export async function resolveBoundLineEntry(admission: EntryAdmission, idToken: string, sessionToken?: string, resolve: SecretResolver = resolveLocalLineSecret, persona?: LinePersona) {
+export async function resolveBoundLineEntry(admission: EntryAdmission, idToken: string, sessionToken?: string, resolve: SecretResolver = resolveLocalLineSecret, persona?: LinePersona, fallbackToBare = false) {
  const ch = admission.channel, { subject, identityPepper } = await entrySubject(ch, idToken, resolve);
  const hash = providerUserHash(ch.line_provider_id, subject, identityPepper);
  return lineTransaction(async c => {
   const rows = (await c.query<BoundContext>('SELECT ctx.*,o.name AS company FROM app.b033_liff_bound($1,$2) ctx JOIN organizations o ON o.id=ctx.org_id', [ch.id, hash])).rows;
   const last = (await c.query<{ org_id: string; persona: LinePersona }>('SELECT * FROM app.b033_liff_preference($1,$2)', [ch.id, hash])).rows[0];
-  if (!chooseBoundContext(rows, last, 0, persona)) return null;
-  const staff = persona ? [] : await lineStaffContexts(c, rows[0].user_id);
-  const selected = chooseBoundContext(rows, last, staff.length, persona)!;
+  const preferred = fallbackToBare && !rows.some(row => row.persona === persona) ? undefined : persona;
+  if (!chooseBoundContext(rows, last, 0, preferred)) return null;
+  const staff = preferred ? [] : await lineStaffContexts(c, rows[0].user_id);
+  const selected = chooseBoundContext(rows, last, staff.length, preferred)!;
   const session = await sessionOn(c, sessionToken);
   if (session && session.user_id !== selected.context.user_id) rejectLine(409, "account_mismatch");
   if (admission.scopes.some(scope => scope.org_id === selected.context.org_id && scope.persona === selected.context.persona)) {
@@ -97,9 +98,10 @@ export async function resolveLiffEntry(input: { selectors: LiffSelectors; admiss
  if (input.selectors.kind === "handoff") rejectLine(400, "invalid_request");
  let selectors = input.selectors, selected: Awaited<ReturnType<typeof resolveBoundLineEntry>> = null;
  if (selectors.kind === "bare" || selectors.kind === "persona") {
-  selected = await resolveBoundLineEntry(input.admission, input.idToken ?? "", input.sessionToken, resolve, selectors.kind === "persona" ? selectors.portal : undefined);
+  const next = selectors.kind === "persona" ? selectors.next : undefined;
+  selected = await resolveBoundLineEntry(input.admission, input.idToken ?? "", input.sessionToken, resolve, selectors.kind === "persona" ? selectors.portal : undefined, next !== undefined);
   if (!selected) return { kind: "unavailable" as const };
-  selectors = { kind: "portal", portal: selected.context.persona, org: selected.context.org_id };
+  selectors = { kind: "portal", portal: selected.context.persona, org: selected.context.org_id, ...(selected.context.persona === "tenant" && next !== undefined ? { next } : {}) };
  }
  const route = selectors;
  const config = await lineTransaction(async c => {
@@ -155,6 +157,7 @@ export async function resolveLiffEntry(input: { selectors: LiffSelectors; admiss
   await entrySubject(input.admission.channel, input.idToken, resolve);
  if (config.kind === "portal" && selected) {
   const f = await createLineFlow({ purpose: "login", orgId: selected.context.org_id, persona: selected.context.persona,
+   ...(config.config.returnPath ? { returnPath: config.config.returnPath } : {}),
    ...(config.config.vendorMatch ? { vendorMatch: "true" } : {}) }, input.proof,
    { identityId: selected.context.identity_id, showSwitch: selected.showSwitch });
   config.config.flow = f.flow;

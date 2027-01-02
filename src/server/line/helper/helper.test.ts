@@ -1,15 +1,21 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import type { WebhookEvent } from "../webhook";
-import { HELPER_WINDOW_MAX_MS, helperWindow } from "./config";
+import { runCheck } from "../../assistant/check";
+import { helperTenantAudience } from "../../helper-report";
+import type { Session } from "../../types";
+import { runAiCheck } from "./ai-check";
+import { groupCleanUp, HELPER_WINDOW_MAX_MS, helperWindow, ownerGroupsLive } from "./config";
 import { readHelperEvent } from "./events";
 import { groupHash, normalizePhrase } from "./hashes";
-import { purgeHelper } from "./purge";
+import { aiMonth, purgeHelper } from "./purge";
 import { createHelperReplyTransport } from "./reply-transport";
 import { createHelperResponder, type HelperDeps } from "./respond";
+import { helperSheetLiffId, sheetDonePage } from "./sheet-done";
 import type { HelperStore } from "./store";
 import { answerEvents } from "../webhook";
 
@@ -48,7 +54,7 @@ function setup(over: Partial<HelperStore> = {}, deps: Partial<HelperDeps> = {}) 
     confirm: record("confirm", over.confirm ?? (async () => null)),
     entry: record("entry", over.entry ?? (async () => ({ mode: "unified" as const, liffId: "1234567890-local" }))),
   };
-  const respond = createHelperResponder({ env, now: () => now, store, log: code => logs.push(code), ...deps });
+  const respond = createHelperResponder({ env, now: () => now, store, owners: async () => null, log: code => logs.push(code), ...deps });
   return { calls, logs, respond, run: async (raw: WebhookEvent, fresh = true) => (await respond.answer(raw, channel, fresh)).messages };
 }
 const NOTICE = "我會讀取此群組的訊息，並把看起來像報修的訊息和後續回覆交給外部 AI 服務整理，資料可能傳到美國。僅保存處理事項所需的內容。";
@@ -72,6 +78,24 @@ test("PLT-60 the helper runs only on staging, before its end time, at most 31 da
     assert.deepEqual(s.calls.map(c => c[0]), { ...env, ...change }.CONDOLA_ENV === "staging" ? ["left", "gone"] : []);
   }
   assert.ok(helperWindow({ ...env, HELPER_GROUP_TEST_UNTIL: at(HELPER_WINDOW_MAX_MS) }, now));
+});
+
+/** Production with both of its settings and the key for LINE addresses. */
+const live = { CONDOLA_ENV: "production", LINE_PLATFORM_ENABLED: "true", LINE_GROUP_CLEAN_UP: "true", OWNER_GROUP_LIVE: "true", LINE_RECIPIENT_ENCRYPTION_KEY: randomBytes(32).toString("base64") };
+test("PLT-60 production is closed to groups by default, never opens without the clean-up, and never opens to tenants' groups", async () => {
+  assert.equal(ownerGroupsLive(live), true); assert.equal(helperWindow({ ...live, HELPER_GROUP_TEST_UNTIL: env.HELPER_GROUP_TEST_UNTIL }, now), null, "the tenants' helper stays closed");
+  for (const over of [{ CONDOLA_ENV: "staging" }, { CONDOLA_ENV: "Production" }, { CONDOLA_ENV: undefined }, { LINE_GROUP_CLEAN_UP: undefined }, { LINE_GROUP_CLEAN_UP: "TRUE" }, { OWNER_GROUP_LIVE: undefined }, { OWNER_GROUP_LIVE: "1" }, { LINE_RECIPIENT_ENCRYPTION_KEY: undefined }, { LINE_RECIPIENT_ENCRYPTION_KEY: " " }, { LINE_RECIPIENT_ENCRYPTION_KEY: randomBytes(16).toString("base64") }]) assert.equal(ownerGroupsLive({ ...live, ...over }), false, JSON.stringify(over));
+  assert.deepEqual([{ CONDOLA_ENV: "staging" }, { CONDOLA_ENV: "production" }, { CONDOLA_ENV: "production", LINE_GROUP_CLEAN_UP: "true" }, { CONDOLA_ENV: "local", LINE_GROUP_CLEAN_UP: "true" }].map(groupCleanUp), [true, false, true, false]);
+  // The tenant's form, the sheet in LINE and the two made-up lists, each with what would open it on staging.
+  const open = { ...live, HELPER_GROUP_TEST_UNTIL: env.HELPER_GROUP_TEST_UNTIL, HELPER_SHEET_LIFF_ID: "1234567890-abcdefgh", CRON_SECRET: "local-cron" }, there = { ...open, CONDOLA_ENV: "staging" }, tenant = { kind: "tenant" } as Session;
+  assert.deepEqual([there, open].map(one => [helperTenantAudience(tenant, one, now), helperSheetLiffId(one, now)]), [[true, "1234567890-abcdefgh"], [false, null]]); assert.equal(sheetDonePage(open, now).status, 404);
+  const list = () => new Request("https://local.invalid/api/cron/helper-ai-check?part=99", { method: "POST", headers: { "x-cron-secret": "local-cron" } }), noOne = async () => { throw new Error("nobody is asked"); };
+  for (const [one, status] of [[there, 400], [open, 404]] as const) { assert.equal((await runAiCheck(list(), { env: one, now })).status, status); assert.equal((await runCheck(list(), { env: one, now }, [{ id: 1, text: "範例" }], () => ({}), noOne)).status, status); }
+  // Nobody's group of owners: whatever comes, the tenants' helper isn't even asked.
+  const s = setup({}, { env: live }), other = setup({}, { env: live, owners: async () => ({ messages: [], unread: true }) });
+  for (const raw of [event("join"), say("瓦斯味"), say(phrase), event("leave"), event("unsend", { unsend: { messageId: "m" } }), event("memberJoined", { joined: { members: [{ userId: "Uperson" }] } })]) { assert.deepEqual(await s.run(raw), []); assert.deepEqual(await other.run(raw), []); }
+  // The two cases in which the tenants' helper acts on what the owners' part left unread.
+  assert.deepEqual(await other.run(event("messageEdited", { message: { id: "m", type: "text", text: "瓦斯味" } })), []); assert.deepEqual([s.calls, other.calls], [[], []]);
 });
 
 test("PLT-60-AC5 join: the approved sentences and the AI notice, no button, only while a phrase is waiting", async () => {
@@ -173,6 +197,7 @@ test("PLT-60 mentions: the helper by LINE's own mark or typed name; other people
   assert.deepEqual(read(say("@室友 好", { mention: { mentionees: [{ index: 0, length: 3, userId: person }] } })), [false, true, "好"]);
   assert.deepEqual(read(say("好", { mention: { mentionees: [null, { index: -1, length: 900 }] } })), [false, true, "好"]);
   assert.notEqual(groupHash("p", groupId, "k"), groupHash("p", groupId, "other"));
+  const asked = readHelperEvent(say("@租多啦小幫手 好"), channel.destination)!; for (const key of ["text", "mentioned"]) assert.ok(Object.getOwnPropertyDescriptor(asked, key)?.get, `${key} is only made when somebody asks for it`);
 });
 
 test("PLT-60 the helper can only reply: one endpoint, one method, gated at the moment of sending", async () => {
@@ -186,6 +211,8 @@ test("PLT-60 the helper can only reply: one endpoint, one method, gated at the m
   assert.deepEqual(JSON.parse(sent[0].body), { replyToken: "t", messages: message });
   for (const over of [{ CONDOLA_ENV: "production" }, { HELPER_GROUP_TEST_UNTIL: undefined }, { LINE_PLATFORM_ENABLED: "false" }])
     assert.deepEqual(await make(over).reply("t", message, "channel"), { status: "failed" });
+  for (const over of [{ OWNER_GROUP_LIVE: undefined }, { LINE_GROUP_CLEAN_UP: undefined }, { LINE_RECIPIENT_ENCRYPTION_KEY: undefined }, { LINE_PLATFORM_ENABLED: "false" }]) assert.deepEqual(await make({ ...live, ...over }).reply("t", message, "channel"), { status: "failed" });
+  assert.equal(sent.length, 1); assert.deepEqual(await make(live).reply("t", message, "channel"), { status: "accepted" }, "groups of owners in production"); sent.length = 1;
   assert.deepEqual(await make().reply("t", message), { status: "failed" }, "no guessed channel");
   assert.deepEqual(await make().reply("t", Array(6).fill(message[0]), "channel"), { status: "failed" });
   assert.equal(sent.length, 1);
@@ -200,18 +227,33 @@ test("PLT-60 the helper can only reply: one endpoint, one method, gated at the m
   }
 });
 test("PLT-60 no path from the helper to push, multicast, a direct message, Email or another sender", () => {
-  const dir = path.dirname(fileURLToPath(import.meta.url));
-  const files = readdirSync(dir).filter(file => file.endsWith(".ts") && !file.includes(".test."));
-  assert.ok(files.length >= 8);
-  const allowed = new Set(["node:crypto", "@/i18n/lanes/line-helper", "../../db", "../../errors", "../../b088-visit-rules", "../../cron-auth", "../liff-url", "../config", "../identity-hash", "../secrets"]);
-  for (const file of files) {
-    const source = readFileSync(path.join(dir, file), "utf8");
+  const dir = path.dirname(fileURLToPath(import.meta.url)), owners = path.join(dir, "../owner-group");
+  const filesOf = (folder: string) => readdirSync(folder).filter(file => file.endsWith(".ts") && !file.includes(".test."));
+  assert.ok(filesOf(dir).length >= 8); assert.ok(filesOf(owners).length >= 3);
+  const helper = ["node:crypto", "@/i18n/lanes/line-helper", "../../db", "../../errors", "../../b088-visit-rules", "../../cron-auth", "../group-link", "../liff-url", "../config", "../identity-hash", "../secrets"];
+  // The owners' part is reached from one file, and is held to the same rules as the helper itself.
+  const allowed = (folder: string, file: string) => new Set(folder === owners
+    ? [...(file === "members.ts" ? ["../identity-hash", "../recipient-crypto"] : file === "store.ts" ? ["../../legal-versions"] : file === "places.ts" ? ["../helper/ai-text"] : file === "words.ts" ? ["../../format"] : []), "@/i18n/lanes/line-owner-group", "../../db", "../../money", "../../assistant/clean", "../group-link", "../liff-url", "../secrets", "../helper/ai-call", "../helper/messages"]
+    : file === "respond.ts" ? [...helper, "../owner-group/read", "../owner-group/respond"] : helper);
+  for (const folder of [dir, owners]) for (const file of filesOf(folder)) {
+    const source = readFileSync(path.join(folder, file), "utf8");
     assert.doesNotMatch(source.replace(/\b(?:cuts|items|kept|calls|results|invented|missed|wrong|extra)\.push\(/g, ""), /\bpush\b|multicast|narrowcast|broadcast|preparePush|dispatchLinePush|sendMail|resend/i, file);
     for (const [, type, from] of source.matchAll(/^import (type )?.*? from "([^"]+)";$/gm))
-      assert.ok(type || from.startsWith("./") || allowed.has(from), `${file} imports ${from}`);
+      assert.ok(type || from.startsWith("./") || allowed(folder, file).has(from), `${file} imports ${from}`);
     // Two ways out, each with one fixed address: LINE's reply endpoint, and the model (tested in ai.test.ts).
-    if (file === "ai-extract.ts") {
+    if (folder === dir && file === "ai-call.ts") {
       assert.deepEqual(source.match(/https?:\/\/[^"]*/g), ["https://api.anthropic.com"]); assert.doesNotMatch(source, /transport|line\.me/);
+    // One more address that is only read: what LINE calls a group.
+    } else if (folder === owners && file === "look.ts") {
+      assert.deepEqual(source.match(/https?:\/\/[^`]*/g), ["https://api.line.me/v2/bot/group/${groupId}/summary"]);
+      assert.deepEqual(source.match(/method: "[A-Z]+"/g), ['method: "GET"']); assert.doesNotMatch(source, /\bbody\b|transport/);
+    // And one that says whether somebody we know is in the group: only the status is looked at.
+    } else if (folder === owners && file === "members.ts") {
+      assert.deepEqual(source.match(/https?:\/\/[^`]*/g), ["https://api.line.me/v2/bot/group/${groupId}/member/${userId}"]);
+      assert.deepEqual(source.match(/method: "[A-Z]+"/g), ['method: "GET"']); assert.doesNotMatch(source, /transport|\.(?:json|text|arrayBuffer|blob)\(/);
+    // The made-up messages for the check hold one link as an example.
+    } else if (folder === owners && file === "check-list.ts") {
+      assert.deepEqual(source.match(/https?:\/\/[^"]*/g), ["https://example.com/news"]); assert.doesNotMatch(source, /\bfetch\b|transport/);
     } else if (file !== "reply-transport.ts") assert.doesNotMatch(source, /\bfetch\b|transport\.reply|["'`]https?:\/\//, file);
   }
   const route = readFileSync(path.join(dir, "../../../app/api/line/webhook/route.ts"), "utf8");
@@ -219,16 +261,21 @@ test("PLT-60 no path from the helper to push, multicast, a direct message, Email
   assert.doesNotMatch(route, /selectLineTransport|createLiveLineTransport/);
 });
 
-test("PLT-60 the purge runs on staging only, twice a day, words first, each step tried twice, and never breaks the cron request", async () => {
+test("PLT-60 the purge runs on staging, in production only with its setting, twice a day, words first, each step tried twice, and never breaks the cron request", async () => {
   const ran: string[] = [], step = (name: string, fail = false) => async () => { ran.push(name); if (fail) throw new Error("down"); };
   await purgeHelper({ CONDOLA_ENV: "production" }, [step("words"), step("rows")]);
   assert.deepEqual(ran, []);
+  await purgeHelper({ CONDOLA_ENV: "production", LINE_GROUP_CLEAN_UP: "true" }, [step("words"), step("rows")]);
+  assert.deepEqual(ran.splice(0), ["words", "rows"]);
   await purgeHelper({ CONDOLA_ENV: "staging" }, [step("words"), step("rows")]);
   assert.deepEqual(ran.splice(0), ["words", "rows"]);
   const { error } = console; console.error = () => {};
   try { await purgeHelper({ CONDOLA_ENV: "staging" }, [step("words", true), step("rows")]); } finally { console.error = error; }
   assert.deepEqual(ran, ["words", "words", "rows"], "the rest still runs");
   assert.match(readFileSync("src/server/line/helper/purge.ts", "utf8"), /helper_words_expire\(\)"\), sql\("SELECT app\.helper_purge\(\)/);
+  // The last step, so nothing waits for it. Below half it says nothing.
+  assert.match(readFileSync("src/server/line/helper/purge.ts", "utf8"), /, \(\) => aiMonth\(\)\]\)/);
+  for (const [share, full, said] of [[0, false, []], [49, false, []], [50, false, ["owner_group_month_half 2027-01 50%"]], [79, false, ["owner_group_month_half 2027-01 79%"]], [80, false, ["owner_group_month_four_fifths 2027-01 80%"]], [99, false, ["owner_group_month_four_fifths 2027-01 99%"]], [99, true, ["owner_group_limit_reached 2027-01 99% buttons_only"]]] as const) { const lines: string[] = []; await aiMonth(async () => ({ month: "2027-01", share, full }), line => lines.push(line)); assert.deepEqual(lines, [...said]); }
   const route = readFileSync("src/app/api/cron/purge-id-documents/route.ts", "utf8");
   // On its own and first: a failing lease expiry or ID purge cannot skip it, because both only start after it.
   const at = route.indexOf('  if (!dryRun && params.get("maintenance") === "1") await purgeHelper();\n  try {');
