@@ -297,6 +297,23 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
       await confirmPayment(manager,id,{confirmPanel:true,proxyOwnerConfirmed:true,proxyOwnerContactId:owner.id});
       assert.equal((await confirmations(id))[0].confirmed_via,"staff_proxy");
     });
+    await t.test("PAYEE_ROW: the panel names the payee the confirmation records, and says nothing when it can't name them", async () => {
+      const payee = async (id: string) => { const panel = await brandPayConfirm(manager, id); assert.ok(panel.state === "ready"); return [panel.companyPayee, panel.proxyOwner]; };
+      await flag(true); await clearCollector();
+      const company = await makeSubmitted(7);
+      assert.deepEqual(await payee(company), [true, undefined], "the company's account");
+      await ownerCollector();
+      assert.deepEqual(await payee(company), [undefined, owner.display_name], "the owner's account");
+      await flag(false);
+      assert.deepEqual(await payee(company), [undefined, undefined], "the owner's account with the owner panel off: not the company");
+      await clearCollector();
+      assert.deepEqual(await payee(company), [undefined, undefined], "the company's account, but nothing would refuse a change");
+      await flag(true);
+      assert.deepEqual(await payee(company), [true, undefined]);
+      await confirmPayment(manager, company, { confirmPanel: true, source: "staff_ui" });
+      assert.equal((await confirmations(company))[0].confirmed_via, "management", "what the row said is what was recorded");
+      assert.deepEqual(await payee(company), [undefined, undefined], "a payment that isn't waiting any more");
+    });
     await t.test("F1 AC11 owner A to owner B swap silently reopens without recording", async () => {
       await flag(true); await ownerCollector();
       const id = await makeSubmitted(6);

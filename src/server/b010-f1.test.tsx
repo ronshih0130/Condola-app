@@ -36,7 +36,9 @@ test("F1 AC9: owner panel submits explicit proxy only, standard panel unchanged"
     const html = drawer(proxy, undefined, reject);
     assert.match(html, /代屋主確認收款．王小明/, "F1 owner title from AC9");
     assert.match(html, /收款帳戶是屋主的/, "F1 owner explanation from AC9");
-    assert.match(html, /<dt>屋主<\/dt><dd>林淑芬<\/dd>/, "F1 owner display");
+    // Spec-Change: MGT-120-AC9 — the row says whose account the payment goes to, and still names the owner once.
+    assert.match(html, /data-testid="pay-confirm-rows"><dt>收款人<\/dt><dd>林淑芬（屋主）<\/dd>/, "F1 owner display");
+    assert.doesNotMatch(html, /<dt>屋主<\/dt>/);
     assert.match(html, /name="proxyOwnerConfirmed" value="true"/, "F1 explicit hidden proxy acknowledgement");
     assert.match(html, /name="proxyOwnerContactId" value="00000000-0000-4000-8000-000000000001"/, "F1 drawer carries the owner shown");
     assert.match(html, /data-testid="confirm-payment">代為確認<\/button>/, "F1 only solid proxy action");
@@ -46,6 +48,30 @@ test("F1 AC9: owner panel submits explicit proxy only, standard panel unchanged"
     assert.match(ordinary, /確認已繳款．王小明/);
     assert.match(ordinary, /data-testid="confirm-payment">確認已繳款<\/button>/);
     assert.doesNotMatch(ordinary, /proxyOwnerConfirmed|代為確認|林淑芬/, "F1 company path has no proxy field");
+  }
+});
+
+// When the panel asks 「此筆款項由誰收到？」 (MGT-254), that question takes the place of this row. That case gets its test
+// when both are in one branch.
+test("PAYEE_ROW: the first row says whose account it is, the company's or the owner's; no row when that isn't known", () => {
+  const rows = (panel: PayConfirmPanel, reject: boolean) => [...drawer(panel, undefined, reject).matchAll(/<dt>([^<]*)<\/dt><dd>([^<]*)/g)].map(row => [row[1], row[2]]);
+  for (const reject of [false, true]) {
+    assert.deepEqual(rows({ ...standard, companyPayee: true }, reject), [["收款人", "公司"], ["金額", "NT$12,000"], ["繳款日期", "2026年12月8日"], ["匯款人帳號末五碼", "54321"], ["備註", "備註"]]);
+    assert.deepEqual(rows(proxy, reject).map(row => row[0]), ["收款人", "金額", "繳款日期", "匯款人帳號末五碼", "備註"]);
+    assert.deepEqual(rows(proxy, reject)[0], ["收款人", "林淑芬（屋主）"]);
+    assert.equal(rows(standard, reject)[0][0], "金額", "not known: no row, and never the company as a guess");
+    assert.doesNotMatch(drawer(standard, undefined, reject), /收款人|公司/);
+  }
+  const english = renderToStaticMarkup(<AppRouterContext.Provider value={router as never}><PayConfirmDrawer session={{ ...session, locale: "en" }} panel={{ ...standard, companyPayee: true }}
+    closeHref={back} retryHref={back} returnTo={back} action={async () => {}} /></AppRouterContext.Provider>);
+  assert.match(english, /<dt>Paid to<\/dt><dd>The company<\/dd>/); assert.match(english, /<dt>Payer&#x27;s last five digits<\/dt>/);
+});
+
+test("PAYEE_ROW: a closed report keeps 屋主 with the owner's name, never 收款人: the name may be the lease's collector of today", () => {
+  for (const status of ["confirmed", "rejected", "replaced", "other"] as const) for (const reject of [false, true]) {
+    const html = drawer({ ...proxy, status }, undefined, reject);
+    assert.match(html, /data-testid="pay-confirm-rows"><dt>屋主<\/dt><dd>林淑芬<\/dd>/, `PAYEE_ROW closed: ${status}`);
+    assert.doesNotMatch(html, /收款人/, `PAYEE_ROW closed: ${status}`);
   }
 });
 
