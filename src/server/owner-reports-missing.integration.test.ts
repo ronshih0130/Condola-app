@@ -136,7 +136,8 @@ test("a fee for every owner, 200 leases with one month open and 60 with ten: at 
       // The best of three: another program on the same machine must not decide.
       for (let n = 0; n < 3 && ms >= 1000; n++) {
         const from = performance.now(), read = await rowsRead(session, month, tables, false); ms = Math.min(ms, Math.round(performance.now() - from)); most.rows = Math.max(most.rows, read.rows);
-        assert.equal(read.answers, answers, what); assert.ok(read.rows < 25_000, `${what}: ${read.rows} rows (${read.tables}); there before this file: ${left}`);
+        // 700 look-ups read the small table of leases whole: with 5 leases from elsewhere 21,192 rows at most, with the 15 that other files leave in a full run 7,000 more.
+        assert.equal(read.answers, answers, what); assert.ok(read.rows < 35_000, `${what}: ${read.rows} rows (${read.tables}); there before this file: ${left}`);
       }
       assert.ok(ms < 1000, `${what}: ${ms} ms`); most.ms = Math.max(most.ms, ms);
     }
