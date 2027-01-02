@@ -19,7 +19,8 @@ import { confirmUtilityRun, currentUtilityPeriod, listUtilityBoard, prepareUtili
 
 let h: Awaited<ReturnType<typeof scheduleHarness>>, admin: Session, earlier: { x: Home; run: string }, withoutFullBills: unknown, overlapped: unknown;
 const flow = (key: string) => (e: unknown) => e instanceof FlowError && e.key === key;
-const M1 = addMonth(currentUtilityPeriod().start.slice(0, 7), -4), [M2, M3, M4] = [1, 2, 3].map(n => addMonth(M1, n));
+// The last bill is last month's, so its payment day, the 10th, is never a day to come and never today.
+const M1 = addMonth(currentUtilityPeriod().start.slice(0, 7), -5), [M2, M3, M4] = [1, 2, 3].map(n => addMonth(M1, n));
 const insert = async (sql: string, values: unknown[]) => (await h.db.query(`${sql} RETURNING id::text`, values)).rows[0].id as string;
 const brand = (on: boolean) => h.db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('brand_v3',$2::boolean) WHERE id=$1", [ORG_ID, on]);
 
