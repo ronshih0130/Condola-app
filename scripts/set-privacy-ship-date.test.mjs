@@ -30,6 +30,8 @@ for (const withGroup of [false, true]) test(`PLT-06 release stamping moves exact
     mkdirSync(dirname(join(cwd, file)), { recursive: true });
     copyFileSync(file, join(cwd, file));
   }
+  // After the release the real files say "released". The copy starts before it, so that this test also passes on the commit with the date.
+  writeFileSync(join(cwd, config), JSON.stringify({ ...JSON.parse(read(config)), privacy_version_provisional: true }, null, 2) + "\n");
   if (withGroup) { files.push(store); mkdirSync(dirname(join(cwd, store)), { recursive: true }); writeFileSync(join(cwd, store), before); }
   const original = files.map(read);
   const previous = JSON.parse(read(config)).documents.privacy[0].effective_date;
