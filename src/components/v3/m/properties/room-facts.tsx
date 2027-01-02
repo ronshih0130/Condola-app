@@ -107,13 +107,14 @@ export function Mgt178RoomFacts({ locale, kind, id, facts, values, showRent, edi
             select={{ name: "electricity", defaultValue: values.electricity, onChange: typed("electricity"), "data-testid": "mgt178-electricity",
               children: ways.map(option => <option key={option.value} value={option.value}>{option.label}</option>) } as React.SelectHTMLAttributes<HTMLSelectElement>} />
           {/* MGT-178-AC5: 每度電價 and its reason stay until 金流設定 › 電費規則 (MGT-90-AC5) exists. They show only for a meter, the reason
-              * only below a price. A field that isn't shown sends what is stored, so hiding one never clears it. */}
+              * only below a price. A field hidden by the choice sends what is stored, so hiding one never clears it; a reason hidden by an
+              * empty price sends what stands in it, so one that was cleared stays cleared. */}
           {metered ? <Field id="mgt178-rate" label={t("i_rate")} mark={c.optional} error={message("rate")}
             input={{ name: "rate", defaultValue: power.rate, onChange: typed("rate"), inputMode: "decimal", "data-testid": "mgt178-rate" } as React.InputHTMLAttributes<HTMLInputElement>} />
             : <input type="hidden" name="rate" value={values.rate} />}
           {metered && power.rate.trim() ? <Field id="mgt178-rateReason" label={t("i_rate_reason")} mark={c.optional}
             input={{ name: "rateReason", defaultValue: power.rateReason, onChange: typed("rateReason"), "data-testid": "mgt178-rateReason" } as React.InputHTMLAttributes<HTMLInputElement>} />
-            : <input type="hidden" name="rateReason" value={values.rateReason} />}
+            : <input type="hidden" name="rateReason" value={metered ? power.rateReason : values.rateReason} />}
           <Field id="mgt178-notes" label={t("i_note")} mark={c.optional} multiline
             area={{ name: "notes", defaultValue: values.notes, rows: 3, "data-testid": "mgt178-notes" } as React.TextareaHTMLAttributes<HTMLTextAreaElement>} />
         </fieldset>

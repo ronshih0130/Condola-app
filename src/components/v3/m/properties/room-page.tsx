@@ -81,7 +81,7 @@ export function mgt178Parts(model: Mgt178Model, locale: Locale) {
   };
   const roomTypes: Mgt178Option[] = [...MGT178_ROOM_TYPES, ...(space.roomType && !(MGT178_ROOM_TYPES as readonly string[]).includes(space.roomType) ? [space.roomType] : [])]
     .map(value => ({ value, label: (p as unknown as Record<string, string>)[value] ?? value }));
-  const electricity: Mgt178Option[] = electricityChoices(space.kind, space).map(({ value, way }) => ({ value, label: wayName(way) ?? value }));
+  const electricity: Mgt178Option[] = electricityChoices(space).map(({ value, way }) => ({ value, label: wayName(way) ?? value }));
   return { title, property, unit, row, offered, line1, line2, twoUnits, propertyHref, facts, values, showRent, roomTypes, electricity };
 }
 

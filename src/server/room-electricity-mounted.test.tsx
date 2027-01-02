@@ -49,4 +49,8 @@ test("房間資料: the price follows the chosen way, what was typed comes back,
   await expect(choice).toHaveValue("by_reading"); await submit(4);
   assert.equal(await page.evaluate("window.sent[3][0]"), "by_reading");
   await open(); await expect(choice).toHaveValue("shared"); await expect(rate).toHaveCount(0);
+  // Price and reason cleared together: both go empty. Only the price cleared: the reason stays.
+  await choice.selectOption("submeter"); await rate.fill("5"); await reason.fill(""); await rate.fill(""); await submit(5);
+  await open(); await choice.selectOption("submeter"); await rate.fill(""); await submit(6);
+  assert.deepEqual(await page.evaluate("window.sent.slice(4)"), [["submeter", "", ""], ["submeter", "", "stored"]]);
 });

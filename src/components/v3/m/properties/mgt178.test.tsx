@@ -151,6 +151,9 @@ test("MGT178_ELECTRICITY: each stored way reads as what it does, is offered once
   assert.deepEqual(seen({ electricity: null }), ["未設定", room]);
   assert.deepEqual(seen({ electricity: "even" }), ["平均分攤", `${room} 平均分攤`]);
   for (const electricity of ["submeter", "by_reading"]) assert.deepEqual(seen({ ...whole, electricity }), ["依電表度數", home]);
+  // Newly chosen, a meter is stored as submeter for a home too: the official lease fills in its electricity terms only for that one.
+  for (const electricity of [null, "shared", "tenant_direct"]) assert.match(view(model({}, { ...whole, electricity })), /<option value="submeter">依電表度數</, String(electricity));
+  assert.match(view(model({}, { ...whole, electricity: "by_reading" })), /<option value="by_reading" selected="">依電表度數</);
   // Imported as in the rent, without a way of its own: the room is 未設定 and is offered the same four. The mark is a line of its own (below).
   assert.deepEqual(seen({ electricity: null, electricityIncluded: true }), ["未設定", room]);
   for (const unitElectricity of ["submeter", "by_reading", "even", "shared", "tenant_direct"]) assert.deepEqual(seen({ electricity: null, electricityIncluded: true, unitElectricity }), ["未設定", room], unitElectricity);

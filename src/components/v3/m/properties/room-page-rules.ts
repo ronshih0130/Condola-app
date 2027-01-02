@@ -65,7 +65,7 @@ export const MGT178_ELECTRICITY = ["submeter", "by_reading", "shared", "tenant_d
 
 /** How a room's electricity is charged, as the page says it. submeter and by_reading are billed the same, so they are one choice, 「各房獨立電表」
  * (a home let as a whole: 「依電表度數」); shared is 「屋主負擔（含在租金）」 of 編輯物件. A stored value is offered as it is stored, so saving something else
- * never rewrites it.
+ * never rewrites it. Newly chosen it is submeter, for a home too: the official lease writes its electricity terms only for that one.
  * Three things, each said for itself (Ron 2026-12-29, through the CoS): the room's own way; the way of its home, which billing follows while
  * the room has none; and the import's mark 「含在租金」. A room without a way is 「未設定」. Nothing is guessed from the mark or from the home. */
 export type Mgt178Way = "unset" | "meter" | "included" | "direct" | "even";
@@ -79,10 +79,10 @@ export function inheritedWay({ electricity, unitElectricity }: Parameters<typeof
 }
 /** The import's mark 「含在租金」. It is no way of charging: nothing is billed, or left out, because of it. */
 export const markedInRent = ({ electricityIncluded }: Parameters<typeof electricityWay>[0]) => electricityIncluded === true;
-export function electricityChoices(kind: Mgt178Kind, space: Parameters<typeof electricityWay>[0]) {
+export function electricityChoices(space: Parameters<typeof electricityWay>[0]) {
   const stored = space.electricity ?? "";
   // The same four for every room, imported or not; an older way that is no longer offered (平均分攤) stays as a fifth while it is stored.
-  return [{ value: "", way: "unset" as const }, { value: METERED.includes(stored) ? stored : kind === "room" ? "submeter" : "by_reading", way: "meter" as const },
+  return [{ value: "", way: "unset" as const }, { value: METERED.includes(stored) ? stored : "submeter", way: "meter" as const },
     { value: "shared", way: "included" as const }, { value: "tenant_direct", way: "direct" as const },
     ...(stored && !(MGT178_ELECTRICITY as readonly string[]).includes(stored) ? [{ value: stored, way: electricityWay(space) }] : [])];
 }

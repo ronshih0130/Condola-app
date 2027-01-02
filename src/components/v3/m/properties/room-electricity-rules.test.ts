@@ -10,7 +10,7 @@ const own = (space: Space) => rules.electricityWay(space);
 const home = (space: Space) => (rules as unknown as { inheritedWay(space: Space): string | null }).inheritedWay(space);
 const mark = (space: Space) => (rules as unknown as { markedInRent(space: Space): boolean }).markedInRent(space);
 const said = (space: Space) => [own(space), home(space), mark(space)];
-const offered = (kind: "room" | "whole_unit", space: Space) => rules.electricityChoices(kind, space).map(choice => `${choice.value || "-"}=${choice.way}`).join(" ");
+const offered = (space: Space) => rules.electricityChoices(space).map(choice => `${choice.value || "-"}=${choice.way}`).join(" ");
 const FOUR = "-=unset submeter=meter shared=included tenant_direct=direct";
 const PARENTS = [null, undefined, "", "submeter", "by_reading", "even", "shared", "tenant_direct"];
 
@@ -44,7 +44,7 @@ test("租客自繳 is never guessed: only a room that has it stored says it, and
  for (const electricityIncluded of [true, false, null]) for (const unitElectricity of PARENTS.filter(parent => parent !== "tenant_direct")) {
   const cleared = { electricity: null, electricityIncluded, unitElectricity };
   assert.equal(said(cleared).includes("direct"), false, JSON.stringify(cleared));
-  assert.equal(offered("room", cleared), FOUR);
+  assert.equal(offered(cleared), FOUR);
  }
  assert.deepEqual(said({ electricity: "tenant_direct", electricityIncluded: true, unitElectricity: "submeter" }), ["direct", null, true]);
  // The home pays Taipower itself: that is the home's, listed as the home's, and the room stays 未設定.
@@ -53,11 +53,10 @@ test("租客自繳 is never guessed: only a room that has it stored says it, and
 
 test("every room is offered the same four, 未設定 first and 含在租金 among them, imported or not; an older 平均分攤 stays as a fifth", () => {
  for (const electricityIncluded of [true, false, null, undefined]) for (const unitElectricity of PARENTS) {
-  for (const electricity of [null, "submeter", "shared", "tenant_direct"]) assert.equal(offered("room", { electricity, electricityIncluded, unitElectricity }), FOUR, JSON.stringify({ electricity, electricityIncluded, unitElectricity }));
-  assert.equal(offered("room", { electricity: "by_reading", electricityIncluded, unitElectricity }), FOUR.replace("submeter", "by_reading"), "a stored way is offered as it is stored");
-  assert.equal(offered("room", { electricity: "even", electricityIncluded, unitElectricity }), `${FOUR} even=even`);
+  for (const electricity of [null, "submeter", "shared", "tenant_direct"]) assert.equal(offered({ electricity, electricityIncluded, unitElectricity }), FOUR, JSON.stringify({ electricity, electricityIncluded, unitElectricity }));
+  assert.equal(offered({ electricity: "by_reading", electricityIncluded, unitElectricity }), FOUR.replace("submeter", "by_reading"), "a stored way is offered as it is stored");
+  assert.equal(offered({ electricity: "even", electricityIncluded, unitElectricity }), `${FOUR} even=even`);
  }
- assert.equal(offered("whole_unit", { electricity: null, electricityIncluded: true }), FOUR.replace("submeter", "by_reading"));
 });
 
 test("the price counts only for a meter: the room's own, or its home's while the room has none", () => {
