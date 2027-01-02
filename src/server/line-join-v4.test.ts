@@ -37,6 +37,31 @@ test("without Brand 4.0 every state is byte for byte the text of before", () => 
   assert.equal(hash.digest("hex"), "35ca59bae73545e380d8c111d7ff4263b3deab8ae6bd523e9903eeb6fb2676b5");
 });
 
+/** PLT-74 (Ron, 2026-12-28, "Remove it"): the consent is this one sentence, in zh-TW and in English, in 3.0 and in 4.0. The sentences
+ * are written out here and not read from the copy: fullConsent above puts the second sentence back before it compares, so the test
+ * above stays green when one look, or both together, go back to the two sentences. This one doesn't. */
+const CONSENT = { "zh-TW": "我同意將 LINE 帳號綁定至此公司的聯絡人並接收通知。", en: "I agree to link my LINE account to this company's contact and receive its notifications." } as const;
+const CONSENT_BEFORE = { "zh-TW": "仍可使用 Email 復原帳號", en: "Email recovery remains available" } as const;
+const consents = (html: string) => [...html.matchAll(/<input type="checkbox" name="consent" required>(?:<span>)?([^<]*)/g)].map(found => found[1].replace(/&#0?39;|&#x27;|&apos;/gi, "'"));
+
+test("PLT-74: the consent is the one approved sentence, in both languages and in both looks", () => {
+  for (const locale of ["zh-TW", "en"] as const) {
+    const asked = { "3.0": 0, "4.0": 0 };
+    for (const { name, config } of joinStates()) for (const look of ["3.0", "4.0"] as const) {
+      const html = inviteJoinPanel(look === "4.0" ? { ...config, brandV4: true } : config, locale)!, label = `${locale} ${look} ${name}`;
+      const shown = consents(html);
+      assert.equal(shown.length, html.split('name="consent"').length - 1, `${label}: every consent box is read`);
+      for (const text of shown) assert.equal(text, CONSENT[locale], label);
+      assert.ok(!html.includes(CONSENT_BEFORE[locale]), `${label}: the second sentence is gone`);
+      asked[look] += shown.length;
+    }
+    assert.ok(asked["3.0"] > 0, `${locale}: the consent is asked in 3.0`);
+    assert.equal(asked["4.0"], asked["3.0"], `${locale}: and as often in 4.0`);
+  }
+  // The helper above must not be what makes this pass: it changes a text, this test reads the page as it is.
+  assert.notEqual(fullConsent(CONSENT["zh-TW"]), CONSENT["zh-TW"]); assert.notEqual(fullConsent(CONSENT.en), CONSENT.en);
+});
+
 /** What the page's script and the server's answer rest on: every element with an id, a field name or a way out, with all it carries but its class. */
 const parts = (html: string) => [...html.matchAll(/<(?!link)([a-z0-9]+)((?:\s[^<>]*)?)>/g)]
   .map(([, tag, attributes]) => tag + attributes.replace(/ class="[^"]*"/, "").replace(/\s+/g, " ")).filter(part => / (id|name|href|data-testid)=/.test(part));
