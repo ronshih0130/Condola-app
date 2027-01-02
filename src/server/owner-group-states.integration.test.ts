@@ -194,7 +194,7 @@ test("PLT-60 no state while a tenant may read it, while LINE has to be asked, or
   await q("UPDATE app.owner_group_people SET seen_at=seen_at-interval '25 hours' WHERE group_id=$1 AND identity_id=$2", [g.id, a.identity]); assert.deepEqual(await facts(g), button, "an owner we haven't seen for a day"); await heard(g, a.line); assert.equal((await facts(g))!.kind, "rooms");
   await moved(g, [a.line], true); assert.equal(await facts(g), null, "no owner left"); assert.equal(await facts(await group()), null);
 });
-/** From LINE's event to the words of the reply, with the real responder, store and database. Only what the AI would have understood is handed in, and the policy that lets people be read; no policy in force does so yet. */
+/** From LINE's event to the words of the reply, with the real responder, store and database. Only what the AI would have understood is handed in, and the policy that lets people be read. */
 function group60(g: Group, members: () => Promise<void> = async () => {}) {
   const sums = (asked: OwnerAsked) => ({ month: asked.month && `${asked.month}-01`, until: null, open: false, units: asked.about.units, rooms: asked.about.rooms, one: false, kind: asked.broken, question: asked.question, sums: true });
   let units: string[] | null = null;

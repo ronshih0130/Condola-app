@@ -7,8 +7,8 @@ import type { OwnerBroken, OwnerQuestion } from "./read";
 
 /** The notice for a group of owners. New meaning = new version, and every group is told again before anything is read. */
 export const OWNER_GROUP_NOTICE_VERSION = "owner-group-notice-7";
-/** The privacy policies that say: whoever calls the helper by @ in a group of owners, connected or not, is read by the AI, and what the group is told. None does yet, so nobody's message is read. */
-export const OWNER_GROUP_POLICIES: readonly string[] = [];
+/** The privacy policies that say: whoever calls the helper by @ in a group of owners, connected or not, is read by the AI, and what the group is told. The placeholder stands for the approved text until the release sets its date, here as well as in PRIVACY_VERSION; a name that isn't PRIVACY_VERSION lets nobody be read. */
+export const OWNER_GROUP_POLICIES: readonly string[] = ["2099-12-31"];
 /** Does this notice say that sums can be read in the group? Without it the database is asked for none, whatever its own switch says.
  * It does, so no group starts while that switch is off for the company (app.owner_group_waiting, app.staff_line_channel). */
 export const OWNER_GROUP_NOTICE_SUMS: boolean = true;

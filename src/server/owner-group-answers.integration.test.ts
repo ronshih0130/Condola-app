@@ -9,7 +9,8 @@ import { syntheticOwner } from "./b062-owner-payments.test.fixture";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { aiMonth } from "./line/helper/purge";
-import { OWNER_GROUP_NOTICE_VERSION, ownerGroupStore } from "./line/owner-group/store";
+import { PRIVACY_VERSION } from "./legal-versions";
+import { OWNER_GROUP_NOTICE_VERSION, OWNER_GROUP_POLICIES, ownerGroupStore } from "./line/owner-group/store";
 import { providerUserHash } from "./line/webhook";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -87,8 +88,12 @@ test("PLT-60 whoever calls may ask, connected or not, and reads the same; withou
   const a = await owner(), abroad = await owner({ org: ORG2_ID }), g = await group(), kept = () => one<number>("SELECT (SELECT count(*) FROM app.owner_group_answers)::int+(SELECT count(*) FROM app.owner_group_days)::int"), before = await kept();
   for (const line of [a.line, abroad.line, hex()]) assert.equal(await ask(g, line, "report", null, []), null); assert.equal(await kept(), before);
   const said = []; for (const line of [a.line, abroad.line, hex()]) { const got = await ask(g, line, "report", month(-2)); assert.ok(got); said.push([got.orgId, got.month]); await q("DELETE FROM app.owner_group_answers"); } assert.deepEqual(said, Array(3).fill([ORG_ID, month(-2)]));
-  // The app's own calls: no policy says so yet, so nobody is read, whoever asks.
-  assert.equal(await ownerGroupStore.reply(channel, g.hash, a.line, new Date(), { question: "report", month: null, about: { units: null, rooms: null }, broken: null }, false), null); assert.equal((await ownerGroupStore.heard(channel, g.hash, a.line, new Date()))!.do, "unread");
+  // The app's own calls, with the policy in force: whoever asks is read. With none that says so nobody is, and nothing is counted.
+  assert.ok(OWNER_GROUP_POLICIES.includes(PRIVACY_VERSION), "the policy's date stands in both places");
+  assert.equal((await ownerGroupStore.heard(channel, g.hash, a.line, new Date()))!.do, "read"); assert.ok(await ownerGroupStore.reply(channel, g.hash, a.line, new Date(), { question: "report", month: null, about: { units: null, rooms: null }, broken: null }, false));
+  await q("DELETE FROM app.owner_group_answers"); const counts = async () => [await kept(), await q("SELECT group_id,day,read_count,answer_count FROM app.owner_group_days ORDER BY 1,2")], then = await counts();
+  assert.equal((await as<{ do: string }>("service_role", "SELECT app.owner_group_heard($1,$2,$3,now(),$4,$5) v", [channel, g.hash, a.line, OWNER_GROUP_NOTICE_VERSION, []])).do, "unread");
+  assert.equal(await as("service_role", "SELECT app.owner_group_reply($1,$2,$3,now(),$4,$5,'report',NULL,NULL,false,NULL,NULL,false,NULL,true) v", [channel, g.hash, a.line, OWNER_GROUP_NOTICE_VERSION, []]), null); assert.deepEqual(await counts(), then);
 });
 test("PLT-60 what changed between question and answer stops the reply", async () => {
   const when = month(-2), changes: [string, (a: Person, g: Group) => Promise<unknown>][] = [
