@@ -61,7 +61,8 @@ test("PLT-81 /join uses only the public switch and keeps the old initial markup 
   brandV2 = false;
   const html = await show();
   assert.match(html, /class="b4-invite"/);
-  assert.match(html, /<p class="wm">租多啦<\/p>/);
+  // Spec-Change: PLT-81 — the logo stands where the word stood (hub brand-4.0/logo-1229); its name is the same word.
+  assert.match(html, /<p class="wm"><img src="\/brand\/v2\/logo\/lockup_zh_color\.svg" alt="租多啦" width="89" height="28"[^>]*><\/p>/);
   assert.match(html, /<h1 class="b4-h1">加入團隊<\/h1>/);
   for (const file of ["components", "bridge", "shell"]) assert.ok(html.includes(`href="/brand/v4/${file}.css"`));
   assert.doesNotMatch(html, /class="auth-wrap"/);

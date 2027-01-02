@@ -16,6 +16,7 @@ import * as nav from "./nav-v3";
 import { can, hasPersonalReminders, noPermHref, roleHome } from "./perms";
 import { brandRoot } from "../lib/brand-root";
 import { RoleAvatar } from "../components/v3/role-avatar";
+import * as brandV4Frame from "../components/brand-v4-frame";
 import { ShellIcon } from "../components/v3/shell/icon";
 import type { Session } from "./types";
 import { FLAG_GATE } from "./flag-gate";
@@ -75,7 +76,7 @@ test("PLT-76-AC11: an invitation page never carries the signed-in person's name;
       "@/server/brand-v2": { brandV2EnabledForOrg: async () => true }, "@/server/brand-v4": { brandV4ForRequest: async () => false }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
       "@/server/sandbox": { sandboxChrome: async () => ({ environment: "live" }) },
       "@/server/session": { requestPrefs: async () => ({ locale: "zh-TW" }), readSession: async () => actor },
-      "@/lib/brand-root": { brandRoot }, "@/components/v3/role-avatar": { RoleAvatar }, "@/server/vendor-workbench": { vendorWorkbenchBrandOrg: async () => null },
+      "@/components/brand-v4-frame": brandV4Frame, "@/lib/brand-root": { brandRoot }, "@/components/v3/role-avatar": { RoleAvatar }, "@/server/vendor-workbench": { vendorWorkbenchBrandOrg: async () => null },
     });
     const at = [kind, v3, path].join();
     assert.equal(html.includes(actor.name), !path.startsWith("/accept/"), at);
@@ -99,7 +100,7 @@ test("PLT-46-AC1 / MGT-47-AC1: SH-SANDBOX root OFF is byte-identical to 529b4fa,
       "@/server/brand-v2": { brandV2EnabledForOrg: async () => true }, "@/server/brand-v4": { brandV4ForRequest: async () => false }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => on },
       "@/server/sandbox": { sandboxChrome: async () => ({ environment }) },
       "@/server/session": { requestPrefs: async () => ({ locale }), readSession: async () => actor },
-      "@/lib/brand-root": { brandRoot }, "@/components/v3/role-avatar": { RoleAvatar },
+      "@/components/brand-v4-frame": brandV4Frame, "@/lib/brand-root": { brandRoot }, "@/components/v3/role-avatar": { RoleAvatar },
       // B-063: only a /vendor-account path with the workbench open returns an organization; elsewhere null.
       "@/server/vendor-workbench": { vendorWorkbenchBrandOrg: async () => null },
     };
@@ -236,7 +237,7 @@ function renderShell({ path = "/m", open = null, baseline = false, ...overrides 
   const mocks = {
     "@/components/link": link, "next/navigation": { usePathname: () => path }, "../../../i18n": i18n,
     "../../../i18n/lanes/brand-v3": copy, "../../../server/nav-v3": nav,
-    "../../chrome": chrome, "../role-avatar": { RoleAvatar }, "./icon": { ShellIcon },
+    "../../brand-v4-frame": brandV4Frame, "../../chrome": chrome, "../role-avatar": { RoleAvatar }, "./icon": { ShellIcon },
     ...(open ? { react: { ...React, useState: () => [{ kind: open, top: 64, left: 8 }, () => {}] } } : {}),
   };
   const shared = compile(source("src/components/v3/shell/shared-shell.tsx"), mocks);

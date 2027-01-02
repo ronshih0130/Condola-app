@@ -15,6 +15,7 @@ import { receiptTitleCopy } from "../i18n/owner-finance-replies";
 import * as repairCopy from "../i18n/lanes/repair-owner-policy";
 import * as nav from "./nav-v3";
 import { RoleAvatar } from "../components/v3/role-avatar";
+import * as brandV4Frame from "../components/brand-v4-frame";
 import { ShellIcon } from "../components/v3/shell/icon";
 import { Illustration } from "../components/v3/illustrations";
 import { WaitMark } from "../components/v3/wait-mark";
@@ -59,7 +60,7 @@ function components(locale: i18n.Locale, path: string, open: "avatar" | "more" |
   const chrome = compile(source("src/components/chrome.tsx"), base);
   const sharedMocks = {
     ...base, "../../../i18n": i18n, "../../../i18n/lanes/brand-v3": copy, "../../../server/nav-v3": nav,
-    "../../chrome": chrome, "../role-avatar": { RoleAvatar }, "./icon": { ShellIcon },
+    "../../brand-v4-frame": brandV4Frame, "../../chrome": chrome, "../role-avatar": { RoleAvatar }, "./icon": { ShellIcon },
     ...(open ? { react: { ...React, useState: () => [{ kind: open, top: 64, left: 8 }, () => {}] } } : {}),
   };
   const shared = compile(source("src/components/v3/shell/shared-shell.tsx"), sharedMocks);

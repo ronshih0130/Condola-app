@@ -16,6 +16,7 @@ import { readSession, requestPrefs } from "@/server/session";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { BRAND_V4_THEME_COLOR, brandV4ForRequest } from "@/server/brand-v4";
 import { attachBrandV4, brandRoot } from "@/lib/brand-root";
+import { BrandV4FrameProvider } from "@/components/brand-v4-frame";
 import { RoleAvatar } from "@/components/v3/role-avatar";
 import { headerName } from "@/server/header-name";
 import { vendorWorkbenchBrandOrg } from "@/server/vendor-workbench";
@@ -50,7 +51,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const v3 = await brandV3EnabledForOrg(brandOrg);
   const root = brandRoot({ v2, v3 });
   // Brand 4.0 step 0: brand_v4 for a known organization, BRAND_V4_PUBLIC on the sign-in pages. Both default OFF.
-  if (v2 && await brandV4ForRequest(brandOrg)) attachBrandV4(root);
+  const v4 = v2 && await brandV4ForRequest(brandOrg);
+  if (v4) attachBrandV4(root);
   const pageStylesheets = root.stylesheets.slice(1);
   const body = (
     <body data-line-csrf-cookie={stagingCsrfCookieName()}>
@@ -86,7 +88,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           </span>
         </header>
         {chrome.environment === "sandbox" ? <EnvBanner showBack={session?.kind === "staff" && Boolean(session.liveOrgId)} /> : null}
-        {children}
+        {v4 ? <BrandV4FrameProvider>{children}</BrandV4FrameProvider> : children}
         <footer className="foot site-foot" data-testid="site-footer" style={{ margin: "16px" }}>
           <nav className="site-legal" aria-label={t("i_legal_nav")}>
             <Link href="/terms">{t("i_legal_terms")}</Link>
