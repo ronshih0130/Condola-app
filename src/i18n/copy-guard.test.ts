@@ -170,6 +170,20 @@ function withoutR35ToMoney(source: string, rel: string) {
   return source.split("\n").map(line => line === exact ? "" : line).join("\n");
 }
 
+// 確認已繳款: whose account the payment goes to. Ron used the word 「收款人」 for this row himself (2026-12-28, via the
+// Chief of Staff). One exact entry in the panel's own lane.
+function withoutPayeeRow(source: string, rel: string) {
+  const exact = 'payee: "收款人",';
+  return rel === "src/i18n/lanes/brand-v3-pay-confirm.ts" && source.split(exact).length === 2 ? source.replace(exact, 'payee: "",') : source;
+}
+test("the 收款人 exception is one exact entry in the confirm panel's lane", () => {
+  const lane = "src/i18n/lanes/brand-v3-pay-confirm.ts", exact = 'payee: "收款人",';
+  assert.doesNotMatch(withoutPayeeRow(exact, lane), /收款/);
+  assert.equal(withoutPayeeRow(exact + exact, lane), exact + exact);
+  assert.equal(withoutPayeeRow('payee: "收款人姓名",', lane), 'payee: "收款人姓名",');
+  assert.equal(withoutPayeeRow(exact, "src/i18n/lanes/other.ts"), exact);
+});
+
 // Spec-Change: copy audit Ruling 3, Z6. Only these complete, Ron-approved
 // rent-received values are exempt from the substring 收租 (not the verb 收租).
 const C2_RENT_RECEIVED: Record<string, string> = {
@@ -196,7 +210,7 @@ function hitsFor(words: string[]) {
   const hits: string[] = [];
   for (const file of sourceFiles()) {
     const rel = relative(root, file);
-    const text = withoutR35ToMoney(withoutR26ReminderCopy(withoutR5TeamRole(withoutVendorDocsIssue(withoutApprovedReportRentNames(withoutOwnStatus(withoutManagerAreaName(withoutV3StopNote(withoutApprovedDepositCopy(withoutCustodianNote(decode(read(file)), rel), rel), rel), rel), rel), rel), rel), rel), rel), rel);
+    const text = withoutPayeeRow(withoutR35ToMoney(withoutR26ReminderCopy(withoutR5TeamRole(withoutVendorDocsIssue(withoutApprovedReportRentNames(withoutOwnStatus(withoutManagerAreaName(withoutV3StopNote(withoutApprovedDepositCopy(withoutCustodianNote(decode(read(file)), rel), rel), rel), rel), rel), rel), rel), rel), rel), rel), rel);
     if (file.endsWith(".json")) {
       const data = JSON.parse(text) as Record<string, unknown>;
       for (const [key, value] of Object.entries(data)) {

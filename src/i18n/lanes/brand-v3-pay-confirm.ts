@@ -7,6 +7,7 @@ import { recordMoneyCopy } from "./brand-v3-record-money";
 const copy = {
   "zh-TW": {
     title: "確認已繳款", amount: "金額", date: "繳款日期", last5: "帳號末五碼", note: "備註",
+    payee: "收款人", payeeCompany: "公司", payeeOwner: "{owner}（屋主）", payerLast5: "匯款人帳號末五碼",
     confirm: "確認已繳款", cancel: "取消", confirmed: "已確認繳款",
     failed: "資料載入失敗", retry: "再試一次", forbidden: "你沒有查看此頁的權限",
     proxyConfirm: "代為確認", proxyAlready: "此筆已確認，無法重複操作。", proxyAudit: "{角色}{姓名}於 {YYYY-MM-DD HH:mm} 代確認",
@@ -18,6 +19,7 @@ const copy = {
   },
   en: {
     title: "Confirm payment", amount: "Amount", date: "Payment date", last5: "Last five digits", note: "Note",
+    payee: "Paid to", payeeCompany: "The company", payeeOwner: "{owner} (owner)", payerLast5: "Payer's last five digits",
     confirm: "Confirm payment", cancel: "Cancel", confirmed: "Payment confirmed",
     failed: "Could not load data", retry: "Try again", forbidden: "You don't have permission to view this page",
     proxyConfirm: "代為確認", proxyAlready: "此筆已確認，無法重複操作。", proxyAudit: "{角色}{姓名}於 {YYYY-MM-DD HH:mm} 代確認",
