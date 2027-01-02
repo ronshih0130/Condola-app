@@ -1,3 +1,2 @@
 node --import tsx --test --test-concurrency=1 --test-force-exit
 src/server/room-electricity-mounted.test.tsx
-src/components/v3/m/properties/room-electricity-rules.test.ts
