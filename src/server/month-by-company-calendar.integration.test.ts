@@ -19,12 +19,14 @@ import type { Session } from "./types";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const COMPANIES = [{ name: "Taiwan", zone: "Asia/Taipei", utc: "+08:00" }, { name: "west coast", zone: "America/Los_Angeles", utc: "-08:00" }].map(company => ({ ...company, org: randomUUID() }));
-const MONTHS = ["2026-12", "2027-01", "2027-02"] as const;
-type Month = typeof MONTHS[number];
+/** December of next year and the two months after it: the tests' clock has to stay after the real one, which dates the sessions and the other
+ * records made here. */
+const YEAR = new Date().getUTCFullYear() + 1, [DEC, JAN, FEB] = [`${YEAR}-12`, `${YEAR + 1}-01`, `${YEAR + 1}-02`];
+const MONTHS = [DEC, JAN, FEB];
 /** What a bill of the month asks, in cents, of the home and of the lease that is over: another amount for each month, and no two sums are the same,
  * so the figure tells which month each of the two bills is of. */
-const RENT: Record<Month, number> = { "2026-12": 1_200_000, "2027-01": 1_300_000, "2027-02": 1_400_000 };
-const ENDED: Record<Month, number> = { "2026-12": 50_000, "2027-01": 60_000, "2027-02": 80_000 };
+const RENT: Record<string, number> = { [DEC]: 1_200_000, [JAN]: 1_300_000, [FEB]: 1_400_000 };
+const ENDED: Record<string, number> = { [DEC]: 50_000, [JAN]: 60_000, [FEB]: 80_000 };
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined, db: Client;
 const q = async <T extends object = { id: string }>(sql: string, values: unknown[] = []) => (await db.query(sql, values)).rows as T[];
 
@@ -57,7 +59,7 @@ async function leases({ org, zone, utc }: typeof COMPANIES[number]) {
     const property = (await q("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW','TWD',$3) RETURNING id::text", [org, `Synthetic ${kind}`, zone]))[0].id;
     const unit = (await q("INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'3F','whole_unit') RETURNING id::text", [org, property]))[0].id;
     const lease = (await q(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor,rent_frequency,created_at)
-      VALUES($1,$2,$3,$3,'active','imported','2025-01-01','2099-12-31','TWD',1200000,'monthly',$4) RETURNING id::text`, [org, property, unit, `${kind === "entered in December" ? "2026-12-15" : "2025-01-01"}T00:00:00${utc}`]))[0].id;
+      VALUES($1,$2,$3,$3,'active','imported','2025-01-01','2099-12-31','TWD',1200000,'monthly',$4) RETURNING id::text`, [org, property, unit, `${kind === "entered in December" ? `${DEC}-15` : "2025-01-01"}T00:00:00${utc}`]))[0].id;
     const contact = (await q("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic tenant',true) RETURNING id::text", [org]))[0].id;
     await q("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [org, lease, contact]);
     if (kind !== "entered in December") for (const month of MONTHS) {
@@ -82,18 +84,18 @@ async function said(session: Session) {
   return { pages, preview: preview.month, money: money.month };
 }
 
-for (const [last, next] of [["2027-01", "2027-02"], ["2026-12", "2027-01"]] as [Month, Month][]) for (const company of COMPANIES)
+for (const [last, next] of [[JAN, FEB], [DEC, JAN]]) for (const company of COMPANIES)
   test(`${company.name}, ${next}-01: last month until 23:59, the new one from 00:00, on 今天, in the preview and on 收款`, async t => {
     const session = await decisionSession(db, USERS.admin, "staff", "admin", company.org);
     await q("UPDATE auth_sessions SET expires_at='2099-01-01' WHERE id=$1", [session.sessionId]);
     const lastDay = new Date(Date.parse(`${next}-01T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
-    for (const [day, time, month] of [[lastDay, "23:59", last], [`${next}-01`, "00:00", next], [`${next}-01`, "07:59", next], [`${next}-01`, "08:00", next]] as [string, string, Month][]) {
+    for (const [day, time, month] of [[lastDay, "23:59", last], [`${next}-01`, "00:00", next], [`${next}-01`, "07:59", next], [`${next}-01`, "08:00", next]] as [string, string, string][]) {
       const at = `${day}T${time}:00${company.utc}`;
       await q("UPDATE test_clock.at SET at=$1", [at]);
       t.mock.timers.enable({ apis: ["Date"], now: new Date(at) });
       try {
         // The lease entered in December asks for no bill in December: that rent was usually collected before.
-        const page = { month: Number(month.slice(5)), currency: "TWD", due: RENT[month] + ENDED[month], counts: { billed: 1, missing: month === "2026-12" ? 0 : 1 } };
+        const page = { month: Number(month.slice(5)), currency: "TWD", due: RENT[month] + ENDED[month], counts: { billed: 1, missing: month === DEC ? 0 : 1 } };
         assert.deepEqual(await said(session), { pages: [page, page], preview: month, money: month }, `${at}`);
       } finally { t.mock.timers.reset(); }
     }
