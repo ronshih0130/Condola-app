@@ -1,3 +1,4 @@
+import { companyTodaySql } from "./paid-date";
 import { recordUsage, usageDedupeKey } from './usage-events';
 import { guardEffectiveSession, withEffectiveAuthority } from "@/server/b017-custom-role-governance";
 import { typedAddressDisplay } from "@/property-address";
@@ -352,7 +353,7 @@ export async function ensureOwner(client: Client, orgId: string, propertyId: str
   const links = await many<{ mine: boolean; current: boolean }>(
     client,
     `SELECT po.owner_contact_id = $2 AS mine,
-            c.archived_at IS NULL AND (po.effective_to IS NULL OR po.effective_to > current_date) AS current
+            c.archived_at IS NULL AND (po.effective_to IS NULL OR po.effective_to > ${companyTodaySql("po.org_id")}) AS current
        FROM property_owners po JOIN contacts c ON c.id = po.owner_contact_id AND c.org_id = po.org_id
       WHERE po.property_id = $1`,
     [propertyId, ownerContactId],
@@ -365,7 +366,7 @@ export async function ensureOwner(client: Client, orgId: string, propertyId: str
   // Any primary mark left belongs to an archived or ended owner; the property page would show no owner at all.
   await client.query(`UPDATE property_owners SET is_primary = false WHERE org_id = $1 AND property_id = $2 AND is_primary`, [orgId, propertyId]);
   await client.query(
-    `INSERT INTO property_owners (org_id, property_id, owner_contact_id, is_primary, can_view_tenant_phone) VALUES ($1, $2, $3, true, ${ownerPhoneChoiceSql("$1")})`,
+    `INSERT INTO property_owners (org_id, property_id, owner_contact_id, is_primary, can_view_tenant_phone, effective_from) VALUES ($1, $2, $3, true, ${ownerPhoneChoiceSql("$1")}, ${companyTodaySql("$1")})`,
     [orgId, propertyId, ownerContactId],
   );
 }

@@ -243,6 +243,7 @@ export type AuditV3Entry = {
    * MGT-152-AC5 (B-119): 師傅已接（代記錄） with the recorder, the source and the protected file link, if any. */
   event?: { kind: "m176_payee_change"; line: string }
     | { kind: "line_relink"; vendor: string }
+    | { kind: "staff_line"; linked: boolean }
     | { kind: "proxy_accept"; vendor: string; source: string | null; fileHref: string | null } | null;
 };
 
@@ -280,6 +281,9 @@ export function presentAuditV3(row: RawAuditV3, hit: RecordHit | null, session: 
   // name; the first-ever link ('vendor_line_first_binding') keeps today's labels.
   if (row.event_type === "vendor_line_relink" && row.table_name === "contacts")
     return { ...base, plain: null, legacy: null, event: { kind: "line_relink", vendor: recordText || who } };
+  // PLT-82-AC18: staff link or unlink their own LINE.
+  if (row.table_name === "staff_line_accounts" && (row.event_type === "staff_line_connected" || row.event_type === "staff_line_disconnected"))
+    return { ...base, plain: null, legacy: null, event: { kind: "staff_line", linked: row.event_type === "staff_line_connected" } };
   if (row.event_type === "vendor_acceptance_recorded" && row.table_name === "maintenance_tickets") {
     const event = typeof row.proxy_event === "string" && UUID_RE.test(row.proxy_event) ? row.proxy_event : null;
     const source = typeof row.proxy_source === "string" && PROXY_SOURCES.has(row.proxy_source) ? row.proxy_source : null;

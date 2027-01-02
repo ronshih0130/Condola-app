@@ -685,6 +685,10 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
     // Spec-Change (Design 12/21 N1): the same edit also labels a reversed payment, which had fallen back to the column name.
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     const expected = file === "src/server/queries.ts" ? withQueriesEdits(show(S3_BASE, file))
+      // Spec-Change: a link from LINE (PLT-60) — a page that needs a lease first can say where the choice leads. Without `to` the address is the same.
+      : file === "src/lib/tenant-lease.ts" ? show(S3_BASE, file)
+        .replace("passes it in. */", "passes it in. `to`: where the list of leases leads after the choice. */").replace("(current?: Session)", "(current?: Session, to?: string)")
+        .replace('redirect("/t")', 'redirect(to ? `/t?${new URLSearchParams({ to })}` : "/t")')
       : file === "src/components/ui.tsx" ? withB117UiEdits(show(S3_BASE, file))
       : file === "src/server/id-sign-gate.ts" ? withPhotosOffGate(show(S3_BASE, file))
       // Spec-Change: Round 25 TEN-56-AC11 adds only optional category parsing to the shared create action.

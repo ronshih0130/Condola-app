@@ -18,7 +18,7 @@ import { identityRequiredForSigningFor } from "@/server/id-sign-gate";
 import { tenantLeaseMoney } from "@/server/queries";
 import { displaySampleName } from "@/server/sandbox-data";
 import { getSession } from "@/server/session";
-import { openLeaseCompany } from "@/lib/lease-open";
+import { LEASE_OPEN_PATH, openLeaseCompany } from "@/lib/lease-open";
 import { tenantEndedLeaseBills } from "@/server/ended-lease-bills";
 import { EndedBills } from "@/components/v3/tenant/ended-bills";
 import { EndedBillsV4 } from "@/components/v4/tenant-past";
@@ -36,7 +36,7 @@ import type { Session } from "@/server/types";
 
 export const dynamic = "force-dynamic";
 
-export default async function TenantHome(props: { searchParams?: Promise<{ leases?: string | string[] }> }) {
+export default async function TenantHome(props: { searchParams?: Promise<{ leases?: string | string[]; to?: string | string[] }> }) {
   await requireCurrentConsent(undefined, "page");
   const session = await getSession();
   // B-090 (OQ-107, REVIEW-CHECKLIST 13): the flag is read right after consent and session, before any data read.
@@ -58,16 +58,19 @@ export default async function TenantHome(props: { searchParams?: Promise<{ lease
   if (joinedOrg === session.orgId) joinedCompany = leases[0]?.firm_name;
   // TEN-63-AC2: 更多 → 切換租約 opens the same list when a lease is already chosen.
   if (leases.length > 1 && (!session.leaseId || (v3 && (await props?.searchParams)?.leases === "choose"))) {
+    // The page that needed a lease first: the choice then goes through the route that opens a lease and leads on to a tenant page.
+    const asked = v3 ? (await props?.searchParams)?.to : undefined, to = typeof asked === "string" ? asked : undefined;
     const toSign = v3 ? await leasesToSign3(session) : [];
-    if (v3 && await pageBrandV4(session.orgId)) return withAccount(<LeasePickerV4 pick={actionPickLease} toSign={toSign} locale={session.locale}
+    if (v3 && await pageBrandV4(session.orgId)) return withAccount(<LeasePickerV4 pick={actionPickLease} to={to} toSign={toSign} locale={session.locale}
       leases={leases.map(lease => ({ lease_id: lease.lease_id, firm_name: lease.firm_name, place: displaySampleName([lease.property_name, lease.unit_label, lease.room_label].filter(Boolean).join(" ")) }))} />);
     return withAccount(
       <div data-testid="lease-picker" data-v2-page={v2 ? "t-home" : undefined}>
         <h2>{t("i_select_lease")}</h2>
         <p className="small">{t("i_pick_hint")}</p>
         {leases.map((lease) => (
-          <form key={lease.lease_id} action={actionPickLease}>
-            <input type="hidden" name="leaseId" value={lease.lease_id} />
+          <form key={lease.lease_id} {...(to ? { action: LEASE_OPEN_PATH } : { action: actionPickLease })}>
+            {to ? <><input type="hidden" name="lease" value={lease.lease_id} /><input type="hidden" name="to" value={to} /></>
+              : <input type="hidden" name="leaseId" value={lease.lease_id} />}
             <button className="card pad" type="submit" style={{ width: "100%", textAlign: "left", marginBottom: 8 }}>
               <b>{lease.firm_name}</b>
               <div className="small">

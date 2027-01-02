@@ -82,6 +82,9 @@ test("two leases: the room comes first, then the company, and what waits to be s
   const list = html(<LeasePickerV4 locale={L} pick={async () => {}} toSign={["b"]} leases={[{ lease_id: "a", firm_name: "測試管理公司", place: "測試公寓 4B" }, { lease_id: "b", firm_name: "測試管理公司", place: "測試公寓 5A" }]} />);
   assert.equal(count(list, 'name="leaseId"'), 2); assert.equal(count(list, "待簽署"), 1); assert.ok(list.indexOf("待簽署") > list.indexOf("5A"));
   assert.ok(list.indexOf("測試公寓 4B") < list.indexOf("測試管理公司"));
+  // A page that needed a lease first: the choice leads back to it.
+  const back = html(<LeasePickerV4 locale={L} pick={async () => {}} to="/t/pay?report=1" toSign={[]} leases={[{ lease_id: "a", firm_name: "測試管理公司", place: "測試公寓 4B" }]} />);
+  assert.match(back, /<form action="\/t\/lease\/open"><input type="hidden" name="lease" value="a"\/><input type="hidden" name="to" value="\/t\/pay\?report=1"\/>/); assert.equal(count(back, "leaseId"), 0);
 });
 test("the renewal question keeps the 3.0 page; without the switch everything after it is today's", () => {
   const route = readFileSync("src/components/v3/tenant/lease-route.tsx", "utf8");

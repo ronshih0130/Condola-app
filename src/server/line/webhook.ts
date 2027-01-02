@@ -3,6 +3,7 @@ import { finishAfterResponse } from "../after-response";
 import { svc } from "../db";
 import type { HelperChannel, HelperResponder } from "./helper/respond";
 import { FRIEND_CHECK_POSSIBLE } from "./friend-check";
+import type { GroupLeave } from "./group-leave";
 import { providerUserHash } from "./identity-hash";
 import { rememberVerifiedRecipientOn } from "./recipient";
 export { providerUserHash } from "./identity-hash";
@@ -20,7 +21,7 @@ export function verifyLineSignature(raw: Uint8Array, signature: string | null, s
 export type WebhookSecrets = { secret: string; identityPepper: string; destination: string };
 export type SecretResolver = (messagingChannelSecretRef: string) => Promise<WebhookSecrets | null>;
 type Event = { webhookEventId: string; type: string; timestamp: number; source?: { type?: string; userId?: string }; replyToken?: string };
-export type WebhookEvent = Event;
+export type WebhookEvent = Event & { deliveryContext?: { isRedelivery?: boolean }; message?: { type?: string; text?: unknown } };
 function parseEvents(value: unknown, destination: string): Event[] | null {
   if (!value || typeof value !== "object") return null;
   const body = value as { destination?: unknown; events?: unknown };
@@ -51,38 +52,48 @@ type Answering = {
   replyMessages?: (eventType: "message" | "postback") => readonly LineMessage[];
   /** Group events only. It returns messages; it cannot send. */
   helper?: HelperResponder;
+  direct?: { responder: HelperResponder; transport: Pick<LineTransport, "reply"> };
 };
 /** Workers gives the work after a response about 30 seconds. Reading by all events of one delivery together stops at half of that. */
-const DELIVERY_READ_MS = 15_000;
-/** Answers the events of one delivery, each at most once. Unsends go before everything else. */
-export async function answerEvents(recorded: readonly Recorded[], channel: HelperChannel, deps: Answering): Promise<void> {
-  const readBy = performance.now() + DELIVERY_READ_MS;
+const DELIVERY_READ_MS = 15_000, DELIVERY_END_MS = 25_000;
+/** Answers the events of one delivery, each at most once. Unsends, and that somebody left a group, go before everything else. */
+export async function answerEvents(recorded: readonly Recorded[], channel: HelperChannel, options: Answering): Promise<void> {
+  const start = performance.now(), readBy = start + DELIVERY_READ_MS, later: ((readBy: number) => Promise<void>)[] = [];
   const answer = async ({ e, fresh }: Recorded): Promise<void> => {
-    let messages: readonly LineReplyMessage[] = [], accepted: (() => Promise<void>) | undefined;
-    if (shared(e)) {
+    let messages: readonly LineReplyMessage[] = [], still: (() => Promise<boolean>) | undefined, accepted: (() => Promise<void>) | undefined, after: ((readBy: number) => Promise<void>) | undefined;
+    const group = shared(e), deps = !group && options.direct ? options.direct : options;
+    if (group) {
       // An event LINE sends twice is never answered twice.
       try {
-        const said = await deps.helper?.answer(e, channel, fresh, readBy);
-        if (said) ({ messages, accepted } = said);
+        const said = await options.helper?.answer(e, channel, fresh, readBy);
+        if (said) ({ messages, still, accepted, after } = said);
       } catch { console.warn("helper_group", "event_failed"); } // Coded only.
+    } else if (options.direct) {
+      try { ({ messages } = await options.direct.responder.answer(e, channel, fresh, readBy)); }
+      catch { console.warn("assistant_direct", "event_failed"); return; }
     } else if (fresh && (e.type === "message" || e.type === "postback")) {
       // B-039 AC16: fresh user-initiated replies are independent of push policy.
-      messages = deps.replyMessages?.(e.type) ?? [];
+      messages = options.replyMessages?.(e.type) ?? [];
     }
     if (!fresh || !e.replyToken || !messages.length) return;
     // Expired/used tokens or unknown outcomes terminate here. No push capability in this call chain.
     try {
+      if (still && await still() !== true) return;
       const sent = await deps.transport.reply(e.replyToken, messages, channel.channelId);
-      if (sent.status === "accepted") await accepted?.();
+      if (sent.status !== "accepted") return;
+      if (after) later.push(after);
+      await accepted?.();
     } catch { /* No retry or push. */ }
   };
-  // LINE reports an unsend once, so it does not wait behind slow answers. The helper remembers it, whichever is handled first.
-  const unsent = ({ e }: Recorded) => shared(e) && e.type === "unsend";
-  await Promise.all(recorded.filter(unsent).map(answer));
-  for (const one of recorded) if (!unsent(one)) await answer(one);
+  // LINE reports these once, so they don't wait behind slow answers. Both are kept with LINE's time, whichever is handled first.
+  const first = ({ e }: Recorded) => shared(e) && (e.type === "unsend" || e.type === "memberLeft");
+  await Promise.all(recorded.filter(first).map(answer));
+  // Groups before one-to-one: both read against the same end, and a slow answer to one person must not cost a group its own.
+  for (const group of [true, false]) for (const one of recorded) if (!first(one) && shared(one.e) === group) await answer(one);
+  for (const run of later) try { await run(start + DELIVERY_END_MS); } catch { console.warn("helper_group", "after_failed"); }
 }
 /** Server-owned channel/org URL configuration; never trust the body's destination to select a secret. */
-export function createWebhookPost(deps: Answering & { resolveSecret: SecretResolver; env?: LineEnv }) {
+export function createWebhookPost(deps: Answering & { resolveSecret: SecretResolver; env?: LineEnv; leave?: GroupLeave }) {
   return async function post(request: Request): Promise<Response> {
     if (request.method !== "POST") return response(405);
     if (!readLineConfig(deps.env).platformEnabled) return response(404);
@@ -152,8 +163,12 @@ export function createWebhookPost(deps: Answering & { resolveSecret: SecretResol
       }
       if (!applied) return response(404);
       // On Workers this goes on after the 200, so a slow answer never makes LINE send the events again.
-      await finishAfterResponse(answerEvents(applied, { channelId: channel, providerId: context.line_provider_id,
-        identityPepper: secrets.identityPepper, destination: secrets.destination }, deps));
+      const known = { channelId: channel, providerId: context.line_provider_id, identityPepper: secrets.identityPepper, destination: secrets.destination };
+      // Once for each group of this delivery, by its newest event.
+      const groups = new Map(applied.filter(({ e, fresh }) => fresh && shared(e)).map(one => [JSON.stringify(one.e.source && { ...one.e.source, userId: undefined }), one]));
+      // Only after the answers: one of these messages may hold the code that makes the group known.
+      const leave = deps.leave, answered = answerEvents(applied, known, deps);
+      await finishAfterResponse(leave ? answered.then(() => Promise.all([...groups.values()].map(({ e, fresh }) => leave(e, known, fresh)))) : answered);
       return response(failed ? 503 : 200);
     } catch { return response(503); } // Never log raw DB/provider errors or private webhook material.
   };

@@ -16,6 +16,8 @@ import { monthWords, nextLeaseWords, ownerDate } from "./owner-words";
 
 type Look = { locale: Locale; calendar: CalendarMode };
 const TONE: Record<OwnerUnitMonth["status"], string> = { paid: "ok", settled: "mute", partial: "warn", overdue: "danger", none: "mute" };
+/** A report that waits for confirmation is nothing to worry about, whatever the due day. */
+const tone = (month: OwnerUnitMonth) => month.payment?.state === "reported" ? "mute" : TONE[month.status];
 const Frame = ({ children, ...rest }: { children: ReactNode; role?: string; "data-testid": string }) => <div className="b4"><div className="b4-region b4-owner b4-owner-unit" {...rest}>{children}</div></div>;
 const Back = ({ locale }: { locale: Locale }) => <Link className="b4-back" href="/o" data-testid="owner-unit-crumb"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6" /></svg>{brandV3OwnerUnitsCopy(locale).title}</Link>;
 
@@ -46,24 +48,26 @@ export const OwnerContractsRow = ({ href, title, status }: { href: string; title
 export function OwnerUnitView({ unit, contracts, ...look }: Look & { unit: OwnerUnitDetail; /** 租約與合約, drawn by its own reader. */ contracts?: ReactNode }) {
   const { locale } = look, c = brandV3OwnerUnitsCopy(locale), mnt = ticketRelayCopy(locale).mntStatus, next = unit.next;
   // A late month comes first, then one that is partly paid and not due yet, then the newest that has a state.
-  const now = unit.months.find(m => m.status === "overdue") ?? unit.months.find(m => m.status === "partial") ?? unit.months.find(m => monthWords(m, unit.currency, locale));
-  const status = now ? monthWords(now, unit.currency, locale) : null;
+  const now = unit.months.find(m => m.status === "overdue") ?? unit.months.find(m => m.status === "partial") ?? unit.months.find(m => monthWords(m, unit.currency, locale, look.calendar));
+  const status = now ? monthWords(now, unit.currency, locale, look.calendar) : null;
   // The home's own lease is still being signed, or the home is empty and the next lease is all there is.
   const top = next && (unit.vacant || next.current) ? next : null;
   const state = next ? <p className={top ? "b4-say" : undefined} data-testid="owner-unit-next-state">{nextLeaseWords(next, locale, look.calendar)}</p> : null;
   return <Frame data-testid="owner-unit"><Back locale={locale} />
     <header><h1 className="b4-h1">{displaySampleName(unit.space)}</h1><p className="b4-m">{displaySampleName(unit.property)}</p></header>
     {top ? state : null}
-    {now && status ? <p className={`b4-st ${TONE[now.status]}`} data-testid="owner-unit-now">{c.month(Number(now.month.slice(5)))}{locale === "zh-TW" ? "" : ": "}{status}</p> : null}
+    {now && status ? <p className={`b4-st ${tone(now)}`} data-testid="owner-unit-now">{c.month(Number(now.month.slice(5)))}{locale === "zh-TW" ? "" : ": "}{status}</p> : null}
     {unit.vacant ? null : <Facts lease={unit} {...look} />}
     {contracts}
     {next && (unit.vacant || !next.current) ? <Next next={next} state={unit.vacant ? null : state} {...look} /> : null}
     {unit.repairs.length ? <section data-testid="owner-unit-repairs"><h2 className="b4-h2">{c.openRepairs}</h2>
       <ul className="b4-list">{unit.repairs.map(r => <li key={r.id}><div>{r.title}</div><span className="b4-st mute">{mnt[MAINTENANCE_STATUS_WORD[r.status]]}</span></li>)}</ul></section> : null}
+    {unit.finished?.length ? <section data-testid="owner-unit-finished"><h2 className="b4-h2">{c.finishedRepairs}</h2>
+      <ul className="b4-list">{unit.finished.map(r => <li key={r.id}><div>{r.title}</div><span className="b4-st mute">{c.finishedOn(ownerDate(r.day, locale, look.calendar), mnt[MAINTENANCE_STATUS_WORD[r.status]])}</span></li>)}</ul></section> : null}
     {unit.months.length ? <section data-testid="owner-unit-payments"><h2 className="b4-h2">{c.recentPayments}</h2>
       <ul className="b4-list">{unit.months.map(m => {
-        const text = monthWords(m, unit.currency, locale);
-        return <li key={m.month}><div>{c.month(Number(m.month.slice(5)))}</div>{text ? <span className={`b4-st ${TONE[m.status]}`}>{text}</span> : null}</li>;
+        const text = monthWords(m, unit.currency, locale, look.calendar);
+        return <li key={m.month}><div>{c.month(Number(m.month.slice(5)))}</div>{text ? <span className={`b4-st ${tone(m)}`}>{text}</span> : null}</li>;
       })}</ul></section> : null}
   </Frame>;
 }

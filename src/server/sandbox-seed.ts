@@ -291,11 +291,11 @@ export async function seedPortfolio(ctx: SeedContext) {
   );
   await writeRows(
     ctx.client,
-    `INSERT INTO property_owners (id, org_id, property_id, owner_contact_id, is_primary)
-     SELECT r.id, $2, r.property_id, r.owner_contact_id, true
+    `INSERT INTO property_owners (id, org_id, property_id, owner_contact_id, is_primary, effective_from)
+     SELECT r.id, $2, r.property_id, r.owner_contact_id, true, (now() AT TIME ZONE $3::text)::date
        FROM jsonb_to_recordset($1::jsonb) AS r(id uuid, property_id uuid, owner_contact_id uuid)`,
     ownerLinks,
-    [ctx.orgId],
+    [ctx.orgId, ctx.timezone],
   );
   await writeRows(
     ctx.client,

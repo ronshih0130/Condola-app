@@ -143,7 +143,8 @@ test("join and phrase: silent until prepared; only the named LINE account, once,
   assert.match((await h.send([linked])).replies[0], /此群組已完成設定/);
   assert.deepEqual((await h.send([linked])).replies, [], "the same event again");
   assert.deepEqual((await h.send([say(phrase), say(phrase, ron, group2)])).replies, [], "used, here and in another group");
-  assert.deepEqual(h.logs, ["phrase_other_identity", "phrase_no_user_id", "phrase_wrong", "phrase_used", "phrase_used"]);
+  // Spec-Change: PLT-82-AC18: once no code waits, a group that nobody has set up isn't read any more. Its message leaves one line that says only that.
+  assert.deepEqual(h.logs, ["phrase_other_identity", "phrase_no_user_id", "phrase_wrong", "phrase_used", "group_not_set_up"]);
   const row = (await db.query("SELECT group_hash,failed_attempts FROM app.helper_group_setups WHERE used_at IS NOT NULL")).rows;
   assert.deepEqual(row, [{ group_hash: groupHash(provider, group, pepper), failed_attempts: 1 }]);
   assert.deepEqual((await h.send([event("join", {}, null, group2)])).replies, [], "no phrase waits any more");
