@@ -106,7 +106,8 @@ test("the first screen says who invites and which home, as drawn", async () => {
   const { now, show } = await invitation();
   now.row.brand_v4 = true;
   const first = await show();
-  assert.match(first, /<p class="wm">租多啦<\/p><div class="b4-form"><h1 class="b4-h1"[^>]*>安居物業邀請你加入租多啦<\/h1>/);
+  // Spec-Change: PLT-81 — the logo stands where the word stood (hub brand-4.0/logo-1229); its name is the same word.
+  assert.match(first, /<p class="wm"><img src="\/brand\/v2\/logo\/lockup_zh_color\.svg" alt="租多啦" width="89" height="28"[^>]*><\/p><div class="b4-form"><h1 class="b4-h1"[^>]*>安居物業邀請你加入租多啦<\/h1>/);
   assert.match(first, /<dt>身分<\/dt><dd>租客，中山路 1 號 302 室<\/dd>/);
   const email = await show({ mode: "create" });
   assert.match(email, /<h1 class="b4-h1"[^>]*>加入安居物業<\/h1>/);

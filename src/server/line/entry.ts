@@ -12,9 +12,9 @@ import { SESSION_COOKIE } from "../auth";
 import { brandV2Enabled } from "../brand-v2";
 import { hashVendorToken } from "../vendor-repair-rules";
 import { readLineConfig } from "./config";
-import { channelOn, createLineFlow, flowOn, inviteJoinViewOn, lineTransaction, randomProof, sessionOn, type BrowserProof, type LineFlow } from "./login-link";
+import { channelOn, createLineFlow, flowOn, inviteJoinViewOn, joinLookOn, lineTransaction, randomProof, sessionOn, type BrowserProof, type LineFlow } from "./login-link";
 import { body, browserProof, cookie, csrfCheck, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, lineCookie, joinRecoveryCookie, lineResponse, phoneTicks, privateHeaders } from "./login-routes";
-import { LineError, rejectLine, verifyLoginToken, type LinePersona } from "./login-token";
+import { LineError, lineHash, rejectLine, verifyLoginToken, type LinePersona } from "./login-token";
 import { unifiedChannelOn, parseLiffSelectors, type LiffSelectors } from "./liff-url";
 import { resolveLocalLineSecret } from "./secrets";
 import { vendorScopeOn } from "./vendor-scope";
@@ -110,7 +110,7 @@ export async function resolveLiffEntry(input: { selectors: LiffSelectors; admiss
    // PLT-74-AC5: LINE was turned off for owners while the card was open.
    if (route.kind !== "flow" || route.portal !== "owner" || !(error instanceof LineError) || error.code !== "contact_company") throw error;
    const closed: PortalBootstrap = { unified: true, liffId: input.admission.channel.liff_id, persona: "owner", csrf: input.proof.csrf,
-    flow: route.flow, purpose: "invite", company: error.company, lineJoin: true, joinContactCompany: true };
+    flow: route.flow, purpose: "invite", company: error.company, lineJoin: true, joinContactCompany: true, ...await joinLookOn(c, lineHash(route.flow)) };
    return { kind: "portal" as const, config: closed };
   }
   const portal = input.phone && f ? f.persona : route.portal;

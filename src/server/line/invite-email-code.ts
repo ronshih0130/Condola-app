@@ -9,7 +9,7 @@ import { MAIL_RECIPIENT_REFUSED, sendMail, SERVICE_EMAIL, type MailMessage } fro
 import { escapeHtml } from "../mail-copy";
 import { shownTerms } from "../shown-terms";
 import { joinCompanyOn, inviteJoinBranchOn, lineInviteJoinOn, mintedWizardJoinOn, contactRoleSql, hereAlreadyOn, staffAccountOn, waitsForAnotherInvitationOn, type JoinAccount } from "./invite-join";
-import { flowOn, inviteOn, lineTransaction, lockLineAccountOn, finishInviteLinkOn, inviteJoinPlaceOn, invitedPlaceAllowedOn, requireOwnerCanJoinOn, restoreSubjectOn, verifyFlowOn, type AuthInput, type BrowserProof, type LineFlow } from "./login-link";
+import { flowOn, inviteOn, joinLookOn, lineTransaction, lockLineAccountOn, finishInviteLinkOn, inviteJoinPlaceOn, invitedPlaceAllowedOn, requireOwnerCanJoinOn, restoreSubjectOn, verifyFlowOn, type AuthInput, type BrowserProof, type LineFlow } from "./login-link";
 import { LineError, lineHash, rejectLine } from "./login-token";
 import type { SecretResolver } from "./webhook";
 
@@ -159,7 +159,7 @@ export async function sendInviteEmailCode(handle: string, proof: BrowserProof, m
   const company = await joinCompanyOn(c, f.org_id);
   const joinIdentity = await inviteJoinPlaceOn(c, f, ctx.invitation.lease_id);
   const emailCode = await emailCodeViewOn(c, f, account);
-  const view = { lineJoin: true as const, persona: f.persona, verified: true, company, joinIdentity, emailCode, shownTerms: await shownTerms() };
+  const view = { lineJoin: true as const, persona: f.persona, verified: true, company, joinIdentity, emailCode, shownTerms: await shownTerms(), ...await joinLookOn(c, lineHash(handle)) };
   return { ctx, id, message: joinCodeMessage(account.email, code, company), view } as const;
  });
  if ("error" in prepared) rejectLine(429, prepared.error!);

@@ -7,7 +7,7 @@ import { inviteAcceptCopy } from "@/i18n/lanes/brand-v3-invite-accept";
 import { joinEmailCopy } from "@/i18n/lanes/join-email-code";
 import { isJoinAnswer, type JoinAnswer } from "@/lib/join-code";
 import { actionAcceptTeamJoin, actionDescribeTeamJoin, actionResumeTeamJoin } from "@/server/auth-actions";
-import { AuthBrand } from "./brand";
+import { AuthBrand, BrandImage } from "./brand";
 import { LegalConsentCheckbox } from "./consent-check";
 import { PasswordFields } from "./password-field";
 import { JoinCodeCard, joinErrorText, lineAccountText, useSecondsLeft } from "./join-code-card";
@@ -263,7 +263,7 @@ export function TeamJoin({ shown, brandV2, look }: { shown: string; brandV2?: bo
     </>
     ) : <p role="status">{t("i_portal_working")}</p>}
   </>;
-  if (look) return <><p className="wm">{invitation.brand}</p><div className="b4-team-join">{body}</div></>;
+  if (look) return <><p className="wm"><BrandImage v2 variant="horizontal" locale={locale} alt={invitation.brand} /></p><div className="b4-team-join">{body}</div></>;
   return (
     <div className="auth-wrap">
       <AuthBrand name={t("i_brand")} v2={brandV2} />

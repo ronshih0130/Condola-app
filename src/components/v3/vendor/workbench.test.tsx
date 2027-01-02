@@ -14,6 +14,7 @@ import * as paths from "../../../lib/vendor-workbench-paths";
 import * as nav from "../../../server/nav-v3";
 import { Illustration } from "../illustrations";
 import { RoleAvatar } from "../role-avatar";
+import * as brandV4Frame from "../../brand-v4-frame";
 import { ShellIcon } from "../shell/icon";
 import { VendorEmpty, VendorHome, VendorJobs, VendorNoPerm, VendorPayments, VendorWorkbenchError, VendorWorkbenchLoading } from "./workbench";
 import type { VendorJobRow, VendorPaymentRow } from "../../../server/vendor-workbench";
@@ -170,7 +171,7 @@ function shell(locale: i18n.Locale, path: string, open: "avatar" | "more" | null
   const chrome = compile(source("src/components/chrome.tsx"), base);
   const sharedMocks = {
     ...base, "../../../i18n": i18n, "../../../i18n/lanes/brand-v3": copy, "../../../server/nav-v3": nav,
-    "../../chrome": chrome, "../role-avatar": { RoleAvatar }, "./icon": { ShellIcon },
+    "../../brand-v4-frame": brandV4Frame, "../../chrome": chrome, "../role-avatar": { RoleAvatar }, "./icon": { ShellIcon },
     // PLT-34-AC4: the shared shell imports the LINE identity switcher; OFF (no lineSwitchEnabled) renders nothing.
     "./line-switch": { useLineSwitch: () => ({ view: null, close: () => {}, load: async () => {} }), LineSwitchRows: () => null },
     "../../../i18n/lanes/line-switch": { lineSwitchCopy: { title: "", hint: "", close: "" } },

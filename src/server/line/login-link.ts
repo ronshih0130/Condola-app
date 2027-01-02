@@ -691,8 +691,20 @@ export async function finishInviteLinkOn(c: Client, f: LineFlow, userId: string,
   return { ...(joinedWithoutCredentials ? { joined: true } : {}), next: Boolean(invitation) ? await inviteConsentNextOn(c, userId, landing ? { ...f, return_path: landing } : f) : f.return_path, linkId, status: "linked", token, orgId: f.org_id, persona: f.persona };
 }
 
+/** Brand 4.0 on the pages after LINE: they follow the company of the invitation, as /accept/[token] does. Looks only, nothing else may ask it.
+ * Not for a dead invitation: nothing there tells of its company, its look included (#319).
+ * `hash` is the stored hash of the attempt to join. A link that carries it into LINE is stored the same way, by its own hash. */
+export async function joinLookOn(c: Client, hash: string): Promise<{ brandV4?: true }> {
+ const row = (await c.query<{ v2: unknown; v3: unknown; v4: unknown }>(`SELECT feature_flags->'brand_v2' AS v2,feature_flags->'brand_v3' AS v3,feature_flags->'brand_v4' AS v4
+  FROM organizations WHERE id=(SELECT f.org_id FROM app.b033_line_flows f WHERE f.flow_hash=$1 AND f.kind='invite')`, [hash])).rows[0];
+ return row && inviteBrandV3(row) && row.v4 === true ? { brandV4: true } : {};
+}
 /** PLT-59 AC0: no branch or account/2FA reads before verified_hash exists on THIS flow. */
 export async function inviteJoinViewOn(c: Client, handle: string, proof: BrowserProof): Promise<JoinView> {
+ const view = await inviteJoinStateOn(c, handle, proof);
+ return view.lineJoin && !view.joinDead ? { ...view, ...await joinLookOn(c, lineHash(handle)) } : view;
+}
+async function inviteJoinStateOn(c: Client, handle: string, proof: BrowserProof): Promise<JoinView> {
  const peek = await flowOn(c, handle, proof, false, true);
  // Both LIFF entries must reject a dead invitation before projecting any
  // company or account details, including when the tenant join flag is off.
