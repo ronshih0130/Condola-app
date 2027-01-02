@@ -100,7 +100,7 @@ test("MGT178_FACTS: 房間資料 rows, 「—」 for empty, 月租 only without 
   const fact = (html: string, key: string) => html.match(new RegExp(`data-testid="mgt178-fact-${key}"><dt>([^<]*)</dt><dd[^>]*>([^<]*)</dd>`))?.slice(1);
   assert.deepEqual(fact(let_, "roomType"), ["房型", "套房"], "MGT178_FACTS_TYPE");
   assert.deepEqual(fact(let_, "area"), ["坪數", "8 坪"], "MGT178_FACTS_AREA");
-  assert.deepEqual(fact(let_, "electricity"), ["電費方式", "分表"], "MGT178_FACTS_ELEC");
+  assert.deepEqual(fact(let_, "electricity"), ["電費方式", "各房獨立電表"], "MGT178_FACTS_ELEC");
   assert.deepEqual(fact(let_, "floor"), ["樓層", "3 樓"], "MGT178_FACTS_FLOOR");
   assert.deepEqual(fact(let_, "notes"), ["備註", "—"], "MGT178_FACTS_DASH");
   assert.equal(fact(let_, "rent"), undefined, "MGT178_FACTS_RENT_HIDDEN_WHILE_LET");
@@ -120,7 +120,7 @@ test("MGT178_AC4_DIALOG: 房間資料 dialog fields, options, buttons; 月租 on
   for (const name of ["label", "roomType", "area", "rent", "electricity", "notes"]) assert.match(html, new RegExp(`name="${name}"`), `MGT178_AC4_FIELD ${name}`);
   assert.match(html, /value="3G"/, "MGT178_AC4_PREFILL_LABEL");
   assert.match(html, /<option value="suite" selected="">套房<\/option><option value="shared_bath">雅房<\/option><option value="studio">獨立套房<\/option><option value="other">其他<\/option>/, "MGT178_AC4_TYPES");
-  assert.match(html, /<option value="">—<\/option><option value="submeter" selected="">分表<\/option><option value="by_reading">依電表度數<\/option><option value="shared">共同電表<\/option><option value="tenant_direct">租客自繳<\/option>/, "MGT178_AC4_ELEC");
+  assert.match(html, /<option value="">未設定<\/option><option value="submeter" selected="">各房獨立電表<\/option><option value="shared">含在租金<\/option><option value="tenant_direct">租客自繳台電<\/option><\/select>/, "MGT178_AC4_ELEC");
   assert.match(html, /value="12000"/, "MGT178_AC4_RENT");
   assert.match(html, /（選填）/, "MGT178_AC4_OPTIONAL");
   assert.match(html, />儲存<\/span><span class="v3k-btn-busy">儲存中…<\/span>/, "MGT178_AC4_SAVING");
@@ -129,6 +129,114 @@ test("MGT178_AC4_DIALOG: 房間資料 dialog fields, options, buttons; 月租 on
   const whole = view(model({ lease: null }, { kind: "whole_unit", roomType: null }));
   assert.match(whole, /單位號碼<span class="v3k-field-mark">（選填）<\/span>/, "MGT178_AC4_UNIT_NUMBER");
   assert.doesNotMatch(whole, /name="roomType"/, "MGT178_AC4_WHOLE_NO_TYPE");
+});
+
+test("MGT178_ELECTRICITY: each stored way reads as what it does, is offered once and stays as it is stored", () => {
+  const seen = (space: Partial<Mgt178Model["space"]>) => {
+    const html = view(model({}, space)), select = html.match(/<select[^>]*name="electricity"[^>]*>([\s\S]*?)<\/select>/)![1];
+    const options = [...select.matchAll(/<option value="([^"]*)"( selected="")?>([^<]*)</g)].map(([, value, on, label]) => ({ value, label, on: !!on }));
+    assert.equal(new Set(options.map(option => option.label)).size, options.length, `two choices with the same words: ${options.map(option => option.label)}`);
+    const fact = html.match(/data-testid="mgt178-fact-electricity"><dt>[^<]*<\/dt><dd[^>]*>([^<]*)</)![1], chosen = options.find(option => option.on)!;
+    assert.equal(chosen.value, space.electricity ?? "", "a save for another reason sends what is stored");
+    assert.equal(fact, chosen.label);
+    assert.doesNotMatch(html, /共同電表|分表/);
+    assert.equal(/由各房平均分攤整張帳單時，請到「編輯物件」設定。/.test(html), space.kind !== "whole_unit");
+    return [fact, options.map(option => option.label).join(" ")];
+  };
+  const room = "未設定 各房獨立電表 含在租金 租客自繳台電", home = "未設定 依電表度數 含在租金 租客自繳台電", whole = { kind: "whole_unit", roomType: null } as const;
+  assert.deepEqual(seen({ electricity: "shared" }), ["含在租金", room], "as 「屋主負擔（含在租金）」 of 編輯物件 stores it");
+  assert.deepEqual(seen({ electricity: "by_reading" }), ["各房獨立電表", room]);
+  assert.deepEqual(seen({ electricity: "submeter" }), ["各房獨立電表", room]);
+  assert.deepEqual(seen({ electricity: "tenant_direct" }), ["租客自繳台電", room]);
+  assert.deepEqual(seen({ electricity: null }), ["未設定", room]);
+  assert.deepEqual(seen({ electricity: "even" }), ["平均分攤", `${room} 平均分攤`]);
+  for (const electricity of ["submeter", "by_reading"]) assert.deepEqual(seen({ ...whole, electricity }), ["依電表度數", home]);
+  // Newly chosen, a meter is stored as submeter for a home too: the official lease fills in its electricity terms only for that one.
+  for (const electricity of [null, "shared", "tenant_direct"]) assert.match(view(model({}, { ...whole, electricity })), /<option value="submeter">依電表度數</, String(electricity));
+  assert.match(view(model({}, { ...whole, electricity: "by_reading" })), /<option value="by_reading" selected="">依電表度數</);
+  // Imported as in the rent, without a way of its own: the room is 未設定 and is offered the same four. The mark is a line of its own (below).
+  assert.deepEqual(seen({ electricity: null, electricityIncluded: true }), ["未設定", room]);
+  for (const unitElectricity of ["submeter", "by_reading", "even", "shared", "tenant_direct"]) assert.deepEqual(seen({ electricity: null, electricityIncluded: true, unitElectricity }), ["未設定", room], unitElectricity);
+  assert.deepEqual(seen({ electricity: "submeter", electricityIncluded: true }), ["各房獨立電表", room]);
+  assert.deepEqual(seen({ electricity: "shared", electricityIncluded: true }), ["含在租金", room], "chosen, on a room that was imported");
+});
+
+test("MGT178_ELECTRICITY_THREE: the room's own way, its home's and the import's mark are three lines; the last two only when there is something to say", () => {
+  const lines = (space: Partial<Mgt178Model["space"]>) => {
+    const html = view(model({}, space));
+    const line = (key: string) => html.match(new RegExp(`data-testid="mgt178-fact-${key}"><dt>([^<]*)</dt><dd[^>]*>([^<]*)</dd>`))?.slice(1).join("：") ?? null;
+    const chosen = html.match(/<select[^>]*name="electricity"[^>]*>([\s\S]*?)<\/select>/)![1].match(/<option value="([^"]*)" selected="">/)![1];
+    return [line("electricity"), line("electricityHome"), line("electricityImported"), chosen];
+  };
+  const HOME = "沿用整戶電費方式", MARK = "匯入標記：含在租金";
+  // Imported and not imported, the home without a way.
+  assert.deepEqual(lines({ electricity: null, electricityIncluded: true }), ["電費方式：未設定", null, MARK, ""]);
+  assert.deepEqual(lines({ electricity: null, electricityIncluded: false }), ["電費方式：未設定", null, null, ""]);
+  assert.deepEqual(lines({ electricity: null }), ["電費方式：未設定", null, null, ""]);
+  // The home has a way: listed as the home's, the room stays 未設定.
+  for (const [unitElectricity, words] of [["submeter", "各房獨立電表"], ["by_reading", "各房獨立電表"], ["even", "平均分攤"], ["shared", "含在租金"], ["tenant_direct", "租客自繳台電"]]) {
+    assert.deepEqual(lines({ electricity: null, unitElectricity }), ["電費方式：未設定", `${HOME}：${words}`, null, ""], unitElectricity);
+    assert.deepEqual(lines({ electricity: null, unitElectricity, electricityIncluded: true }), ["電費方式：未設定", `${HOME}：${words}`, MARK, ""], unitElectricity);
+    assert.deepEqual(lines({ electricity: "tenant_direct", unitElectricity }), ["電費方式：租客自繳台電", null, null, "tenant_direct"], "a way of its own: nothing is followed");
+  }
+  // 租客自繳, then cleared, then opened again: 未設定, and nothing says 自繳.
+  assert.deepEqual(lines({ electricity: "tenant_direct", electricityIncluded: true }), ["電費方式：租客自繳台電", null, MARK, "tenant_direct"]);
+  for (const electricityIncluded of [true, false]) {
+    const cleared = lines({ electricity: null, electricityIncluded });
+    assert.deepEqual(cleared, ["電費方式：未設定", null, electricityIncluded ? MARK : null, ""]);
+    assert.doesNotMatch(cleared.join(), /自繳/);
+  }
+  // Chosen 含在租金: the room's own line says it; the mark stays what the import left.
+  assert.deepEqual(lines({ electricity: "shared", electricityIncluded: true, unitElectricity: "submeter" }), ["電費方式：含在租金", null, MARK, "shared"]);
+  assert.deepEqual(lines({ electricity: "shared" }), ["電費方式：含在租金", null, null, "shared"]);
+  // A home let as a whole follows nothing.
+  assert.deepEqual(lines({ kind: "whole_unit", roomType: null, electricity: null, electricityIncluded: true }), ["電費方式：未設定", null, MARK, ""]);
+});
+
+test("MGT178_ELECTRICITY_THREE_EN: the English page says the same three lines in the same cases as the Chinese one, and promises nothing about billing", () => {
+  const lines = (locale: "zh-TW" | "en", space: Partial<Mgt178Model["space"]>) => {
+    const html = view(model({}, space), { locale }).replace(/&#x27;/g, "'");
+    const line = (key: string) => html.match(new RegExp(`data-testid="mgt178-fact-${key}"><dt>([^<]*)</dt><dd[^>]*>([^<]*)</dd>`))?.slice(1) ?? null;
+    const chosen = html.match(/<select[^>]*name="electricity"[^>]*>([\s\S]*?)<\/select>/)![1].match(/<option value="([^"]*)" selected="">/)![1];
+    return { head: line("electricity")![0], own: line("electricity")![1], home: line("electricityHome")?.join(": ") ?? null, mark: line("electricityImported")?.join(": ") ?? null, chosen };
+  };
+  const HOME = "Follows the home's way of charging", MARK = "Mark from the import: Included in the rent";
+  const EN = { unset: "Not set", meter: "A meter for each room", included: "Included in the rent", direct: "Tenant pays Taipower", even: "Even split" };
+  const cases: [Partial<Mgt178Model["space"]>, string, string | null, boolean][] = [
+    [{ electricity: null, electricityIncluded: true }, EN.unset, null, true],
+    [{ electricity: null, electricityIncluded: false }, EN.unset, null, false],
+    [{ electricity: null }, EN.unset, null, false],
+    ...([["submeter", EN.meter], ["by_reading", EN.meter], ["even", EN.even], ["shared", EN.included], ["tenant_direct", EN.direct]] as const).flatMap(([unitElectricity, words]) => [
+      [{ electricity: null, unitElectricity }, EN.unset, words, false], [{ electricity: null, unitElectricity, electricityIncluded: true }, EN.unset, words, true],
+      [{ electricity: "tenant_direct", unitElectricity }, EN.direct, null, false]] as [Partial<Mgt178Model["space"]>, string, string | null, boolean][]),
+    [{ electricity: "tenant_direct", electricityIncluded: true }, EN.direct, null, true],
+    [{ electricity: "shared", electricityIncluded: true, unitElectricity: "submeter" }, EN.included, null, true],
+    [{ electricity: "shared" }, EN.included, null, false],
+    [{ kind: "whole_unit", roomType: null, electricity: null, electricityIncluded: true }, EN.unset, null, true],
+  ];
+  for (const [space, own, followed, marked] of cases) {
+    const en = lines("en", space), zh = lines("zh-TW", space), which = JSON.stringify(space);
+    // The main line is told by its heading in each language, not only by the value chosen under it.
+    assert.deepEqual([en.head, zh.head], ["Electricity", "電費方式"], which);
+    assert.deepEqual(en, { head: "Electricity", own, home: followed && `${HOME}: ${followed}`, mark: marked ? MARK : null, chosen: space.electricity ?? "" }, which);
+    assert.deepEqual([en.home === null, en.mark === null, en.chosen], [zh.home === null, zh.mark === null, zh.chosen], `the same lines in both languages: ${which}`);
+    assert.doesNotMatch([en.own, en.home, en.mark].join(), /bill|[\u4e00-\u9fff]/i, which);
+    assert.doesNotMatch([zh.own, zh.home, zh.mark].join(), /計費|[A-Za-z]/, which);
+  }
+  // 租客自繳, then cleared: Not set again, and nothing says the tenant pays.
+  for (const electricityIncluded of [true, false]) assert.doesNotMatch(Object.values(lines("en", { electricity: null, electricityIncluded })).join(), /Tenant pays/);
+});
+
+test("MGT178_RATE: the price shows only for a meter, its reason only below a price; hidden, both keep what is stored", () => {
+  const fields = (space: Partial<Mgt178Model["space"]>) => {
+    const html = view(model({}, { rate: "6.5", rateReason: "公用電梯", ...space }));
+    return ["rate", "rateReason"].map(name => { const [field] = html.match(new RegExp(`<input[^>]*name="${name}"[^>]*>`))!; return `${/type="hidden"/.test(field) ? "hidden" : "shown"} ${field.match(/ value="([^"]*)"/)![1]}`; });
+  };
+  for (const space of [{ electricity: "submeter" }, { electricity: "by_reading" }, { electricity: null, unitElectricity: "by_reading" }, { kind: "whole_unit" as const, electricity: "by_reading" }])
+    assert.deepEqual(fields(space), ["shown 6.5", "shown 公用電梯"], JSON.stringify(space));
+  for (const space of [{ electricity: null }, { electricity: "shared" }, { electricity: "tenant_direct" }, { electricity: "even" }, { electricity: "shared", unitElectricity: "submeter" }, { electricity: null, unitElectricity: "even" }])
+    assert.deepEqual(fields(space), ["hidden 6.5", "hidden 公用電梯"], JSON.stringify(space));
+  assert.deepEqual(fields({ electricity: "submeter", rate: null }), ["shown ", "hidden 公用電梯"]);
 });
 
 test("MGT178_AC5_ABSENT: no 屋主, 總度數, 台電帳單金額, 出租型態, 物件名稱 or 戶別 inputs; no 「編輯空間」 title", () => {

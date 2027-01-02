@@ -19,18 +19,21 @@ export type Mgt178Space = {
   kind: Mgt178Kind; id: string; propertyId: string; propertyName: string; currency: string;
   unitId: string; unitLabel: string; label: string; floor: string | null; roomType: string | null;
   area: string | null; rentMinor: string | null; electricity: string | null; notes: string | null;
+  /** Imported as in the rent; and the home's own way, which a room without one follows. */ electricityIncluded?: boolean | null; unitElectricity?: string | null;
   rate: string | null; rateReason: string | null; country: string;
 };
 
 const ROOM_SQL = `SELECT 'room'::text AS kind, r.id::text, u.property_id::text AS "propertyId", p.name AS "propertyName", p.currency,
   u.id::text AS "unitId", u.label AS "unitLabel", r.label, u.floor, r.room_type::text AS "roomType",
   r.area_value::text AS area, r.base_rent_minor::text AS "rentMinor", r.electricity_method AS electricity, r.notes,
+  r.electricity_included AS "electricityIncluded", u.electricity_method AS "unitElectricity",
   r.rate_per_kwh::text AS rate, r.rate_cap_reason AS "rateReason", p.country_code AS country
  FROM rooms r JOIN units u ON u.id=r.unit_id AND u.org_id=r.org_id JOIN properties p ON p.id=u.property_id AND p.org_id=u.org_id
  WHERE r.id=$1::uuid AND r.org_id=$2 AND r.archived_at IS NULL AND u.archived_at IS NULL AND p.archived_at IS NULL AND u.rental_mode='by_room'`;
 const UNIT_SQL = `SELECT 'whole_unit'::text AS kind, u.id::text, u.property_id::text AS "propertyId", p.name AS "propertyName", p.currency,
   u.id::text AS "unitId", u.label AS "unitLabel", u.label, u.floor, NULL::text AS "roomType",
   u.area_value::text AS area, u.base_rent_minor::text AS "rentMinor", u.electricity_method AS electricity, u.notes,
+  u.electricity_included AS "electricityIncluded",
   u.rate_per_kwh::text AS rate, u.rate_cap_reason AS "rateReason", p.country_code AS country
  FROM units u JOIN properties p ON p.id=u.property_id AND p.org_id=u.org_id
  WHERE u.id=$1::uuid AND u.org_id=$2 AND u.archived_at IS NULL AND p.archived_at IS NULL AND u.rental_mode='whole_unit'`;

@@ -10,15 +10,15 @@ import { Field } from "../../kit/field";
 import { ToastRegion, type ToastMessage } from "../../kit/toast";
 import { RoomInviteHeadV4 } from "../../../v4/room-invite";
 import { actionMgt178SaveRoom } from "../../../../server/mgt178-actions";
-import { validateRoomValues, type Mgt178FieldError, type Mgt178Kind, type Mgt178Values } from "./room-page-rules";
+import { chargedByMeter, validateRoomValues, type Mgt178FieldError, type Mgt178Kind, type Mgt178Values } from "./room-page-rules";
 
 export type Mgt178Fact = { key: string; label: string; value: string | null };
 export type Mgt178Option = { value: string; label: string };
 
 /** MGT-178-AC3 (房間資料, read only) and AC4 (修改: dialog on desktop, bottom sheet on the phone, GS-04). */
-export function Mgt178RoomFacts({ locale, kind, id, facts, values, showRent, editable, roomTypes, electricity, openOn, save = actionMgt178SaveRoom, v4 = false }: {
+export function Mgt178RoomFacts({ locale, kind, id, facts, values, showRent, editable, roomTypes, electricity, unitElectricity, openOn, save = actionMgt178SaveRoom, v4 = false }: {
   locale: Locale; kind: Mgt178Kind; id: string; facts: Mgt178Fact[]; values: Mgt178Values; showRent: boolean; editable: boolean;
-  roomTypes: Mgt178Option[]; electricity: Mgt178Option[]; openOn?: "roomType"; save?: typeof actionMgt178SaveRoom;
+  roomTypes: Mgt178Option[]; electricity: Mgt178Option[]; /** The way a room without its own follows. */ unitElectricity?: string | null; openOn?: "roomType"; save?: typeof actionMgt178SaveRoom;
   /** Brand 4.0: the same form and rules in the 4.0 look. Its toast sits on the page itself, because a 4.0 region keeps fixed boxes inside it. */ v4?: boolean;
 }) {
   const c = mgt178Copy(locale), t = makeT(locale);
@@ -31,10 +31,15 @@ export function Mgt178RoomFacts({ locale, kind, id, facts, values, showRent, edi
   const [pending, setPending] = useState(false);
   const [errors, setErrors] = useState<Mgt178FieldError>({});
   const [failed, setFailed] = useState(false);
+  const stored = { electricity: values.electricity, rate: values.rate, rateReason: values.rateReason }, [power, setPower] = useState(stored);
+  const typed = (key: keyof typeof stored) => (event: { target: { value: string } }) => { const { value } = event.target; setPower(now => ({ ...now, [key]: value })); };
+  const metered = chargedByMeter(power.electricity, unitElectricity);
+  // The choices of the moment it opened: values that arrive while it is open must not take the chosen one off the list.
+  const [ways, setWays] = useState(electricity);
   const [toast, setToast] = useState<ToastMessage | null>(null), [ready, setReady] = useState(false);
   useEffect(() => setReady(true), []);
   function open(focus?: string) {
-    setErrors({}); setFailed(false); setGeneration(n => n + 1);
+    setErrors({}); setFailed(false); setPower(stored); setWays(electricity); setGeneration(n => n + 1);
     dialog.current?.showModal();
     if (focus) requestAnimationFrame(() => document.getElementById(`mgt178-${focus}`)?.focus());
   }
@@ -68,7 +73,7 @@ export function Mgt178RoomFacts({ locale, kind, id, facts, values, showRent, edi
     return error === "required" ? c.labelRequired : error === "taken" ? c.labelTaken : key === "area" && error ? c.areaPositive
       : key === "rent" && error ? c.amountPositive : key === "rate" && error ? errorText(t, "errors.amount") : undefined;
   };
-  const hasErrors = Object.keys(errors).length > 0;
+  const hasErrors = Object.keys(errors).some(key => key !== "rate" || metered);
   return <section className={v4 ? "b4-room-facts" : "v3-property-card v3-property-overview-card mgt178-facts"} data-testid="mgt178-facts" aria-labelledby="mgt178-facts-title">
     <h2 id="mgt178-facts-title" className={v4 ? "b4-h2" : undefined}>{c.title}{editable && <button ref={trigger} type="button" className={v4 ? "b4-lk" : "mgt178-edit"} data-testid="mgt178-edit" onClick={() => open()}>{t("s_ab26193")}</button>}</h2>
     <dl className={v4 ? "b4-facts" : "mgt178-fact-grid"}>
@@ -98,13 +103,18 @@ export function Mgt178RoomFacts({ locale, kind, id, facts, values, showRent, edi
               input={{ name: "rent", defaultValue: values.rent, inputMode: "numeric", "data-testid": "mgt178-rent" } as React.InputHTMLAttributes<HTMLInputElement>} />
           </div>}
           <Field id="mgt178-electricity" label={t("i_elec_method")} mark={c.optional}
-            select={{ name: "electricity", defaultValue: values.electricity, "data-testid": "mgt178-electricity",
-              children: [<option key="" value="">—</option>, ...electricity.map(option => <option key={option.value} value={option.value}>{option.label}</option>)] } as React.SelectHTMLAttributes<HTMLSelectElement>} />
-          {/* MGT-178-AC5: 每度電價 and its reason stay until 金流設定 › 電費規則 (MGT-90-AC5) exists. */}
-          <Field id="mgt178-rate" label={t("i_rate")} mark={c.optional} error={message("rate")}
-            input={{ name: "rate", defaultValue: values.rate, inputMode: "decimal", "data-testid": "mgt178-rate" } as React.InputHTMLAttributes<HTMLInputElement>} />
-          <Field id="mgt178-rateReason" label={t("i_rate_reason")} mark={c.optional}
-            input={{ name: "rateReason", defaultValue: values.rateReason, "data-testid": "mgt178-rateReason" } as React.InputHTMLAttributes<HTMLInputElement>} />
+            help={kind === "room" ? c.electricityEven : undefined}
+            select={{ name: "electricity", defaultValue: values.electricity, onChange: typed("electricity"), "data-testid": "mgt178-electricity",
+              children: ways.map(option => <option key={option.value} value={option.value}>{option.label}</option>) } as React.SelectHTMLAttributes<HTMLSelectElement>} />
+          {/* MGT-178-AC5: 每度電價 and its reason stay until 金流設定 › 電費規則 (MGT-90-AC5) exists. They show only for a meter, the reason
+              * only below a price. A field hidden by the choice sends what is stored, so hiding one never clears it; a reason hidden by an
+              * empty price sends what stands in it, so one that was cleared stays cleared. */}
+          {metered ? <Field id="mgt178-rate" label={t("i_rate")} mark={c.optional} error={message("rate")}
+            input={{ name: "rate", defaultValue: power.rate, onChange: typed("rate"), inputMode: "decimal", "data-testid": "mgt178-rate" } as React.InputHTMLAttributes<HTMLInputElement>} />
+            : <input type="hidden" name="rate" value={values.rate} />}
+          {metered && power.rate.trim() ? <Field id="mgt178-rateReason" label={t("i_rate_reason")} mark={c.optional}
+            input={{ name: "rateReason", defaultValue: power.rateReason, onChange: typed("rateReason"), "data-testid": "mgt178-rateReason" } as React.InputHTMLAttributes<HTMLInputElement>} />
+            : <input type="hidden" name="rateReason" value={metered ? power.rateReason : values.rateReason} />}
           <Field id="mgt178-notes" label={t("i_note")} mark={c.optional} multiline
             area={{ name: "notes", defaultValue: values.notes, rows: 3, "data-testid": "mgt178-notes" } as React.TextareaHTMLAttributes<HTMLTextAreaElement>} />
         </fieldset>

@@ -23,6 +23,13 @@ const zh = {
   saving: "儲存中…",
   optional: "（選填）",
   unitNumber: "單位號碼",
+  // Ron 2026-12-28 (via CoS): the difference between the choices has to be clear. The words are the CoS's and Design's of that day.
+  electricity: { unset: "未設定", meter: "各房獨立電表", reading: "依電表度數", included: "含在租金", direct: "租客自繳台電", even: "平均分攤" },
+  electricityEven: "由各房平均分攤整張帳單時，請到「編輯物件」設定。",
+  // Ron 2026-12-29 09:42 PT (via CoS): the room's own way, its home's and the import's mark are said separately. The two labels are the
+  // CoS's of that day: the first only while the room really follows its home; the second names the mark and promises nothing about billing.
+  electricityHome: "沿用整戶電費方式",
+  electricityImported: "匯入標記",
 };
 const en: typeof zh = {
   vacantRoom: "This room is available.",
@@ -41,5 +48,9 @@ const en: typeof zh = {
   saving: "Saving…",
   optional: "(optional)",
   unitNumber: "Unit number",
+  electricity: { unset: "Not set", meter: "A meter for each room", reading: "By meter reading", included: "Included in the rent", direct: "Tenant pays Taipower", even: "Even split" },
+  electricityEven: "To split one whole bill evenly between the rooms, go to “Edit property”.",
+  electricityHome: "Follows the home's way of charging",
+  electricityImported: "Mark from the import",
 };
 export const mgt178Copy = (locale: Locale) => locale === "zh-TW" ? zh : en;

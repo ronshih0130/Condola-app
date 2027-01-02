@@ -3,6 +3,7 @@ import Link from "@/components/link";
 import { makeT, type Locale } from "../../../../i18n";
 import { propertyCopy } from "../../../../i18n/lanes/brand-v3-property";
 import { brandV3NavigationCopy } from "../../../../i18n/lanes/brand-v3";
+import { mgt178Copy } from "../../../../i18n/lanes/brand-v3-mgt178";
 import { mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
 import { moneyLabel } from "../../../../server/format";
 import { displaySampleName } from "../../../../server/sandbox-data";
@@ -15,8 +16,8 @@ import type { NextTenant } from "../../../../server/next-tenant";
 import { mgt172RoomPlace } from "./room-row-rules";
 import { Mgt178RoomFacts, type Mgt178Fact, type Mgt178Option } from "./room-facts";
 import {
-  MGT178_ELECTRICITY, MGT178_ROOM_TYPES, roomLine1, roomLine2, showsListPrice,
-  type Mgt178Kind, type Mgt178Lease, type Mgt178Neighbour, type Mgt178Values,
+  electricityChoices, electricityWay, inheritedWay, markedInRent, MGT178_ROOM_TYPES, roomLine1, roomLine2, showsListPrice,
+  type Mgt178Kind, type Mgt178Lease, type Mgt178Neighbour, type Mgt178Values, type Mgt178Way,
 } from "./room-page-rules";
 import type { Mgt178Space } from "../../../../server/mgt178-room";
 
@@ -33,10 +34,6 @@ export type Mgt178Model = {
   money: boolean; editable: boolean; repairsHref?: string;
 };
 export type Mgt178Query = Record<string, string | undefined>;
-
-const ELECTRICITY_KEYS: Record<string, string> = {
-  submeter: "i_elec_submeter", by_reading: "i_elec_reading", shared: "i_elec_shared", tenant_direct: "i_elec_direct", even: "s_ecf0e25",
-};
 
 export function mgt178Title(space: Pick<Mgt178Space, "kind" | "label">, locale: Locale) {
   return displaySampleName(space.label.trim()) || propertyCopy(locale).whole;
@@ -64,12 +61,16 @@ export function mgt178Parts(model: Mgt178Model, locale: Locale) {
   const propertyHref = `/m/properties/${encodeURIComponent(space.propertyId)}`;
   const ping = t("s_dc646cb");
   const roomType = space.roomType ? (p as unknown as Record<string, string>)[space.roomType] ?? null : null;
+  const c178 = mgt178Copy(locale), words = c178.electricity, followed = space.kind === "room" ? inheritedWay(space) : null, wayName = (way: Mgt178Way | null) => way && (way === "meter" && space.kind !== "room" ? words.reading : words[way]);
   const facts: Mgt178Fact[] = [
     ...(twoUnits ? [{ key: "unit", label: t("i_unit_label"), value: unit }] : []),
     ...(space.kind === "room" ? [{ key: "roomType", label: t("i_room_type"), value: roomType }] : []),
     { key: "area", label: t("i_area_ping"), value: space.area ? `${Number(space.area)} ${ping}` : null },
     ...(showRent ? [{ key: "rent", label: t("i_rent_label"), value: space.rentMinor ? moneyLabel(space.rentMinor, space.currency, locale) : null }] : []),
-    { key: "electricity", label: t("i_elec_method"), value: space.electricity && ELECTRICITY_KEYS[space.electricity] ? t(ELECTRICITY_KEYS[space.electricity]) : null },
+    { key: "electricity", label: t("i_elec_method"), value: wayName(electricityWay(space)) },
+    // Only when there is something to say: what the room follows from its home, and what the import marked.
+    ...(followed ? [{ key: "electricityHome", label: c178.electricityHome, value: wayName(followed) }] : []),
+    ...(markedInRent(space) ? [{ key: "electricityImported", label: c178.electricityImported, value: words.included }] : []),
     { key: "floor", label: t("i_floor"), value: space.floor?.trim() || null },
     { key: "notes", label: t("i_note"), value: space.notes?.trim() || null },
   ];
@@ -80,8 +81,7 @@ export function mgt178Parts(model: Mgt178Model, locale: Locale) {
   };
   const roomTypes: Mgt178Option[] = [...MGT178_ROOM_TYPES, ...(space.roomType && !(MGT178_ROOM_TYPES as readonly string[]).includes(space.roomType) ? [space.roomType] : [])]
     .map(value => ({ value, label: (p as unknown as Record<string, string>)[value] ?? value }));
-  const electricity: Mgt178Option[] = [...MGT178_ELECTRICITY, ...(space.electricity && !(MGT178_ELECTRICITY as readonly string[]).includes(space.electricity) ? [space.electricity] : [])]
-    .map(value => ({ value, label: ELECTRICITY_KEYS[value] ? t(ELECTRICITY_KEYS[value]) : value }));
+  const electricity: Mgt178Option[] = electricityChoices(space).map(({ value, way }) => ({ value, label: wayName(way) ?? value }));
   return { title, property, unit, row, offered, line1, line2, twoUnits, propertyHref, facts, values, showRent, roomTypes, electricity };
 }
 
@@ -117,7 +117,7 @@ export function Mgt178RoomView({ model, locale, query = {}, archiveEntry, auditH
     <RoomLeaseLines next={model.nextLease} former={model.former} earlier={model.earlier} currency={space.currency} money={model.money} locale={locale} />
     {model.next && <NextTenantCard next={model.next} targetId={space.id} place={mgt172RoomPlace(space.propertyName, space.unitLabel, space.label)} locale={locale} />}
     <Mgt178RoomFacts locale={locale} kind={space.kind} id={space.id} facts={facts} values={values} showRent={showRent}
-      editable={editable} roomTypes={roomTypes} electricity={electricity} openOn={query.edit === "roomType" ? "roomType" : undefined} />
+      editable={editable} roomTypes={roomTypes} electricity={electricity} unitElectricity={space.unitElectricity} openOn={query.edit === "roomType" ? "roomType" : undefined} />
   </section>;
 }
 
