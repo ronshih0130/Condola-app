@@ -14,7 +14,7 @@ import { can } from "./perms";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
 import type { Session } from "./types";
-import { electricityWay, type Mgt178Values } from "../components/v3/m/properties/room-page-rules";
+import { electricityWay, inheritedWay, markedInRent, type Mgt178Values } from "../components/v3/m/properties/room-page-rules";
 import { listUtilityBoard } from "./utility-posting";
 
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
@@ -83,12 +83,45 @@ test("MGT178_ELECTRICITY: a room in the rent is not billed for electricity; savi
   assert.deepEqual([electricityWay(space), await billed()], ["included", []]);
   await save("shared", { notes: "只改備註" });
   assert.deepEqual(await stored(), { way: "shared", rate: 6.5, reason: "公用電梯" });
-  // Imported as in the rent: it says so, until its home is billed by meter.
-  const imported = async () => { const { electricityIncluded, unitElectricity, ...own } = (await readMgt178Space(sessions.admin, "room", other))!; return [electricityIncluded, unitElectricity, electricityWay({ ...own, electricityIncluded, unitElectricity })]; };
-  assert.deepEqual(await imported(), [true, null, "included"]);
+  // Imported as in the rent, without a way of its own: the room is not set and isn't billed; the mark is said for itself. Once its home
+  // has a meter the room follows it and is billed, and the mark is still only a mark.
+  const imported = async () => { const space = (await readMgt178Space(sessions.admin, "room", other))!; return [space.electricityIncluded, space.unitElectricity, electricityWay(space), inheritedWay(space), markedInRent(space)]; };
+  assert.deepEqual([await imported(), (await billed()).includes("B")], [[true, null, "unset", null, true], false]);
   await db.query("UPDATE units SET electricity_method='submeter' WHERE id=$1", [unit]);
-  assert.deepEqual([await imported(), await billed()], [[true, "submeter", "unset"], ["B"]]);
+  assert.deepEqual([await imported(), await billed()], [[true, "submeter", "unset", "meter", true], ["B"]]);
   assert.equal((await readMgt178Space(sessions.admin, "whole_unit", whole))!.unitElectricity, undefined);
+});
+
+test("MGT178_ELECTRICITY_ROUND: one imported room goes 租客自繳, cleared, opened again, then chosen 含在租金; each step stores what was chosen, follows its home only while it has nothing, and keeps the mark", async () => {
+  const { unit, room: sibling } = await fixture();
+  await db.query("UPDATE units SET electricity_method='submeter' WHERE id=$1", [unit]);
+  const room = await id(`INSERT INTO rooms(org_id,unit_id,label,electricity_method,electricity_included) VALUES($1,$2,'C',NULL,true) RETURNING id::text`, [ORG_ID, unit]);
+  const month = { start: "2026-11-01", end: "2026-11-30" };
+  const billed = async () => (await listUtilityBoard(sessions.admin, month.start, month.end, 1, undefined, 1, undefined, unit)).spaces.filter(space => space.unit_id === unit).map(space => space.space_label).includes("C");
+  const open = async () => (await readMgt178Space(sessions.admin, "room", room))!;
+  // [stored way, stored mark, the room's own line, what it follows from its home, the mark's line]
+  const at = async () => {
+    const row = (await db.query(`SELECT electricity_method AS way, electricity_included AS mark FROM rooms WHERE id=$1`, [room])).rows[0], space = await open();
+    assert.deepEqual([space.electricity, space.electricityIncluded, space.unitElectricity], [row.way, row.mark, "submeter"], "the page reads what is stored");
+    return [row.way, row.mark, electricityWay(space), inheritedWay(space), markedInRent(space)];
+  };
+  const choose = async (electricity: string) => assert.deepEqual(await saveMgt178Space(sessions.admin, "room", room, values({ label: "C", electricity })), { state: "saved" }, electricity || "cleared");
+  // As imported: nothing of its own, follows the home's meter, marked.
+  assert.deepEqual([await at(), await billed()], [[null, true, "unset", "meter", true], true], "MGT178_ROUND_IMPORTED");
+  await choose("tenant_direct");
+  // Chosen 租客自繳: the room has a way of its own, so its home's meter no longer puts it on the reading board (utility-posting lists meters and even splits only).
+  assert.deepEqual([await at(), await billed()], [["tenant_direct", true, "direct", null, true], false], "MGT178_ROUND_DIRECT");
+  await choose("");
+  assert.deepEqual([await at(), await billed()], [[null, true, "unset", "meter", true], true], "MGT178_ROUND_CLEARED");
+  // Opened again: the dialog starts from 未設定 and nothing remembers 自繳.
+  const again = await open();
+  assert.deepEqual([again.electricity, electricityWay(again), inheritedWay(again), markedInRent(again)], [null, "unset", "meter", true], "MGT178_ROUND_REOPENED");
+  assert.deepEqual(await at(), [null, true, "unset", "meter", true], "a second read changes nothing");
+  await choose("shared");
+  assert.deepEqual([await at(), await billed()], [["shared", true, "included", null, true], false], "MGT178_ROUND_CHOSEN");
+  // The walk wrote this room only: its home and the room beside it keep their ways.
+  assert.deepEqual((await db.query(`SELECT (SELECT electricity_method FROM units WHERE id=$1) AS home, (SELECT electricity_method FROM rooms WHERE id=$2) AS sibling,
+    (SELECT electricity_included FROM rooms WHERE id=$2) AS mark`, [unit, sibling])).rows[0], { home: "submeter", sibling: "submeter", mark: null }, "MGT178_ROUND_OTHERS");
 });
 
 test("MGT178_OWNER: a save never changes the property's owner, even an archived primary owner or none at all", async () => {

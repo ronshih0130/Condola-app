@@ -16,7 +16,7 @@ import type { NextTenant } from "../../../../server/next-tenant";
 import { mgt172RoomPlace } from "./room-row-rules";
 import { Mgt178RoomFacts, type Mgt178Fact, type Mgt178Option } from "./room-facts";
 import {
-  electricityChoices, electricityWay, MGT178_ROOM_TYPES, roomLine1, roomLine2, showsListPrice,
+  electricityChoices, electricityWay, inheritedWay, markedInRent, MGT178_ROOM_TYPES, roomLine1, roomLine2, showsListPrice,
   type Mgt178Kind, type Mgt178Lease, type Mgt178Neighbour, type Mgt178Values, type Mgt178Way,
 } from "./room-page-rules";
 import type { Mgt178Space } from "../../../../server/mgt178-room";
@@ -61,13 +61,16 @@ export function mgt178Parts(model: Mgt178Model, locale: Locale) {
   const propertyHref = `/m/properties/${encodeURIComponent(space.propertyId)}`;
   const ping = t("s_dc646cb");
   const roomType = space.roomType ? (p as unknown as Record<string, string>)[space.roomType] ?? null : null;
-  const words = mgt178Copy(locale).electricity, wayName = (way: Mgt178Way | null) => way && (way === "meter" && space.kind !== "room" ? words.reading : words[way]);
+  const c178 = mgt178Copy(locale), words = c178.electricity, followed = space.kind === "room" ? inheritedWay(space) : null, wayName = (way: Mgt178Way | null) => way && (way === "meter" && space.kind !== "room" ? words.reading : words[way]);
   const facts: Mgt178Fact[] = [
     ...(twoUnits ? [{ key: "unit", label: t("i_unit_label"), value: unit }] : []),
     ...(space.kind === "room" ? [{ key: "roomType", label: t("i_room_type"), value: roomType }] : []),
     { key: "area", label: t("i_area_ping"), value: space.area ? `${Number(space.area)} ${ping}` : null },
     ...(showRent ? [{ key: "rent", label: t("i_rent_label"), value: space.rentMinor ? moneyLabel(space.rentMinor, space.currency, locale) : null }] : []),
     { key: "electricity", label: t("i_elec_method"), value: wayName(electricityWay(space)) },
+    // Only when there is something to say: what the room follows from its home, and what the import marked.
+    ...(followed ? [{ key: "electricityHome", label: c178.electricityHome, value: wayName(followed) }] : []),
+    ...(markedInRent(space) ? [{ key: "electricityImported", label: c178.electricityImported, value: words.included }] : []),
     { key: "floor", label: t("i_floor"), value: space.floor?.trim() || null },
     { key: "notes", label: t("i_note"), value: space.notes?.trim() || null },
   ];
