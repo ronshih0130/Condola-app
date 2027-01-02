@@ -7,7 +7,7 @@ import { ACCOUNTS, resetDemo, signIn } from "./session";
 
 const target=disposableDbUrl(process.env.DATABASE_URL,process.env.CONDOLA_RLS_DISPOSABLE);
 if (process.env.DEMO_MODE !== "true") throw new Error("Disposable comparison demo database required");
-const origin="http://127.0.0.1:43148";
+const origin="http://127.0.0.1:23148";
 async function db<T>(fn:(client:Client)=>Promise<T>) {
   const client=new Client({connectionString:target.href}); await client.connect(); let result:T|undefined, primary:unknown, failed=false;
   try { result=await fn(client); } catch (error) { primary=error; failed=true; }

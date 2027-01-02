@@ -23,7 +23,6 @@ import { signedPdfUploadedAt } from "@/server/paper-lease-history-time";
 import { sentSettlement } from "@/server/sent-settlement";
 import { tenantMovedOutOn } from "@/server/tenant-lease-history";
 import type { CalendarMode, Session } from "@/server/types";
-import { PdfDownloadButton } from "@/components/pdf-download-button";
 import { handoverHref } from "@/components/v3/tenant/handover-card";
 import { sentSettlementHref } from "@/components/v3/topup/entry";
 
@@ -69,9 +68,9 @@ export function TenantPaperV4({ view, leaseId }: { view: PaperContractView | nul
 }
 
 /** te-lease and te-lease-paper. The renewal question (te-lease-ask and what follows it) stays in 3.0. */
-export function TenantLeaseV4({ terms, place, locale, calendar, status, today = taipeiToday(), movedOutOn = null, firm, photos, online, paper, draft, signedPdfs, firstPeriod, ways }: {
+export function TenantLeaseV4({ terms, place, locale, calendar, status, today = taipeiToday(), movedOutOn = null, firm, photos, online, paper, signedPdfs, firstPeriod, ways }: {
   terms: TenantLeaseTerms; place: string; locale: Locale; calendar: CalendarMode; /** Only a lease in force "runs until" a day: not one that still waits for a signature, and not after its last day. */ status: string; today?: string; /** The day of moving out that the company recorded. */ movedOutOn?: string | null; firm: string;
-  /** Signed, with ID photos still to come. */ photos: boolean; online: SignerView3 | null; paper: ReactNode; /** The file this app would make, offered while no copy is signed. */ draft: string | null;
+  /** Signed, with ID photos still to come. */ photos: boolean; online: SignerView3 | null; paper: ReactNode;
   signedPdfs: readonly SignedPdf[]; firstPeriod: unknown; ways: (files: ReactNode) => ReactNode;
 }) {
   const c = brandV3TenantLeaseRepairCopy(locale).lease, own = brandV4TenantLeaseCopy(locale), t = makeT(locale), copies = tenantSignedPdfStrings(locale), day = (value: string) => dayOf(value, locale, calendar);
@@ -92,7 +91,6 @@ export function TenantLeaseV4({ terms, place, locale, calendar, status, today = 
       <span className="b4-m">{copies.uploaded}{locale === "zh-TW" ? "：" : ": "}{signedPdfUploadedAt(pdf.created_at, locale, calendar)?.label}</span></div>
       <span className="b4-row"><a className="b4-lk" href={`/t/lease/signed/${pdf.id}`} target="_blank" rel="noopener noreferrer">{copies.view}</a><a className="b4-lk" href={`/t/lease/signed/${pdf.id}`} download>{copies.download}</a></span></li>)}</ul><p className="b4-m">{copies.notice}</p></section> : null}
     {ways(file)}
-    {draft ? <div className="b4-tenant-draft"><PdfDownloadButton href={draft} label={t("s_874a842")} failed={t("pdf_failed")} fontFailed={t("pdf_font_missing")} testId="download-lease-pdf" /></div> : null}
     <FirstMonth basis={firstPeriod} locale={locale} />
     <p className="b4-m">{t("i_firm_uses", { firm, brand: t("i_brand") })}</p>
   </Frame>;

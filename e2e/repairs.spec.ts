@@ -73,7 +73,8 @@ test("a tenant files a repair and staff records the repair history", async ({ pa
   expect(expenseId).toMatch(/^[a-f0-9-]{36}$/);
   await expect(expenseLink).toHaveAttribute("href", `/m/expenses/${expenseId}`);
   await expenseLink.click();
-  await expect(page).toHaveURL(`/m/expenses/${expenseId}`);
+  // The test server builds this page on the click: up to 17 s on the nightly's machine.
+  await expect(page).toHaveURL(`/m/expenses/${expenseId}`, { timeout: 40_000 });
   await expect(page.getByTestId("expense-ticket")).toHaveAttribute("href", ticketPath);
   await page.goBack();
   await expect(page.getByTestId("repair-vendor")).toHaveValue("老張水電");

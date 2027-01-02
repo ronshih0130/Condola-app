@@ -124,12 +124,13 @@ test("both designs, the same steps: the same questions and the same requests", {
 test("the page: brand_v4 off is the 3.0 page, on is 4.0, with the same reads, in every state", async () => {
   const file = "src/app/m/payments/record/page.tsx", source = ts.transpileModule(readFileSync(file, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React, esModuleInterop: true } }).outputText;
   const real = createRequire(`${process.cwd()}/${file}`), choice = { leaseId: id(1), tenant: "甲", spaceLabel: "101", propertyName: "示範公寓", currency: "TWD", balanceMinor: 100, paidMinor: 0 };
-  const run = async (v4: boolean, view: object, query: object = {}, open: object = { state: "ready", rows: [] }) => {
+  const run = async (v4: boolean, view: object, query: object = {}, open: object = { state: "ready", rows: [] }, prepaid = false) => {
     const calls: string[] = []; let gate: { flagKey: string } | null = null;
     const form = (name: string) => function Form(props: object) { return <p>{name + JSON.stringify(props)}</p>; };
     const stubs: Record<string, unknown> = {
       "@/components/v3/m/record-money/form": { RecordMoneyForm: form("V3") }, "@/components/v4/record-money": { ...real("../../../../components/v4/record-money"), RecordMoneyFormV4: form("V4") }, "@/i18n/lanes/brand-v3": real("../../../../i18n/lanes/brand-v3"), "@/i18n/lanes/brand-v3-record-money": real("../../../../i18n/lanes/brand-v3-record-money"),
       "@/server/b074-record-money": { recordMoneyBackHref: (from: unknown) => typeof from === "string" ? from : "/m/payments", recordMoneyChoices: async () => { calls.push("choices"); return view; } }, "@/components/v3/m/money/open-topups": real("../../../../components/v3/m/money/open-topups"), "@/server/open-topups": { openTopups: async () => { calls.push("topups"); return open; } }, "@/server/b074-quick-action-access": {}, "@/server/brand-v3": {}, "@/server/brand-v4": { pageBrandV4: async () => v4 },
+      "@/components/link": { __esModule: true, default: (props: object) => <a {...props} /> }, "@/i18n/lanes/brand-v3-prepaid-rent": real("../../../../i18n/lanes/brand-v3-prepaid-rent"), "@/server/prepaid-rent-access": { prepaidLink: async (_: object, to: { from: string }) => prepaid ? `/m/payments/prepaid?from=${encodeURIComponent(to.from)}` : null },
       "@/server/paid-date": { companyToday: async () => { calls.push("today"); return "2026-12-22"; } }, "@/server/page-flag-gate": { withPageFlagGate: (options: { flagKey: string }, page: unknown) => { gate = options; return page; } }, "@/server/repair-rules": { isUuid: (value: string) => /^[0-9a-f-]{36}$/.test(value) } };
     const compiled = { exports: {} as { default: (props: object, session: object) => Promise<React.ReactNode> } };
     new Function("require", "exports", "module", source)((name: string) => stubs[name] ?? assert.fail(name), compiled.exports, compiled);
@@ -140,6 +141,14 @@ test("the page: brand_v4 off is the 3.0 page, on is 4.0, with the same reads, in
     const old = await run(false, view), now = await run(true, view); assert.deepEqual(now.calls, old.calls, name);
     assert.doesNotMatch(old.out, /b4|V4/, name); assert.match(now.out, new RegExp(`data-testid="record-money-v4" data-state="${name}"`)); assert.equal((now.out.match(/<h1/g) ?? []).length, 1);
     if ("choices" in view) assert.equal(/V4(\{.*?\})<\/p>/.exec(now.out)?.[1], /V3(\{.*?\})<\/p>/.exec(old.out)?.[1], "both forms get the same");
+  }
+  // MGT-245-AC1: 「記錄預繳租金」 also where nobody owes anything, in both designs; without the right there is no link.
+  for (const v4 of [false, true]) {
+    const to = 'href="/m/payments/prepaid?from=%2Fm%2Fpayments%2Frecord%3Ffrom%3D%252Fm%252Frent"', ask = (view: object, on: boolean) => run(v4, view, { from: "/m/rent" }, undefined, on);
+    for (const view of [{ state: "ready", choices: [choice] }, { state: "ready", choices: [] }]) {
+      const { out } = await ask(view, true); assert.ok(out.includes(to), out); assert.match(out, />記錄預繳租金<\/a>/); assert.doesNotMatch((await ask(view, false)).out, /to-prepaid/);
+    }
+    assert.doesNotMatch((await ask({ state: "forbidden" }, true)).out, /to-prepaid/);
   }
   // Only a 退租結算 is still owed: ready, and the lease that was asked for is chosen, in both designs.
   const row = { leaseId: id(2), tenant: "丁", spaceLabel: "102", propertyName: "示範公寓", currency: "TWD", amountMinor: "300000", minorUnit: 2 }, none = { state: "ready", choices: [] };

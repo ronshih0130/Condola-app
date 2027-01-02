@@ -17,12 +17,12 @@ const facts = (pendingMinor: number) => ({
 });
 const company = "測試公司";
 const noop = async () => {};
-function pay(payee: "owner" | "company", pending: number, mode: Partial<TenantPayMode> = {}, history: ReturnType<typeof payHistoryLines> = []) {
+function pay(payee: "owner" | "company", pending: number, mode: Partial<TenantPayMode> = {}, history: ReturnType<typeof payHistoryLines> = [], ownerConfirms = payee === "owner") {
   const view: TenantPayView = {
     state: "ready", currency: "TWD", pay: tenantPayState(bill, facts(pending), true),
     today: "2026-12-01", lastLast5: null, redo: null, history, olderMonths: false,
     account: { kind: "account", payee, holder: null, bank: null, bankCode: null, number: "12345", swift: null, routing: null },
-    editEnabled: true, ownPending: [{ id: "p", amountMinor: pending, currency: "TWD", paidOn: "2026-12-01", last5: null, reference: null }],
+    ...(ownerConfirms && { ownerConfirms: true as const }), editEnabled: true, ownPending: [{ id: "p", amountMinor: pending, currency: "TWD", paidOn: "2026-12-01", last5: null, reference: null }],
   };
   return renderToStaticMarkup(React.createElement(TenantPayState, {
     view, locale: "zh-TW", place: "A", company, brand: "B",
@@ -44,6 +44,14 @@ test("TEN-51-AC5: payment wait follows the current collector", () => {
     assert.ok(screen.includes(`data-testid="${marker}"`), "screen not rendered: " + marker);
     assert.equal(line(screen), "已回報 NT$15,000・等待屋主確認；還差 NT$3,500");
   }
+});
+
+test("TEN-51-AC5: with the owner's account but staff who confirm, the wait names the company, and the money still goes to the owner", () => {
+  for (const [pending, says] of [[1_850_000, "已回報 NT$18,500・等待測試公司確認"], [1_500_000, "已回報 NT$15,000・等待測試公司確認；還差 NT$3,500"]] as const) {
+    const html = pay("owner", pending, {}, [], false);
+    assert.ok(html.includes(`<span>${says}</span>`)); assert.doesNotMatch(html, /屋主確認/); assert.match(html, /直接匯給屋主/);
+  }
+  assert.match(pay("owner", 0, { edit: "c", errorKey: "errors.reportConfirmed" }, [], false), /data-testid="tenant-pay-notice">測試公司已確認此筆，無法再修改。</);
 });
 
 test("TEN-51-AC5 (CoS 12/21): home names no party and never reads the audited payee gateway", async () => {

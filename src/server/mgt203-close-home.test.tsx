@@ -190,15 +190,20 @@ test("MGT-203-AC6: a signed scan or paper file on the page also replaces the uns
   assert.match(paper, /signed on paper/);
   assert.doesNotMatch(paper, /t-ls-docs/, "no empty card");
 });
-test("MGT-203-AC6: with no signed file to offer, the tenant keeps today's download", async () => {
+// Spec-Change: MGT-203-AC6: a tenant is offered only signed copies; without one there is no download and no empty card.
+test("MGT-203-AC6: with no signed file to offer, the tenant gets no file and no empty card", async () => {
   // tenant_signed_pdf off, a paper or imported lease without a file, or e-signing not readable: every reader returns nothing.
-  const none = await tenantLease({});
-  assert.match(none, UNSIGNED);
-  assert.doesNotMatch(none, /下載已簽署的租約/);
-  // A signing that is still open, or was voided, is not a signed lease, even beside an earlier scan.
-  assert.match(await tenantLease({ open: true, scans: 1 }), UNSIGNED);
-  assert.match(await tenantLease({ voided: true, scans: 1 }), UNSIGNED);
-  assert.match(await tenantLease({ status: "pending_signature", scans: 1 }), UNSIGNED, "others still have to sign");
+  for (const state of [{}, { status: "pending_signature" }, { status: "ended" }, { open: true }, { voided: true }] satisfies Signed[]) {
+    const none = await tenantLease(state);
+    assert.doesNotMatch(none, UNSIGNED, `offered without a signed copy: ${JSON.stringify(state)}`);
+    assert.doesNotMatch(none, /t-ls-docs|download|下載/, JSON.stringify(state));
+  }
+  // An earlier scan stays beside a signing that is still open or was voided, alone.
+  for (const state of [{ open: true, scans: 1 }, { voided: true, scans: 1 }, { status: "pending_signature", scans: 1 }] satisfies Signed[]) {
+    const scan = await tenantLease(state);
+    assert.doesNotMatch(scan, UNSIGNED, JSON.stringify(state));
+    assert.match(scan, /t-ls-docs[^]*href="\/t\/lease\/signed\/scan0" download/, JSON.stringify(state));
+  }
 });
 test("MGT-203-AC6: tenant_signed_pdf off reaches the page as no scans, through the real reader", async () => {
   const { tenantSignedLeasePdfs } = compile("src/server/queries.ts", {

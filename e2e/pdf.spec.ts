@@ -4,6 +4,8 @@ import { pdfContainsAscii } from "../src/lib/pdf-text";
 import { ACCOUNTS, resetDemo, signIn } from "./session";
 
 test("lease and statement PDFs download, and another firm is denied", async ({ page }) => {
+  // One long journey: 70 s on a quiet Mac, more than the usual 180 s on the nightly's machine (12/26).
+  test.setTimeout(420_000);
   await resetDemo(page);
   await signIn(page, ACCOUNTS.manager);
   await page.goto("/api/demo/locale?set=zh-TW&next=/m/leases");

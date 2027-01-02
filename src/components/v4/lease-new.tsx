@@ -173,7 +173,7 @@ function ReviewPage({ view: v, locale }: Part) {
       <div><dt>{t("i_space")}</dt><dd data-testid="lease-confirm-space">{v.room ? `${v.room.propertyName} ${roomName(v.room)}` : ""}</dd></div>
       <div><dt>{t("s_74f19b0")}</dt><dd data-testid="lease-confirm-tenant">{v.tenant.name}</dd></div>
       <div><dt>{t("i_term")}</dt><dd className="num">{c.range.replace("{a}", x.from).replace("{b}", x.end)}<span className="b4-line">{x.months} {t("s_ce4a62c")}</span></dd></div>
-      <div><dt>{t("i_rent_label")}</dt><dd className="num" data-testid="lease-confirm-rent">{formatMajor(Number(x.rent), currency, locale)}</dd></div>
+      <div><dt>{t("i_rent_label")}</dt><dd className="num" data-testid="lease-confirm-rent">{formatMajor(Number(x.rent), currency, locale)}{!v.bill && x.prorate?.on && !x.start.endsWith("-01") ? <span className="b4-line">{firstPeriodCopy(locale).choice}</span> : null}</dd></div>
       <div><dt>{t("i_deposit_label")}</dt><dd className="num" data-testid="lease-confirm-deposit">{confirmDeposit(x.deposit, x.rent, currency, locale)}</dd></div>
       <div><dt>{t("s_aa47e23")}</dt><dd>{t("i_due_day", { day: x.dueDay })}</dd></div>
       <div><dt>{t("i_template_lang")}</dt><dd>{t(languages.find(([key]) => key === v.template.choice)![1])}</dd></div></dl>

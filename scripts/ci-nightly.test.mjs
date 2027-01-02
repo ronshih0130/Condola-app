@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { parse } from 'yaml';
-import { commands, issue, ownDatabases, perf, reader } from './ci-nightly.mjs';
+import { commands, issue, ownDatabases, perf, reader, restarted } from './ci-nightly.mjs';
 
 const workflow = name => parse(readFileSync('.github/workflows/' + name + '.yml', 'utf8'));
 
@@ -48,6 +48,18 @@ test('a red test keeps the line of the failed check and its kind, nothing of its
     [{ file: browser, line: 21, kind: 'assertion' }, { file: browser, line: 30, kind: 'timeout' }, { file: browser, line: 41, kind: 'other' }]);
   assert.deepEqual(read(`Error: Owned database required\n# test-file ${browser} exit=1`), [{ file: browser, line: 0, kind: 'stopped before the first test' }]);
   assert.deepEqual(read(`[1/2] [chromium] › ${browser}:3:1 › starts\n  1 passed`), []);
+});
+
+test('a browser test that hides its error text still names the line that failed', () => {
+  const found = [], browser = 'e2e/a.spec.ts';
+  `  1) [chromium] › ${browser}:9:1 › pays ───\n\n    Error: deposit journey (23505) at line 137 > 40; control restoration at line 52\n\n    > 205 |     throw new Error(all)\n        at /w/${browser}:205:35`.split('\n').forEach(reader(found));
+  assert.deepEqual(found, [{ file: browser, line: 40, kind: 'other' }]);
+});
+
+test('of the test server the nightly prints only the file and the time of a restart', () => {
+  assert.ok(restarted('# server-restart e2e/tryout.spec.ts 01:03:21'));
+  for (const line of ['# server-restart e2e/tryout.spec.ts 01:03:21 secret', '# server-restart /w/e2e/tryout.spec.ts 01:03:21', '# server-restart e2e/../a.spec.ts 01:03:21',
+    'x # server-restart e2e/tryout.spec.ts 01:03:21', '# server-restart secret', '[WebServer] secret']) assert.equal(restarted(line), false, line);
 });
 
 test('the public issue shows file, line and kind only', () => {

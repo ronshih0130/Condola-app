@@ -661,7 +661,9 @@ async function savePropertyElectricity(
     );
   }
   if ((choice || rateForAll) && !kept) {
-    const appliedRate = !choice || choice.rate ? rate : null, method = choice?.method ?? null;
+    // In 3.0 the page shows the rooms' own price, so a new one alone is about the price: each home and room keeps how it is charged.
+    const priceOnly = !!input.opened?.rooms && input.split.trim() === (input.opened.split ?? "").trim();
+    const appliedRate = !choice || choice.rate ? rate : null, method = priceOnly ? null : choice?.method ?? null;
     await client.query(
       `UPDATE units
           SET electricity_method = coalesce($3, electricity_method), rate_per_kwh = CASE WHEN $5 THEN rate_per_kwh ELSE $4 END, updated_at = now()

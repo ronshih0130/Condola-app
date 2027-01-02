@@ -33,15 +33,15 @@ test.before(async () => {
 });
 test.after(async () => { await h?.cleanup(); });
 
-/** One property from a file: 2F with a room at 5, one with electricity included and one whose tenant pays Taipower, and 3F with a room at 6. */
-async function imported() {
+/** One property from a file: 2F with a room at 5, one with electricity included and one whose tenant pays Taipower, and 3F with a room at 6; or the rooms named. */
+async function imported(rooms = [["2F", "A", "分表", "5"], ["2F", "B", "包含", ""], ["2F", "C", "租客自繳", ""], ["3F", "D", "分表", "6"]]) {
   const name = `Synthetic ${randomUUID().slice(0, 8)}`, table = [["物件名稱", "地址", "屋主姓名", "出租型態", "戶別／樓層", "房號", "月租", "租客姓名", "租客電話", "起租日", "到期日", "押金", "繳租日", "電費方式", "每度電價"],
-    ...[["2F", "A", "分表", "5"], ["2F", "B", "包含", ""], ["2F", "C", "租客自繳", ""], ["3F", "D", "分表", "6"]].map(([floor, room, method, rate], n) => [name, `${name} 測試路 1 號`, `Owner ${name}`, "分租", floor, room, "8000",
+    ...rooms.map(([floor, room, method, rate], n) => [name, `${name} 測試路 1 號`, `Owner ${name}`, "分租", floor, room, "8000",
       `Tenant ${n} ${name}`, `09${String(Math.floor(Math.random() * 1e8)).padStart(8, "0")}`, `${addMonth(FIRST, -1)}-01`, "2090-01-01", "0", "5", method, rate])];
   await commitImportBatch(admin, { fileName: `${name}.csv`, rows: tableToRows(table, matchColumns(table[0])) });
   const units = (await h.db.query("SELECT u.id::text, u.label, p.id::text AS property FROM units u JOIN properties p ON p.id=u.property_id WHERE p.name=$1 ORDER BY u.label", [name])).rows as { id: string; label: string; property: string }[];
   await h.db.query("INSERT INTO app.property_taipower_payers(org_id,property_id,payer,set_by) VALUES($1,$2,'company',$3)", [ORG_ID, units[0].property, USERS.admin]);
-  return { id: units[0].property, second: units[0].id, third: units[1].id, name };
+  return { id: units[0].property, second: units[0].id, third: units[1]?.id ?? "", name };
 }
 type Property = Awaited<ReturnType<typeof imported>>;
 
@@ -212,4 +212,51 @@ test("MGT-241-AC6: a file with a price above the average of its Taipower bill co
   assert.deepEqual(await saveMgt178Space(admin, "room", space.id, { label: space.label, roomType: space.roomType ?? "", area: space.area ? String(Number(space.area)) : "", rent: String(BigInt(space.rentMinor!) / BigInt(100)),
     electricity: space.electricity ?? "", notes: space.notes ?? "", rate: String(Number(space.rate)), rateReason: space.rateReason ?? "" }), { state: "saved" });
   assert.deepEqual(await rooms(), saved);
+});
+
+/** Who is in a 試算 of 2F for a bill of NT$3,000, and what each pays. */
+async function split(p: Property, month: string, confirm = false) {
+  const { start, end } = monthBounds(month), board = (await listUtilityBoard(admin, start, end, 1, undefined, 1, undefined, p.second)).spaces.filter(space => space.unit_id === p.second);
+  const { runId } = await prepareUtilityRun(admin, { unitId: p.second, periodStart: start, periodEnd: end, rateMajor: 5, totalKwh: null, billTotalMajor: 3000, overrideReason: "",
+    readings: board.filter(space => space.method !== "even").map(space => ({ spaceId: space.space_id, kwh: 100, previousKwh: 0, currentKwh: 100 })) });
+  if (confirm) await confirmUtilityRun(admin, runId);
+  return { board: board.map(space => space.space_label).sort(), pays: (await h.db.query("SELECT r.label, l.bearer::text AS bearer, l.amount_minor::int / 100 AS amount FROM utility_allocation_lines l JOIN rooms r ON r.id=l.room_id WHERE l.run_id=$1 ORDER BY r.label", [runId])).rows.map(row => `${row.label} ${row.bearer} ${row.amount}`) };
+}
+/** 房間資料 saved with another 電費方式, the rest as it opens. */
+async function pick(p: Property, label: string, electricity: string) {
+  const id = (await h.db.query("SELECT id::text FROM rooms WHERE unit_id=$1 AND label=$2", [p.second, label])).rows[0].id as string, space = (await readMgt178Space(admin, "room", id))!;
+  assert.deepEqual(await saveMgt178Space(admin, "room", id, { label, roomType: space.roomType ?? "", area: "", rent: "8000", electricity, notes: "", rate: "", rateReason: "" }), { state: "saved" });
+}
+
+test("only the price typed: rooms with meters at 5 and 6 and one on 共同電表 get the one price, and each keeps how it is charged", async () => {
+  const p = await imported([["2F", "A", "分表", "5"], ["2F", "E", "分表", "6"], ["2F", "H", "分表", "5"]]);
+  await (await opened(p))({ split: "sub" });
+  await pick(p, "H", "shared");
+  const before = await spaces(p), page = await opened(p);
+  assert.deepEqual([page.split, page.rate, page.mixed], ["sub", "", true]);
+  await page({ rate: "7" });
+  assert.deepEqual(await spaces(p), before.map(row => ({ ...row, rate: 7 })), "WAY_CHANGED_WITH_THE_PRICE");
+  assert.deepEqual((await meters(p)).map(row => [row.split, row.source, row.rate]), [["sub_meter", "fixed_rate", 700]]);
+  assert.deepEqual((await split(p, FIRST)).board, ["A", "E"], "the room on 共同電表 isn't billed");
+  // The way itself chosen anew goes to every room, that one too, as before.
+  await (await opened(p))({ split: "even" });
+  assert.deepEqual([...new Set((await spaces(p)).map(row => `${row.method} ${row.rate}`))], ["even 7"]);
+});
+
+test("only the price typed after an even split was registered: still even, and the registered month stays", async () => {
+  const p = await imported([["2F", "A", "分表", "5"], ["2F", "E", "分表", "6"]]);
+  await (await opened(p))({ split: "even" });
+  assert.deepEqual((await split(p, FIRST, true)).pays, ["A tenant 1500", "E tenant 1500"]);
+  const lines = async () => (await h.db.query("SELECT to_jsonb(l) AS line FROM utility_allocation_lines l JOIN rooms r ON r.id=l.room_id WHERE r.unit_id=$1 ORDER BY l.id", [p.second])).rows, registered = await lines();
+  const rows = await spaces(p), ways = (await meters(p)).map(row => row.split);
+  await (await opened(p))({ rate: "7" });
+  assert.deepEqual([await spaces(p), (await meters(p)).map(row => row.split)], [rows.map(row => ({ ...row, rate: 7 })), ways]);
+  assert.deepEqual(await lines(), registered);
+  assert.deepEqual((await split(p, SECOND)).pays, ["A tenant 1500", "E tenant 1500"], "平均分攤 doesn't use the price");
+});
+
+for (const [file, what] of [["包含", "含在租金"], ["租客自繳", "租客自繳台電"]] as const) test(`a property whose rooms are all ${what} changes to 平均分攤: the next registration bills every room evenly`, async () => {
+  const p = await imported([["2F", "A", file, ""], ["2F", "E", file, ""], ["2F", "H", file, ""]]);
+  await (await opened(p))({ split: "even" });
+  assert.deepEqual(await split(p, FIRST), { board: ["A", "E", "H"], pays: ["A tenant 1000", "E tenant 1000", "H tenant 1000"] }, "NOBODY_BILLED");
 });
